@@ -1,13 +1,35 @@
-import { policyStage, reasonLabel } from "./policy.js";
+import { policyStage, reasonLabel, selectionFailure } from "./policy.js";
 import { button, date, node } from "./dom.js";
 
 const routeLabels = { hyde: "HyDE", vector: "向量", act: "动作桶", raw: "原句", exploration: "条件探索" };
-const result = t => t.stages.delivery?.partial_delivery ? "部分发送" : "已发送";
 const ms = value => value == null ? "—" : value + " ms";
 const present = data => !!data && Object.keys(data).length > 0;
 
+function result(t, reason) {
+  const delivery = t.stages.delivery;
+  const outcome = t.outcome || delivery?.outcome;
+  switch (outcome) {
+    case "sent": return delivery?.partial_delivery ? "部分发送" : "已发送";
+    case "silent": return reason === "select_unavailable" ? "选句失败（静默）" : "保持静默";
+    case "dry_run": return "观察试跑";
+    case "skipped": return "已跳过";
+    case "preempted": return "已抢占";
+    case "error": return "执行异常";
+    default: return outcome || "结果未记录";
+  }
+}
+
 function describe(t) {
   const { context = {}, plan = {}, recall = {}, select = {}, critic = {}, delivery = {} } = t.stages;
+  const diag = select.error_detail || {};
+  const failure = selectionFailure(select);
+  // Older traces recorded selection failures as model_silent.
+  const reason = failure && delivery.reason === "model_silent" ? "select_unavailable" : delivery.reason;
+  const outcome = result(t, reason);
+  const countCheck = [
+    diag.expected_range?.length && "期望 " + diag.expected_range.join("–"),
+    diag.count != null && "实际 " + diag.count,
+  ].filter(Boolean).join(" · ");
   const { routes = {}, route_latencies_ms: times = {}, route_errors: errors = {} } = recall;
   const routeIds = new Set([...Object.keys(routes), ...Object.keys(times), ...Object.keys(errors)]);
   routeIds.delete("lexical");
@@ -27,12 +49,16 @@ function describe(t) {
     { title: "召回与融合", data: recall, subtitle: `${recall.recalled ?? 0} 条召回 → ${recall.candidate_count ?? 0} 条候选`,
       error: [recall.vector_error, ...Object.values(recall.reranker_errors || {})].filter(Boolean).join("\n"),
       fields: { 耗时口径: "包含并行召回与融合，分支耗时不可累加。", 总召回: recall.recalled, 冷却过滤: recall.cooldown_filtered, 候选数: recall.candidate_count } },
-    { title: "原话选句", data: select, subtitle: select.tool || select.via,
-      fields: { 模型: select.model, 工具: select.tool, 编号: select.selected_ids, 草稿: select.draft_bubbles, 表情: select.sticker_id } },
+    { title: "原话选句", data: select, subtitle: failure || select.tool || select.via, showSubtitleOnError: true,
+      fields: { 模型: select.model, 工具: select.tool || diag.tool, 失败原因: failure,
+        工具策略: diag.tool_choice, 结束原因: diag.finish_reason, 数量校验: countCheck,
+        异常信息: diag.message, 原始输出预览: diag.text_preview || diag.args_preview,
+        编号: select.selected_ids, 草稿: select.draft_bubbles, 表情: select.sticker_id } },
     { title: "审稿", data: critic, subtitle: ({ keep:"保留", revise:"删改", reject:"拦截", skipped:"已跳过" })[critic.verdict] || critic.verdict,
       missing: critic.verdict === "skipped", fields: { 结论: critic.verdict, 输入: critic.input_bubbles, 删除: critic.dropped_bubbles, 保留: critic.final_bubbles } },
-    { title: "投递结果", data: delivery, subtitle: result(t), error: delivery.error || (delivery.partial_delivery ? "仅部分投递成功" : ""),
-      fields: { 结果: result(t), 原因: reasonLabel(delivery.reason), 计划: t.planned_bubbles, 实发: delivery.sent_bubbles, 表情: t.sticker_id, 回执: delivery.sent_mids, 全程耗时: ms(t.elapsed_ms) } },
+    { title: "投递结果", data: delivery, subtitle: outcome, showSubtitleOnError: true,
+      error: delivery.error || (delivery.partial_delivery ? "仅部分投递成功" : ""),
+      fields: { 结果: outcome, 原因: reasonLabel(reason), 计划: t.planned_bubbles, 实发: delivery.sent_bubbles, 表情: t.sticker_id, 回执: delivery.sent_mids, 全程耗时: ms(t.elapsed_ms) } },
   ];
   for (const stage of stages) {
     stage.time ??= stage.data.elapsed_ms;
@@ -136,7 +162,7 @@ export function renderGraph(t) {
       if (stage.error) el.classList.add("warn");
       else if (stage.missing) el.classList.add("missing");
       el.append(node("b", stage.title), node("span", stage.title === "召回与融合" ? "合计 " + ms(stage.time) : ms(stage.time), "num"),
-        node("small", stage.error ? "异常 · 查看详情" : stage.missing ? "跳过 / 未记录" : stage.subtitle || "已记录"));
+        node("small", stage.error && !stage.showSubtitleOnError ? "异常 · 查看详情" : stage.missing ? "跳过 / 未记录" : stage.subtitle || "已记录"));
       row.append(el);
     }
     graph.append(row);

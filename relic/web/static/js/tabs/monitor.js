@@ -1,4 +1,4 @@
-import { paintPolicyStatus, reasonLabel } from "../policy.js";
+import { paintPolicyStatus, reasonLabel, selectionFailure } from "../policy.js";
 import { botApi, current, run, tokenKey } from "../api.js";
 import { $, button, format, node, timeShort, toast } from "../dom.js";
 import { renderGraph } from "../graph.js";
@@ -39,7 +39,7 @@ function paintChatFilter(s) {
     select.value = selected;
   }
   const counts = stats[selected];
-  $("chatMetrics").textContent = !selected ? "最新事件在前 · 点击已发送的回复展开决策图" : counts
+  $("chatMetrics").textContent = !selected ? "最新事件在前 · 点击标有「决策图」的事件查看详情" : counts
     ? `近 24 小时 · 收到 ${format(counts.received)} · 直连 ${format(counts.direct)} · 已发 ${format(counts.sent)} · 试跑 ${format(counts.dry_run)} · 静默 ${format(counts.silent)} · 异常 ${format(counts.error)}`
     : "近 24 小时暂无会话计数";
 }
@@ -88,24 +88,26 @@ function paintMetrics(s, metrics, runtime) {
 }
 
 function eventRow(s, ev) {
-  const sent = ev.kind === "sent" && !!ev.trace_id;
-  const expandable = sent || Object.keys(ev.detail || {}).length > 0;
+  const hasGraph = ev.trace_id && ["sent", "silent", "observe", "skip", "error"].includes(ev.kind);
+  const expandable = hasGraph || Object.keys(ev.detail || {}).length > 0;
   const row = node(expandable ? "details" : "div", null, "event-row");
   row.dataset.eventId = ev.id;
   const head = node(expandable ? "summary" : "div", null, "event-head");
-  const [label, tone] = eventBadges[ev.kind] || [ev.kind, ""];
+  const failure = ev.kind === "silent" && selectionFailure(ev.detail);
+  const [label, tone] = failure ? ["选句失败", "err"] : eventBadges[ev.kind] || [ev.kind, ""];
   const text = node("div", null, "event-text");
   const room = ev.chat_name || ev.chat_key;
-  const skip = ev.kind === "skip" && ev.detail?.reason;
+  const sent = ev.kind === "sent";
+  const reason = (ev.kind === "skip" || ev.kind === "silent") && ev.detail?.reason;
   const partial = sent && ev.detail?.partial;
-  const context = [room, skip && reasonLabel(skip), skip && ev.detail.partial && "已发送部分消息"].filter(Boolean);
+  const context = [room, failure || reasonLabel(reason), ev.kind === "skip" && ev.detail?.partial && "已发送部分消息"].filter(Boolean);
   if (context.length) text.append(node("small", context.join(" · ")));
   const lines = sent && ev.detail?.bubbles;
   text.append(node("div", lines?.length ? lines.join(" / ") : ev.summary));
   head.append(node("time", timeShort(ev.created_at)),
     node("span", partial ? "部分发送" : label, "tag " + (partial ? "warn" : tone)), text);
   row.append(head);
-  if (sent) {
+  if (hasGraph) {
     row.classList.add("outgoing");
     head.append(node("span", "决策图", "expand-label"));
     const panel = node("div", null, "event-graph");

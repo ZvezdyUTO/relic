@@ -8,9 +8,30 @@ const reasons = new Map(Object.entries({
   hourly_chat_bubbles: "本群消息条数已达上限",
   mention_suppress_interval: "高频 @ 延长了主动间隔",
   mention_suppress_prob: "高频 @ 降低了主动通过率",
+  select_unavailable: "选句阶段失败（降级静默）",
+  model_silent: "模型主动选择静默",
+  critic_reject: "审稿拦截（全部删去）",
+  observe_dry_run: "观察试跑，未实际发送",
+  invalid_tool_call: "模型返回的工具调用不合法",
+  no_tool_call: "模型直接输出了文本，未调用工具",
+  multiple_tool_calls: "模型返回了多个工具调用",
+  unknown_tool: "模型调用了未知工具",
+  invalid_tool_args: "工具参数 JSON 或字段不合法",
+  invalid_reply_ids: "选中的原话编号数量或内容不合法",
+  duplicate_or_empty_lines: "选中的原话重复或为空",
+  cooling_hit: "选中的原话命中冷却期",
+  invalid_sticker_id: "表情包 ID 无效",
+  reply_not_allowed: "当前轮不允许回复",
+  api_error: "模型接口调用异常",
   pass: "通过", allowed: "通过",
 }));
 export const reasonLabel = code => reasons.get(code) || code;
+export function selectionFailure(detail) {
+  if (detail?.reason === "select_unavailable" || detail?.via === "unavailable" || detail?.error) {
+    return reasonLabel(detail.error_detail?.reason || detail.error || "select_unavailable");
+  }
+}
+
 const pct = value => value == null ? null : Number((value * 100).toFixed(2)) + "%";
 const usage = (used, limit) => (used ?? 0) + " / " + (limit === 0 ? "不限" : limit ?? "—");
 
