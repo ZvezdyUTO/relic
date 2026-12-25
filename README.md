@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  自托管、多平台解耦、单进程多角色的纯原话记忆体（Engram）运行时与全链路 Trace 控制台<br />
-  基于 <strong>FastAPI · asyncio · PlatformRegistry (OneBot v11 / Generic Webhook) · OpenAI 兼容大模型</strong>
+  <strong>Clone someone from their chat logs and reply strictly with their real past quotes.</strong><br />
+  自动克隆某个人，所有回复只用他说过的原话。
 </p>
 
 ---
