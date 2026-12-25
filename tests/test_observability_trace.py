@@ -1,0 +1,300 @@
+"""Tests for full observability: message receipt feed, 5-stage DecisionTrace, dry-run observe isolation, and metrics."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from relic.observability.bus import BotLiveBus, ObservabilityHub
+from relic.pipeline.decision import CharacterEngine
+from relic.providers import openai_compat
+from relic.runtime import bot_engine as bot_mod
+from relic.runtime.bot_engine import BotEngine
+from relic.storage.chat_state_repo import ChatStateRepo
+from relic.storage.observability_repo import ObservabilityRepo
+from relic.storage.panel import CharacterPanel
+from tests.helpers import fake_text_resp, fake_tool_resp
+
+
+class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
+    async def test_whitelist_privacy_observe_dry_run_isolation_and_full_decision_trace(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            panel = CharacterPanel(Path(td))
+            panel.apply_import_atomic(
+                "seed.jsonl",
+                "jsonl",
+                [
+                    ("晚饭吃啥", "去吃烧烤吧", "u1", 1000),
+                    ("晚饭吃啥", "顺便来两串烤茄子", "u1", 1005),
+                    ("晚饭吃啥", "昨天导员找我签字了", "u1", 1010),
+                ],
+            )
+            store = ChatStateRepo(Path(td) / "state.db")
+            obs = ObservabilityRepo(store)
+            bus = BotLiveBus("trace_bot")
+            sub_q = bus.subscribe()
+
+            sent: list[str] = []
+
+            class FakeSend:
+                stickers: dict[str, str] = {}
+
+                async def __call__(self, chat_type, chat_id, action, line=None, index=0):
+                    sent.append(line or "")
+                    return f"live_mid_{len(sent)}"
+
+            fake_client = SimpleNamespace(
+                chat=SimpleNamespace(
+                    completions=SimpleNamespace(
+                        create=AsyncMock(
+                            side_effect=[
+                                # Dry-run turn: Plan -> Select -> Critic
+                                fake_text_resp(
+                                    json.dumps(
+                                        {
+                                            "reply_intent": "约吃烧烤",
+                                            "mood": "开心",
+                                            "queries": ["去吃烧烤吧", "烤茄子"],
+                                            "response_act": ["playful"],
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                ),
+                                fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002", "c003"]}),
+                                fake_text_resp('{"verdict":"revise","ids":["c001","c002"]}'),
+                                # Live turn: Plan -> Select -> Critic
+                                fake_text_resp(
+                                    json.dumps(
+                                        {
+                                            "reply_intent": "赞同吃烧烤",
+                                            "mood": "馋",
+                                            "queries": ["去吃烧烤吧", "烤茄子"],
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                ),
+                                fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002"]}),
+                                fake_text_resp('{"verdict":"keep"}'),
+                            ]
+                        )
+                    )
+                ),
+                close=AsyncMock(),
+            )
+
+            with patch.object(openai_compat, "make_openai_client", return_value=fake_client):
+                eng = CharacterEngine(
+                    "银手",
+                    lambda: {
+                        "rev": 1,
+                        "base_url": "https://api.test/v1",
+                        "api_key": "k",
+                        "chat_model": "mock-gpt",
+                    },
+                )
+                bot = BotEngine(
+                    store,
+                    eng,
+                    FakeSend(),
+                    owner="90001",
+                    self_id="10001",
+                    name="银手",
+                    bot_id="trace_bot",
+                    obs_repo=obs,
+                    live_bus=bus,
+                )
+                bot.panel = panel
+
+                # 1. Non-whitelisted group: ZERO event_logs and ZERO decision_traces!
+                bot.receive(
+                    {
+                        "post_type": "message",
+                        "message_type": "group",
+                        "self_id": 10001,
+                        "group_id": 222222,
+                        "user_id": 501,
+                        "message_id": "m_unauth",
+                        "message": [{"type": "at", "data": {"qq": "10001"}}, {"type": "text", "data": {"text": "秘密群消息"}}],
+                    }
+                )
+                await asyncio.gather(*list(bot.jobs | bot.bg_jobs))
+                self.assertEqual(obs.list_events(), [])
+                self.assertEqual(obs.list_traces(), [])
+
+                # 2. Whitelisted group in Observe + dry_run_in_observe=True:
+                # Runs full LLM Plan -> Recall -> Select -> Critic and writes trace (outcome="dry_run"),
+                # but sends ZERO messages and does NOT mark cooldown or answered!
+                rev, st = panel.state()
+                st["enabled_groups"] = ["111111"]
+                st["live_reply"] = False
+                st["dry_run_in_observe"] = True
+                rev = panel.save(rev, st)
+
+                with patch.object(bot_mod, "DIRECT_DELAY", 0.01):
+                    bot.receive(
+                        {
+                            "post_type": "message",
+                            "message_type": "group",
+                            "self_id": 10001,
+                            "group_id": 111111,
+                            "group_name": "美食群",
+                            "user_id": 502,
+                            "message_id": "m_dry",
+                            "sender": {"nickname": "吃货"},
+                            "message": [
+                                {"type": "at", "data": {"qq": "10001"}},
+                                {"type": "text", "data": {"text": "晚饭吃啥"}},
+                            ],
+                        }
+                    )
+                    await asyncio.gather(*list(bot.jobs | bot.bg_jobs))
+
+                self.assertEqual(sent, [])
+                self.assertFalse(store.answered("111111", "m_dry"))
+                self.assertFalse(panel.reply_cooling("去吃烧烤吧"))
+
+                traces = obs.list_traces()
+                self.assertEqual(len(traces), 1)
+                dry_trace = obs.get_trace(traces[0]["trace_id"])
+                assert dry_trace is not None
+                self.assertEqual(dry_trace["outcome"], "dry_run")
+                self.assertEqual(dry_trace["mode"], "observe_dry_run")
+                self.assertEqual(dry_trace["stages"]["plan"]["reply_intent"], "约吃烧烤")
+                self.assertEqual(dry_trace["stages"]["critic"]["verdict"], "revise")
+                self.assertEqual(len(dry_trace["stages"]["critic"]["dropped_bubbles"]), 1)
+                self.assertEqual(len(dry_trace["final_bubbles"]), 2)
+
+                # 3. Switch to Live mode -> sends bubbles AND records `sent` trace + telemetry metrics!
+                st["live_reply"] = True
+                rev = panel.save(rev, st)
+                with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.01):
+                    bot.receive(
+                        {
+                            "post_type": "message",
+                            "message_type": "group",
+                            "self_id": 10001,
+                            "group_id": 111111,
+                            "group_name": "美食群",
+                            "user_id": 503,
+                            "message_id": "m_live",
+                            "sender": {"nickname": "夜宵王"},
+                            "message": [
+                                {"type": "at", "data": {"qq": "10001"}},
+                                {"type": "text", "data": {"text": "晚饭吃啥呀"}},
+                            ],
+                        }
+                    )
+                    await asyncio.gather(*list(bot.jobs | bot.bg_jobs))
+
+                self.assertEqual(len(sent), 2)
+                metrics = obs.get_metrics_summary()
+                self.assertEqual(metrics["last_24h"]["received"], 2)
+                self.assertEqual(metrics["last_24h"]["dry_run"], 1)
+                self.assertEqual(metrics["last_24h"]["sent"], 1)
+                self.assertEqual(metrics["last_24h"]["critic_revise"], 1)
+                self.assertGreaterEqual(metrics["latency"]["samples"], 2)
+
+                # Live bus received real-time events
+                self.assertFalse(sub_q.empty())
+                bus.unsubscribe(sub_q)
+                await eng.close()
+
+                # Verify dry-run trace strictly separated planned_bubbles vs sent_bubbles
+                self.assertEqual(len(dry_trace["planned_bubbles"]), 2)
+                self.assertEqual(dry_trace["stages"]["delivery"]["sent_bubbles"], [])
+                self.assertEqual(dry_trace["trigger_uid"], "502")
+            obs.close()
+            store.close()
+
+    async def test_worker_thread_emit_sse_close_sentinel_pending_seq_and_owner_unmute_log(self) -> None:
+        hub = ObservabilityHub()
+        bus = hub.bus_for("b_obs")
+        q = bus.subscribe()
+
+        # 1. Pending room monotonic sequence token prevents stale clear from wiping newer pending entry
+        seq1 = bus.set_pending_room("g1", chat_name="群1", direct=False, trigger_at=9999999999.0)
+        seq2 = bus.set_pending_room("g1", chat_name="群1", direct=True, trigger_at=9999999999.0)
+        bus.clear_pending_room("g1", seq1)
+        self.assertEqual(len(bus.runtime_state()["pending_rooms"]), 1)
+        bus.clear_pending_room("g1", seq2)
+        self.assertEqual(len(bus.runtime_state()["pending_rooms"]), 0)
+
+        # 2. Worker thread emit schedules safely onto the asyncio event loop
+        await asyncio.to_thread(bus.emit, "event", {"summary": "来自工作线程的事件"})
+        await asyncio.sleep(0.02)
+        msg = await asyncio.wait_for(q.get(), timeout=1.0)
+        assert msg is not None
+        self.assertEqual(msg["summary"], "来自工作线程的事件")
+
+        # 3. Removing bot from ObservabilityHub pushes None sentinel so SSE generators terminate immediately
+        hub.remove("b_obs")
+        await asyncio.sleep(0.02)
+        end_sig = await asyncio.wait_for(q.get(), timeout=1.0)
+        self.assertIsNone(end_sig)
+
+        # 4. Owner "银手 说话" unmute command produces exactly ONE "received" log (no duplicate)
+        with tempfile.TemporaryDirectory() as td:
+            p = CharacterPanel(Path(td))
+            rev, st = p.state()
+            st["enabled_groups"] = ["111111"]
+            st["live_reply"] = True
+            p.save(rev, st)
+            store = ChatStateRepo(Path(td) / "state.db")
+            obs = ObservabilityRepo(store)
+
+            class SilentEngine:
+                name = "银手"
+                model = ""
+                vision = ""
+
+                def embedding_snapshot(self):
+                    return None, "", ""
+
+                async def plan_retrieval(self, *a, **kw):
+                    return {"queries": [], "mood": ""}
+
+                async def decide(self, *a, **kw):
+                    return {"action": "silent", "via": "local"}
+
+            class DummySend:
+                stickers: dict[str, str] = {}
+
+                async def __call__(self, *a, **kw):
+                    return "m1"
+
+            bot = BotEngine(
+                store,
+                SilentEngine(),
+                DummySend(),
+                owner="90001",
+                self_id="10001",
+                name="银手",
+                obs_repo=obs,
+            )
+            bot.panel = p
+            with patch.object(bot_mod, "DIRECT_DELAY", 0.01):
+                bot.receive(
+                    {
+                        "post_type": "message",
+                        "message_type": "group",
+                        "self_id": 10001,
+                        "group_id": 111111,
+                        "user_id": 90001,
+                        "message_id": "m_speak",
+                        "sender": {"nickname": "管理员"},
+                        "message": [{"type": "text", "data": {"text": "银手 说话"}}],
+                    }
+                )
+                await asyncio.gather(*list(bot.jobs | bot.bg_jobs))
+
+            received_logs = obs.list_events(kind="received")
+            self.assertEqual(len(received_logs), 1)
+            config_logs = obs.list_events(kind="config")
+            self.assertEqual(len(config_logs), 1)
+            obs.close()
+            store.close()

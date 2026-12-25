@@ -1,0 +1,215 @@
+"""Character lifecycle, settings, and room whitelist routes."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from relic.domain.trace import EventLogEntry
+from relic.web.deps import WebContext
+from relic.web.security import read_json_bounded
+
+
+def _str_field(body: dict[str, Any], key: str) -> str:
+    val = body.get(key)
+    if val is None:
+        return ""
+    if not isinstance(val, str):
+        raise ValueError(f"字段 {key} 必须是字符串")
+    return val.strip()
+
+
+def build_bots_router(ctx: WebContext) -> APIRouter:
+    router = APIRouter()
+
+    @router.post("/api/bots")
+    async def create_or_update_bot(request: Request) -> Any:
+        body = await read_json_bounded(request)
+        try:
+            bot_id = _str_field(body, "bot_id")
+            name = _str_field(body, "name")
+            platform = _str_field(body, "platform").lower()
+            ws_url = _str_field(body, "ws_url")
+            http_url = _str_field(body, "http_url")
+            webui_url = _str_field(body, "webui_url")
+            self_id = _str_field(body, "self_id")
+            owner_raw = _str_field(body, "owner")
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        platform_config = body.get("platform_config")
+        if platform_config is not None and not isinstance(platform_config, dict):
+            return JSONResponse({"error": "平台配置格式有误"}, status_code=400)
+        access_token = body.get("access_token") if body.get("access_token") is not None else ""
+        webui_token = body.get("webui_token") if body.get("webui_token") is not None else ""
+        owner = owner_raw or None
+        clear_owner = "owner" in body and owner is None
+        clear_access_token = bool(body.get("clear_access_token"))
+        clear_webui_token = bool(body.get("clear_webui_token"))
+
+        if not isinstance(access_token, str) or len(access_token) > 256:
+            return JSONResponse({"error": "Access Token 格式无效或长度超出限制"}, status_code=400)
+        if not isinstance(webui_token, str) or len(webui_token) > 256:
+            return JSONResponse({"error": "WebUI Token 格式无效或长度超出限制"}, status_code=400)
+
+        if not bot_id:
+            if self_id and re.fullmatch(r"[1-9][0-9]{4,14}", self_id):
+                bot_id = "qq_" + self_id
+            else:
+                return JSONResponse({"error": "请填写角色 ID 或机器人账号 ID"}, status_code=400)
+
+        bot_id_norm = bot_id.strip().lower()
+        async with ctx.manager.lock_for(bot_id_norm):
+            existed_before = ctx.reg.get(bot_id_norm) is not None
+            try:
+                bot_id_saved = await asyncio.to_thread(
+                    ctx.reg.register,
+                    bot_id_norm,
+                    name or bot_id_norm,
+                    ws_url,
+                    platform=platform,
+                    platform_config=platform_config,
+                    http_url=http_url,
+                    access_token=access_token,
+                    webui_url=webui_url,
+                    webui_token=webui_token,
+                    self_id=self_id,
+                    owner=owner,
+                    clear_owner=clear_owner,
+                    clear_access_token=clear_access_token,
+                    clear_webui_token=clear_webui_token,
+                )
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            try:
+                await ctx.manager._start_bot_unlocked(bot_id_saved)
+            except Exception as exc:
+                if not existed_before:
+                    ctx.reg.delete_bot(bot_id_saved)
+                    ctx.manager._panels.pop(bot_id_saved, None)
+                    return JSONResponse(
+                        {"error": f"角色运行时初始化失败：{type(exc).__name__}"},
+                        status_code=500,
+                    )
+                return JSONResponse(
+                    {"error": f"配置已保存，但连接启动失败：{type(exc).__name__}", "bot_id": bot_id_saved},
+                    status_code=502,
+                )
+        return {"bot_id": bot_id_saved}
+
+    @router.post("/api/bots/{bot_id}/switch")
+    async def switch_bot(bot_id: str, request: Request) -> dict[str, Any]:
+        body = await read_json_bounded(request)
+        enabled = body.get("enabled")
+        bid = bot_id.strip().lower()
+        if not ctx.reg.get(bid) or type(enabled) is not bool:
+            raise HTTPException(status_code=400, detail="参数无效")
+        if enabled:
+            await ctx.manager.start_bot(bid)
+        else:
+            await ctx.manager.stop_bot(bid, update_db=True)
+        return {"ok": True}
+
+    @router.delete("/api/bots/{bot_id}")
+    async def delete_bot(bot_id: str) -> dict[str, Any]:
+        if not await ctx.manager.delete_bot(bot_id):
+            raise HTTPException(status_code=404, detail="角色不存在")
+        return {"ok": True}
+
+    @router.get("/api/bots/{bot_id}/state")
+    async def bot_state(bot_id: str) -> dict[str, Any]:
+        bid = bot_id.strip().lower()
+
+        def _read() -> dict[str, Any]:
+            store = ctx.get_panel(bid)
+            entry = ctx.reg.get(bid)
+            if not entry:
+                raise HTTPException(status_code=404, detail="角色不存在")
+            rev, data = store.state()
+            groups = store.list_rooms()
+            assets = store.list_assets()
+            pcfg = entry.get("platform_config_dict") or {}
+            bot_info = {
+                "bot_id": entry["bot_id"],
+                "name": entry["name"],
+                "platform": entry["platform"],
+                "platform_config": ctx.reg.public_platform_config(pcfg),
+                "self_id": entry["self_id"],
+                "ws_url": entry["ws_url"],
+                "http_url": entry["http_url"],
+                "webui_url": entry["webui_url"],
+                "owner": entry["owner"] or "",
+                "active": bool(entry["active"]),
+                "status": entry["status"],
+                "has_token": bool(entry["access_token"]),
+                "has_webui_token": bool(entry["webui_token"]),
+                **ctx.manager.runtime_summary(bid),
+            }
+            return {
+                "bot": bot_info,
+                "rev": rev,
+                "state": data,
+                "groups": groups,
+                "assets": assets,
+                "corpus": store.list_batches(),
+                "persona_memory": store.get_persona_memory(),
+                "enrichment": ctx.enrichment_payload(bid, store),
+            }
+
+        return await asyncio.to_thread(_read)
+
+    @router.post("/api/bots/{bot_id}/save")
+    async def save_state(bot_id: str, request: Request) -> Any:
+        bid = bot_id.strip().lower()
+        body = await read_json_bounded(request)
+        async with ctx.manager.lock_for(bid):
+            if not ctx.reg.get(bid):
+                raise HTTPException(status_code=404, detail="角色不存在")
+            epoch = ctx.manager.epoch_for(bid)
+            store = ctx.get_panel(bid)
+            try:
+                rev = await asyncio.to_thread(store.save, body.get("rev"), body.get("state"))
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            except RuntimeError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=409)
+            if ctx.manager.epoch_for(bid) != epoch or not ctx.reg.get(bid):
+                raise HTTPException(status_code=409, detail="角色已变更")
+            groups = await asyncio.to_thread(store.list_rooms)
+
+        try:
+            st = body.get("state") or {}
+            if ctx.manager.epoch_for(bid) == epoch and ctx.reg.get(bid):
+                obs = ctx.get_obs(bid)
+                mode_lbl = (
+                    "正式开口"
+                    if st.get("live_reply")
+                    else ("观察模式 + 试跑追踪" if st.get("dry_run_in_observe") else "观察模式")
+                )
+                await asyncio.to_thread(
+                    obs.log_event,
+                    EventLogEntry(
+                        kind="config",
+                        summary=f"保存角色规则（{mode_lbl} · 白名单 {len(st.get('enabled_groups') or [])} 个会话）",
+                        detail={"rev": rev, "live_reply": bool(st.get("live_reply"))},
+                    ),
+                )
+        except Exception:
+            pass
+        return {"rev": rev, "groups": groups}
+
+    @router.post("/api/bots/{bot_id}/groups/sync")
+    async def sync_groups(bot_id: str) -> Any:
+        bid = bot_id.strip().lower()
+        ctx.get_panel(bid)
+        try:
+            groups, synced = await ctx.manager.sync_groups(bid)
+            return {"ok": True, "synced": synced, "groups": groups}
+        except Exception as exc:
+            return JSONResponse({"error": f"同步会话列表失败：{type(exc).__name__}"}, status_code=502)
+
+    return router

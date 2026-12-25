@@ -1,198 +1,204 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1320" height="860" viewBox="0 0 1320 860" role="img" aria-labelledby="title description" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
-  <title id="title">Relic 纯原话检索与决策管线</title>
-  <desc id="description">离线导入聊天记录，建立倒排索引、人物记忆、原生连发缓存与可选语义索引。在线从上下文装配开始，依次经过意图规划、五路混合召回、质量过滤与分层 MMR、工具选句及只删不改审稿。原话发送成功后写入三小时跨群冷却，供后续检索过滤。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="944" viewBox="0 0 1320 944" role="img" aria-labelledby="title description" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif">
+  <title id="title">Relic v3.0 可插拔纯原话算法与全链路 Trace 管线</title>
+  <desc id="description">离线导入多种格式的聊天记录，建立语料索引并提炼人物记忆。在线按消息到达顺序装配上下文，规划检索意图，融合五路召回结果，筛选最多 200 条候选。工具只能选取原话，审稿只能删句。每条消息独立发送，按 trace_id 留存阶段耗时、路由命中、选句和删句对比，并通过 SSE 实时推送。</desc>
   <defs>
-    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1.15" fill="#CBD5E1" opacity="0.45"/></pattern>
-    <filter id="soft" x="-15%" y="-15%" width="130%" height="140%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.06" result="shadow"/>
-      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1.1" fill="#DCE4EF"/>
+    </pattern>
+    <filter id="soft" x="-12%" y="-15%" width="124%" height="140%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3.4" result="blur"/>
+      <feOffset in="blur" dx="0" dy="3" result="offset"/>
+      <feFlood flood-color="#162D51" flood-opacity="0.08" result="tint"/>
+      <feComposite in="tint" in2="offset" operator="in" result="shadow"/>
+      <feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#475569"/></marker>
-    <marker id="feed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#94A3B8"/></marker>
-    <marker id="return" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#059669"/></marker>
-    <style>
-      text{font-size:16px;fill:#334155}
-      .title{fill:#0F172A;font-weight:700;font-size:27px}
-      .heading{font-size:20px;font-weight:700}
-      .code,.num{font-family:ui-monospace, SFMono-Regular, Menlo, monospace;font-size:15px}
-      .num{font-weight:700;font-size:17px;fill:white;text-anchor:middle}
-      .mid{text-anchor:middle}.end{text-anchor:end}.bold{font-weight:700}.small{font-size:14px}
-      .blue{fill:#1E40AF}.purple{fill:#5B21B6}.green{fill:#065F46}.gold{fill:#92400E}.muted{fill:#475569}
-      .control{fill:#EFF6FF;stroke:#93C5FD}.think{fill:#F5F3FF;stroke:#C4B5FD}
-      .search{fill:#ECFDF5;stroke:#6EE7B7}.tool{fill:#FFFBEB;stroke:#FCD34D}
-      .tile{fill:#fff;stroke:#CBD5E1}
-      .icon{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.9}
-      .flow{fill:none;stroke:#475569;stroke-width:2.2;marker-end:url(#arrow)}
-      .feed{fill:none;stroke:#94A3B8;stroke-width:1.7;stroke-dasharray:5 4;marker-end:url(#feed)}
-      .back{fill:none;stroke:#059669;stroke-width:2;stroke-dasharray:6 5;marker-end:url(#return)}
-    </style>
-    <g id="lane">
-      <rect width="219" height="29" rx="8" stroke="#A7F3D0" fill="#fff"/>
-      <rect x="155" y="3" width="60" height="23" rx="6" fill="#D1FAE5"/>
-    </g>
-    <g id="symbol" class="icon" stroke="#fff">
-      <rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/>
-      <path d="M9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3"/>
-    </g>
-    <clipPath id="bar"><rect x="870" y="677" width="396" height="18" rx="6"/></clipPath>
   </defs>
+  <rect x="0.5" y="0.5" width="1319" height="943" rx="18" fill="#FCFDFE" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="1" y="1" width="1318" height="942" rx="18" fill="url(#dots)"/>
+  <rect x="32" y="24" width="40" height="40" rx="11" fill="#7C3AED"/>
+  <g transform="translate(39 31) scale(1.08333)"><path d="M4 5h6q3 0 3 3v8q0 3 3 3h5M4 19h3q2 0 2-2M13 12h8M18 9l3 3-3 3" stroke="#FFFFFF" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="86" y="54" font-size="27" fill="#122039" font-weight="700">Relic v3.0 可插拔纯原话算法与全链路 Trace 管线</text>
+  <path d="M850 45L880 45" fill="none" stroke="#526984" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M886 45l-9 -5l0 10Z" fill="#526984"/>
+  <text x="896" y="51" font-size="15" fill="#475569">在线决策</text>
+  <path d="M994 45L1024 45" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <path d="M1030 45l-9 -5l0 10Z" fill="#7C3AED"/>
+  <text x="1040" y="51" font-size="15" fill="#475569">离线输入</text>
+  <path d="M1138 45L1168 45" fill="none" stroke="#0E809A" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <path d="M1174 45l-9 -5l0 10Z" fill="#0E809A"/>
+  <text x="1184" y="51" font-size="15" fill="#475569">Trace 记录</text>
 
-  <rect x=".5" y=".5" width="1319" height="859" rx="18" fill="#FAFBFD" stroke="#E2E8F0"/>
-  <rect x="1" y="1" width="1318" height="858" rx="18" fill="url(#dots)"/>
-  <g transform="translate(32 25)">
-    <rect width="38" height="38" rx="11" fill="#2563EB"/><use xlink:href="#symbol" x="7" y="7"/>
-    <text x="52" y="29" class="title">Relic 纯原话检索与决策管线</text>
-  </g>
-  <g transform="translate(842 44)">
-    <path d="M0 0H34" class="flow"/><text x="44" y="6" class="muted">在线推理</text>
-    <path d="M145 0H179" class="feed"/><text x="189" y="6" class="muted">索引与记忆</text>
-    <path d="M307 0H341" class="back"/><text x="351" y="6" class="muted">冷却回写</text>
-  </g>
+  <!-- 01 · Offline ingestion -->
+  <rect x="32" y="89" width="1256" height="132" rx="14" fill="#F6F9FC" stroke="#C0CFDF" stroke-width="1.35" filter="url(#soft)"/>
+  <rect x="53" y="106" width="38" height="31" rx="8" fill="#526984"/>
+  <text x="72" y="127.5" font-size="16" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">01</text>
+  <text x="103" y="129" font-size="20" fill="#334B68" font-weight="700">离线语料导入</text>
+  <text x="54" y="166" font-size="18" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">ParserRegistry</text>
+  <text x="54" y="198" font-size="15" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">qq_txt · json · jsonl · csv · lines</text>
+  <path d="M389 155L417 155" fill="none" stroke="#526984" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M423 155l-9 -5l0 10Z" fill="#526984"/>
+  <rect x="440" y="105" width="342" height="100" rx="10" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.1"/>
+  <g transform="translate(456 118) scale(1)"><path d="M8 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0ZM3 21c0-10 18-10 18 0" stroke="#7C3AED" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="492" y="138" font-size="18" fill="#5B21B6" font-weight="700">人物记忆提炼</text>
+  <text x="458" y="166" font-size="16" fill="#334155">归纳说话习惯、语气和偏好</text>
+  <text x="458" y="191" font-size="15" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">persona_memory.md</text>
+  <rect x="842" y="105" width="424" height="100" rx="10" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1.1"/>
+  <g transform="translate(858 118) scale(1)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="894" y="138" font-size="18" fill="#065F46" font-weight="700">多格式语料索引</text>
+  <text x="860" y="166" font-size="16" fill="#334155">建立词项倒排索引和原生连发缓存</text>
+  <text x="860" y="191" font-size="15" fill="#065F46">可选语义增强 · 语义卡片与向量索引</text>
+  <g transform="translate(800 143) scale(1)"><path d="M12 5v14M5 12h14" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <g transform="translate(51 236) scale(0.958333)"><path d="M5 3H19Q22 3 22 6V15Q22 18 19 18H10L4 22V18Q2 18 2 15V6Q2 3 5 3ZM7 8h10M7 13h6" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="85" y="254" font-size="16" fill="#1E40AF" font-weight="700">在线消息进入</text>
+  <text x="203" y="254" font-size="15" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">IncomingEvent</text>
+  <path d="M611 222L611 265" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <path d="M611 271l5 -9l-10 0Z" fill="#7C3AED"/>
+  <path d="M1054 222L1054 265" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <path d="M1054 271l5 -9l-10 0Z" fill="#7C3AED"/>
 
-  <!-- Offline ingestion, with separate products for planning and recall -->
-  <rect x="32" y="85" width="1256" height="125" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <g transform="translate(53 106)">
-    <g class="icon" stroke="#475569">
-      <ellipse cx="11" cy="4" rx="10" ry="3.5"/><path d="M1 4v15c0 4.7 20 4.7 20 0V4M1 11.5c0 4.7 20 4.7 20 0"/>
-    </g>
-    <text x="35" y="19" class="heading">离线刻录与索引</text>
-    <text x="0" y="49" class="muted">聊天记录双模式导入</text>
-    <rect x="0" y="60" width="77" height="26" rx="7" fill="#DBEAFE"/><rect x="86" y="60" width="77" height="26" rx="7" fill="#DBEAFE"/>
-    <text x="38" y="79" class="code mid blue bold">pairs</text><text x="124" y="79" class="code mid blue bold">solo</text>
-  </g>
-  <path d="M246 148H280" class="flow"/>
-  <g filter="url(#soft)">
-    <rect x="293" y="104" width="247" height="87" rx="12" class="tile"/>
-    <rect x="556" y="104" width="229" height="87" rx="12" class="tile"/>
-    <rect x="801" y="104" width="218" height="87" rx="12" class="tile"/>
-    <rect x="1035" y="104" width="232" height="87" rx="12" class="tile"/>
-  </g>
-  <g class="mid">
-    <text x="670" y="139" class="bold">词项倒排表</text>
-    <text x="670" y="170" class="code muted">corpus_terms</text>
-    <text x="416" y="139" class="bold purple">Map-Reduce 人物记忆</text>
-    <text x="416" y="170" class="code purple">persona_memory</text>
-    <text x="910" y="139" class="bold green">原生连发缓存</text>
-    <text x="910" y="170" class="code green">burst_map</text>
-    <text x="1151" y="139" class="bold green">语义增强（可选）</text>
-    <text x="1151" y="170" class="green">语义卡片 · 向量索引</text>
-  </g>
+  <!-- 02 · Event ordering and context -->
+  <rect x="32" y="274" width="352" height="200" rx="14" fill="#EFF6FF" stroke="#A4C7FB" stroke-width="1.35" filter="url(#soft)"/>
+  <rect x="52" y="292" width="38" height="31" rx="8" fill="#2563EB"/>
+  <text x="71" y="313.5" font-size="16" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">02</text>
+  <text x="102" y="315" font-size="20" fill="#1E40AF" font-weight="700">平台无关上下文装配</text>
+  <g transform="translate(339 296) scale(0.958333)"><path d="M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0ZM12 6v6l4 2" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="53" y="354" font-size="17" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">RoomState</text>
+  <text x="171" y="354" font-size="16" fill="#334155">按到达序调度</text>
+  <text x="53" y="383" font-size="16" fill="#334155">旧事件不能抢占较新的直接请求</text>
+  <path d="M53 400H362" fill="none" stroke="#A4C7FB" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="53" y="428" font-size="16" fill="#334155">会话窗口、引用消息与视觉标签</text>
+  <text x="53" y="456" font-size="16" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">TurnContext</text>
 
-  <g transform="translate(32 233)">
-    <rect width="4" height="19" rx="2" fill="#2563EB"/><text x="14" y="16" class="bold" style="font-size:18px">在线推理</text>
-    <text x="112" y="16" class="muted">群聊事件、被 @ 或收到引用回复</text>
-  </g>
-  <path d="M416 192V228Q416 237 425 237H521Q530 237 530 246V265" class="feed"/><path d="M1151 192V265" class="feed"/>
-  <path d="M910 192V218Q910 227 919 227H1019Q1028 227 1028 236V265" class="feed"/>
-  <path d="M670 192V228Q670 237 679 237H901Q910 237 910 246V265" class="feed"/>
+  <!-- 03 · HyDE retrieval planning -->
+  <rect x="428" y="274" width="370" height="200" rx="14" fill="#F6F3FF" stroke="#C4B5FD" stroke-width="1.35" filter="url(#soft)"/>
+  <rect x="448" y="292" width="38" height="31" rx="8" fill="#7C3AED"/>
+  <text x="467" y="313.5" font-size="16" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">03</text>
+  <text x="498" y="315" font-size="20" fill="#5B21B6" font-weight="700">意图与假设短句规划</text>
+  <rect x="689" y="292" width="89" height="30" rx="8" fill="#EDE9FE"/>
+  <text x="733.5" y="312.5" font-size="15" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">Stage 1</text>
+  <text x="449" y="354" font-size="17" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">HydeRetrievalPlanner</text>
+  <text x="449" y="383" font-size="16" fill="#334155">分析回复意图、情绪与回应方式</text>
+  <path d="M449 400H776" fill="none" stroke="#C4B5FD" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="449" y="428" font-size="16" fill="#334155">生成 HyDE 假设短句，仅用于检索</text>
+  <text x="449" y="456" font-size="16" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">RetrievalPlan</text>
+  <path d="M386 374L419 374" fill="none" stroke="#526984" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M425 374l-9 -5l0 10Z" fill="#526984"/>
+  <path d="M800 374L833 374" fill="none" stroke="#526984" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M839 374l-9 -5l0 10Z" fill="#526984"/>
 
-  <!-- Six ordered steps arranged as a continuous two-row path -->
-  <g filter="url(#soft)">
-    <rect x="32" y="268" width="350" height="241" rx="12" class="control"/>
-    <rect x="424" y="268" width="382" height="241" rx="12" class="think"/>
-    <rect x="848" y="268" width="440" height="241" rx="12" class="search"/>
-    <rect x="848" y="553" width="440" height="241" rx="12" class="search"/>
-    <rect x="424" y="553" width="382" height="241" rx="12" class="tool"/>
-    <rect x="32" y="553" width="350" height="241" rx="12" class="think"/>
-  </g>
-  <path d="M383 389H421" class="flow"/>
-  <path d="M807 389H845" class="flow"/>
-  <path d="M1068 510V550" class="flow"/>
-  <path d="M847 673H809" class="flow"/>
-  <path d="M423 673H385" class="flow"/>
+  <!-- 04 · Five pluggable recall routes -->
+  <rect x="842" y="274" width="446" height="470" rx="14" fill="#ECFDF5" stroke="#8DE2C1" stroke-width="1.35" filter="url(#soft)"/>
+  <rect x="862" y="292" width="38" height="31" rx="8" fill="#059669"/>
+  <text x="881" y="313.5" font-size="16" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">04</text>
+  <text x="912" y="315" font-size="20" fill="#065F46" font-weight="700">五路可插拔召回</text>
+  <rect x="1178" y="292" width="89" height="30" rx="8" fill="#D1FAE5"/>
+  <text x="1222.5" y="312.5" font-size="15" fill="#065F46" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">Stage 2</text>
+  <text x="863" y="354" font-size="17" fill="#065F46" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">RecallRouteRegistry</text>
+  <rect x="863" y="370" width="182" height="29" rx="7" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
+  <g transform="translate(875 375) scale(0.75)"><path d="M2 10a8 8 0 1 0 16 0 8 8 0 1 0-16 0ZM16 16l6 6" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="905" y="390" font-size="15" fill="#065F46" font-weight="700">HyDE 词项检索</text>
+  <path d="M1046 384.5C1080 384.5 1075 456.5 1102 456.5" fill="none" stroke="#34B58B" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="863" y="406" width="182" height="29" rx="7" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
+  <g transform="translate(875 411) scale(0.75)"><path d="M4 19V8M10 19V3M16 19V11M22 19V6" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="905" y="426" font-size="15" fill="#065F46" font-weight="700">语义向量</text>
+  <path d="M1046 420.5C1080 420.5 1075 456.5 1102 456.5" fill="none" stroke="#34B58B" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="863" y="442" width="182" height="29" rx="7" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
+  <g transform="translate(875 447) scale(0.75)"><path d="M2 7 12 2 22 7 12 12ZM2 12l10 5 10-5M2 17l10 5 10-5" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="905" y="462" font-size="15" fill="#065F46" font-weight="700">回应动作桶</text>
+  <path d="M1046 456.5C1080 456.5 1075 456.5 1102 456.5" fill="none" stroke="#34B58B" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="863" y="478" width="182" height="29" rx="7" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
+  <g transform="translate(875 483) scale(0.75)"><path d="M5 3H19Q22 3 22 6V15Q22 18 19 18H10L4 22V18Q2 18 2 15V6Q2 3 5 3ZM7 8h10M7 13h6" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="905" y="498" font-size="15" fill="#065F46" font-weight="700">原句与引用</text>
+  <path d="M1046 492.5C1080 492.5 1075 456.5 1102 456.5" fill="none" stroke="#34B58B" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>
+  <rect x="863" y="514" width="182" height="29" rx="7" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
+  <g transform="translate(875 519) scale(0.75)"><path d="M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0ZM7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0ZM12 12h.1" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="905" y="534" font-size="15" fill="#065F46" font-weight="700">条件探索</text>
+  <path d="M1046 528.5C1080 528.5 1075 456.5 1102 456.5" fill="none" stroke="#34B58B" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="1102" cy="456.5" r="4" fill="#059669"/>
+  <path d="M1105 456.5L1122 456.5" fill="none" stroke="#059669" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M1128 456.5l-9 -5l0 10Z" fill="#059669"/>
+  <rect x="1132" y="399" width="134" height="115" rx="11" fill="#D1FAE5" stroke="#8DE2C1" stroke-width="1.2"/>
+  <text x="1199" y="434" font-size="24" fill="#065F46" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">RRF</text>
+  <text x="1199" y="463" font-size="16" fill="#065F46" font-weight="700" text-anchor="middle">排序融合</text>
+  <text x="1199" y="493" font-size="16" fill="#065F46" font-weight="700" text-anchor="middle">× 质量乘子</text>
+  <path d="M1199 516L1199 550" fill="none" stroke="#059669" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M1199 556l5 -9l-10 0Z" fill="#059669"/>
+  <rect x="863" y="560" width="403" height="90" rx="10" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
+  <g transform="translate(878 577) scale(0.958333)"><path d="M2 4h20l-8 9v6l-4 2v-8Z" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="912" y="596" font-size="18" fill="#065F46" font-weight="700">分层 MMR</text>
+  <text x="1250" y="596" font-size="18" fill="#065F46" font-weight="700" text-anchor="end">最多 200 条候选</text>
+  <text x="881" y="630" font-size="16" fill="#334155">过滤冷却原话，兼顾相关性和多样性</text>
+  <rect x="863" y="668" width="403" height="54" rx="9" fill="#ECFDF5" stroke="#059669" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <g transform="translate(878 683) scale(0.958333)"><path d="M12 5v14M5 12h14" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="913" y="701" font-size="16" fill="#065F46" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">PostReranker</text>
+  <text x="1248" y="701" font-size="16" fill="#065F46" text-anchor="end">预留重排钩子</text>
 
-  <!-- 01 Context -->
-  <rect x="52" y="285" width="36" height="30" rx="8" fill="#2563EB"/><text x="70" y="306" class="num">01</text>
-  <text x="101" y="307" class="heading blue">上下文装配</text>
-  <rect x="52" y="333" width="310" height="55" rx="9" fill="white" stroke="#BFDBFE"/>
-  <g transform="translate(68 349)" class="icon" stroke="#2563EB">
-    <path d="M4 1h17a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H10l-7 5v-5a3 3 0 0 1-3-3V4a3 3 0 0 1 4-3Z"/>
-    <path d="M6 7h12M6 12h7"/>
-  </g>
-  <text x="107" y="366" class="blue bold">12–36 条动态活跃窗口</text>
-  <g fill="#60A5FA"><circle cx="60" cy="412" r="3.5"/><circle cx="60" cy="445" r="3.5"/><circle cx="60" cy="478" r="3.5"/></g>
-  <text x="76" y="418">为历史消息标注相对时间</text>
-  <text x="76" y="451"><tspan class="code blue bold">get_msg</tspan> 回溯被引用的消息</text>
-  <text x="76" y="484"><tspan class="code blue bold">image_tags</tspan> 白名单视觉标签</text>
+  <!-- 05 · Tool selection and deletion-only review -->
+  <rect x="428" y="518" width="370" height="226" rx="14" fill="#FFFAEB" stroke="#F6CF7A" stroke-width="1.35" filter="url(#soft)"/>
+  <rect x="448" y="536" width="38" height="31" rx="8" fill="#C46A0B"/>
+  <text x="467" y="557.5" font-size="16" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">05</text>
+  <text x="498" y="559" font-size="20" fill="#92400E" font-weight="700">工具选句与只删不改审稿</text>
+  <g transform="translate(754 541) scale(0.916667)"><path d="M6 10h12q2 0 2 2v8q0 2-2 2H6q-2 0-2-2v-8q0-2 2-2ZM7 10V7a5 5 0 0 1 10 0v3M12 15v2" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <rect x="449" y="583" width="92" height="30" rx="8" fill="#FEEDBF"/>
+  <text x="495.0" y="603.5" font-size="14" fill="#92400E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">Stage 3A</text>
+  <text x="553" y="604" font-size="16" fill="#92400E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">ToolCallingSelector</text>
+  <text x="449" y="636" font-size="15" fill="#334155">文字回复只能按 ID 选取 2–5 条原话</text>
+  <rect x="449" y="660" width="92" height="30" rx="8" fill="#FEEDBF"/>
+  <text x="495.0" y="680.5" font-size="14" fill="#92400E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">Stage 3B</text>
+  <text x="553" y="681" font-size="16" fill="#92400E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">DeletionOnlyCritic</text>
+  <text x="449" y="713" font-size="15" fill="#334155">只删句，保留原文和顺序，不足 2 句则静默</text>
+  <path d="M449 647H776" fill="none" stroke="#F6CF7A" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M840 608L807 608" fill="none" stroke="#526984" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M801 608l9 5l0 -10Z" fill="#526984"/>
 
-  <!-- 02 Planning -->
-  <rect x="444" y="285" width="36" height="30" rx="8" fill="#7C3AED"/><text x="462" y="306" class="num">02</text>
-  <text x="493" y="307" class="heading purple">意图规划 · Plan / HyDE</text>
-  <text x="445" y="352" class="bold purple">输入</text><text x="501" y="352">最近 16 条对话与人物记忆</text>
-  <text x="501" y="381" class="code">quoted_message</text>
-  <path d="M445 400H785" stroke="#DDD6FE"/>
-  <text x="445" y="430" class="bold purple">输出</text><text x="501" y="430" class="code">reply_intent · mood</text>
-  <text x="501" y="457" class="code">response_act</text>
-  <text x="501" y="484" class="bold purple">2–4 条 HyDE 假设回复短句</text>
+  <!-- 06 · Atomic delivery -->
+  <rect x="32" y="518" width="352" height="226" rx="14" fill="#EFF6FF" stroke="#A4C7FB" stroke-width="1.35" filter="url(#soft)"/>
+  <rect x="52" y="536" width="38" height="31" rx="8" fill="#2563EB"/>
+  <text x="71" y="557.5" font-size="16" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">06</text>
+  <text x="102" y="559" font-size="20" fill="#1E40AF" font-weight="700">逐条原子发送</text>
+  <rect x="273" y="536" width="89" height="30" rx="8" fill="#DBEAFE"/>
+  <text x="317.5" y="556.5" font-size="15" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">Stage 4</text>
+  <g transform="translate(53 586) scale(0.875)"><path d="M2 10 22 2 14 22 10 14ZM10 14 22 2" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="85" y="603" font-size="16" fill="#334155">按原话顺序逐条发送</text>
+  <g transform="translate(53 622) scale(0.875)"><path d="M4 12l5 5L20 6" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="85" y="639" font-size="16" fill="#334155">发送成功后，逐条写入跨群冷却</text>
+  <g transform="translate(53 658) scale(0.875)"><path d="M12 2 21 5V11C21 17 17 20 12 22 7 20 3 17 3 11V5ZM8 12l3 3 5-6" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="85" y="675" font-size="16" fill="#334155">被叫停或抢占时，终止后续发送</text>
+  <path d="M53 692H363" fill="none" stroke="#A4C7FB" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="53" y="722" font-size="15" fill="#1E40AF" font-weight="700">观察模式可试跑决策，记录 Trace 并静默</text>
+  <path d="M426 632L393 632" fill="none" stroke="#526984" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M387 632l9 5l0 -10Z" fill="#526984"/>
 
-  <!-- 03 Parallel recall channels, weighted reciprocal rank fusion -->
-  <rect x="868" y="285" width="36" height="30" rx="8" fill="#059669"/><text x="886" y="306" class="num">03</text>
-  <text x="917" y="307" class="heading green">五路混合召回</text>
-  <g transform="translate(868 327)">
-    <use xlink:href="#lane"/><use xlink:href="#lane" y="34"/><use xlink:href="#lane" y="68"/><use xlink:href="#lane" y="102"/><use xlink:href="#lane" y="136"/>
-    <text x="13" y="20" class="green">HyDE 短句</text><text x="185" y="20" class="green mid code bold">1.0</text>
-    <text x="13" y="54" class="green">语义向量</text><text x="185" y="54" class="green mid code bold">0.90</text>
-    <text x="13" y="88" class="green">12 类动作桶</text><text x="185" y="88" class="green mid code bold">0.85</text>
-    <text x="13" y="122" class="green">原句与引用</text><text x="185" y="122" class="green mid code bold">0.35</text>
-    <text x="13" y="156" class="green">条件探索</text><text x="185" y="156" class="green mid code bold">0.10</text>
-    <g fill="none" stroke="#34B98A" stroke-width="1.8">
-      <path d="M219 14.5C261 14.5 234 82.5 265 82.5M219 48.5C251 48.5 242 82.5 265 82.5M219 82.5H265M219 116.5C251 116.5 242 82.5 265 82.5M219 150.5C261 150.5 234 82.5 265 82.5"/>
-    </g>
-    <circle cx="265" cy="82.5" r="4" fill="#059669"/><path d="M265 82.5H287" stroke="#059669" stroke-width="2" marker-end="url(#return)"/>
-    <rect x="290" y="41" width="108" height="83" rx="12" fill="#D1FAE5" stroke="#6EE7B7"/>
-    <text x="344" y="77" class="mid green bold code" style="font-size:23px">RRF</text><text x="344" y="103" class="mid green code">k = 60</text>
-  </g>
-
-  <!-- 04 Quotas total 97%; the remaining 3% fills available slots. -->
-  <rect x="868" y="570" width="36" height="30" rx="8" fill="#059669"/><text x="886" y="591" class="num">04</text>
-  <text x="917" y="592" class="heading green">质量过滤与分层 MMR</text>
-  <text x="870" y="629">本地质量加权 · 3h 跨群硬冷却 · 频次衰减</text>
-  <text x="870" y="663" class="bold green">200 条候选配额</text>
-  <text x="1266" y="663" class="end code green">λ = 0.68</text>
-  <g clip-path="url(#bar)">
-    <rect x="870" y="677" width="40" height="18" fill="#60A5FA"/>
-    <rect x="910" y="677" width="170" height="18" fill="#10B981"/>
-    <rect x="1080" y="677" width="107" height="18" fill="#A78BFA"/>
-    <rect x="1187" y="677" width="67" height="18" fill="#FBBF24"/>
-    <rect x="1254" y="677" width="12" height="18" fill="#94A3B8"/>
-    <path d="M910 677v18M1080 677v18M1187 677v18M1254 677v18" stroke="#fff" stroke-width="2"/>
-  </g>
-  <rect x="871" y="712" width="11" height="11" rx="3" fill="#60A5FA"/><text x="892" y="724">短反应 10%</text>
-  <rect x="1062" y="712" width="11" height="11" rx="3" fill="#10B981"/><text x="1083" y="724">HyDE 43%</text>
-  <rect x="871" y="740" width="11" height="11" rx="3" fill="#A78BFA"/><text x="892" y="752">动作桶 27%</text>
-  <rect x="1062" y="740" width="11" height="11" rx="3" fill="#FBBF24"/><text x="1083" y="752">原生连发 17%</text>
-  <rect x="871" y="768" width="11" height="11" rx="3" fill="#94A3B8"/><text x="892" y="779" class="muted small">余量补齐 3%</text>
-
-  <!-- 05 Only tool calls may produce a decision. -->
-  <rect x="444" y="570" width="36" height="30" rx="8" fill="#B45309"/><text x="462" y="591" class="num">05</text>
-  <text x="493" y="592" class="heading gold">严格 Function Calling 选句</text>
-  <g fill="white" stroke="#FDE68A">
-    <rect x="444" y="618" width="342" height="36" rx="8"/><rect x="444" y="663" width="342" height="36" rx="8"/>
-    <rect x="444" y="708" width="342" height="36" rx="8"/>
-  </g>
-  <text x="457" y="642" class="code gold bold">reply_with_corpus</text><text x="772" y="642" class="gold end">2–5 个原话 ID</text>
-  <text x="457" y="687" class="code gold bold">send_sticker</text><text x="772" y="687" class="gold end">表情包（可选）</text>
-  <text x="457" y="732" class="code gold bold">stay_silent</text><text x="772" y="732" class="gold end">保持静默</text>
-  <g transform="translate(446 761)" class="icon" stroke="#B45309">
-    <rect x="0" y="5" width="14" height="11" rx="2"/><path d="M3 5V3a4 4 0 0 1 8 0v2"/>
-  </g>
-  <text x="472" y="775" class="gold bold">仅接受工具调用，拒绝自由生成</text>
-
-  <!-- 06 Deletion-only review and delivery -->
-  <rect x="52" y="570" width="36" height="30" rx="8" fill="#7C3AED"/><text x="70" y="591" class="num">06</text>
-  <text x="101" y="592" class="heading purple">只删不改审稿 · Critic</text>
-  <text x="53" y="630">最近 8 条对话、引用与识图标签</text>
-  <text x="53" y="658">剔除跑偏句，不足 2 句则静默</text>
-  <path d="M52 679H362" stroke="#DDD6FE"/>
-  <g transform="translate(54 699)" class="icon" stroke="#7C3AED">
-    <path d="M0 8 20 0l-7 20-4-9ZM9 11 20 0"/>
-  </g>
-  <text x="86" y="716" class="purple bold">按原顺序逐条发送</text>
-  <text x="53" y="747">首条引用原消息</text>
-  <text x="53" y="775">后续气泡间隔 <tspan class="code purple bold">0.85s</tspan> 依次发出</text>
-
-  <!-- Successful sends affect future filtering for this role in every group. -->
-  <path d="M207 795V817Q207 829 219 829H1056Q1068 829 1068 817V797" class="back"/>
-  <rect x="433" y="812" width="414" height="34" rx="17" class="search"/>
-  <text x="640" y="835" class="mid green bold">逐条发送成功后，写入该角色的 3h 跨群冷却</text>
+  <!-- A single trace spans context, plan, recall, selection, review and delivery -->
+  <path d="M208 746L208 780" fill="none" stroke="#0E809A" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <path d="M208 786l5 -9l-10 0Z" fill="#0E809A"/>
+  <path d="M613 746L613 780" fill="none" stroke="#0E809A" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <path d="M613 786l5 -9l-10 0Z" fill="#0E809A"/>
+  <path d="M1065 746L1065 780" fill="none" stroke="#0E809A" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 5"/>
+  <path d="M1065 786l5 -9l-10 0Z" fill="#0E809A"/>
+  <rect x="32" y="789" width="1256" height="130" rx="14" fill="#F0FBFE" stroke="#96D8E8" stroke-width="1.35" filter="url(#soft)"/>
+  <g transform="translate(53 806) scale(1.04167)"><path d="M1 12h5l3-8 5 16 3-8h6" stroke="#0E809A" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="90" y="827" font-size="20" fill="#155E75" font-weight="700">TurnTraceBuilder</text>
+  <text x="53" y="860" font-size="16" fill="#155E75">按 trace_id 串联整轮决策</text>
+  <text x="53" y="891" font-size="16" fill="#334155">记录每个阶段的耗时和结果</text>
+  <path d="M331 810V899" fill="none" stroke="#96D8E8" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <g transform="translate(356 826) scale(0.916667)"><path d="M5 3H19Q22 3 22 6V15Q22 18 19 18H10L4 22V18Q2 18 2 15V6Q2 3 5 3ZM7 8h10M7 13h6" stroke="#0E809A" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="389" y="844" font-size="16" fill="#334155">上下文与规划</text>
+  <g transform="translate(600 826) scale(0.916667)"><path d="M2 10a8 8 0 1 0 16 0 8 8 0 1 0-16 0ZM16 16l6 6" stroke="#0E809A" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="633" y="844" font-size="16" fill="#334155">各路命中与候选</text>
+  <g transform="translate(356 870) scale(0.916667)"><path d="M2 4h20l-8 9v6l-4 2v-8Z" stroke="#0E809A" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="389" y="888" font-size="16" fill="#334155">工具选择与删句前后对比</text>
+  <g transform="translate(600 870) scale(0.916667)"><path d="M2 10 22 2 14 22 10 14ZM10 14 22 2" stroke="#0E809A" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="633" y="888" font-size="16" fill="#334155">实发内容或拦截原因</text>
+  <path d="M836 854H868Q878 854 878 844V839Q878 830 888 830H903M868 854Q878 854 878 864V869Q878 878 888 878H903" fill="none" stroke="#0E809A" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M901 830L919 830" fill="none" stroke="#0E809A" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M925 830l-9 -5l0 10Z" fill="#0E809A"/>
+  <path d="M901 878L919 878" fill="none" stroke="#0E809A" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M925 878l-9 -5l0 10Z" fill="#0E809A"/>
+  <rect x="928" y="810" width="337" height="40" rx="8" fill="#FFFFFF" stroke="#96D8E8" stroke-width="1"/>
+  <g transform="translate(944 819) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#0E809A" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="979" y="836" font-size="16" fill="#155E75" font-weight="700">写入 state.db，支持决策回放</text>
+  <rect x="928" y="858" width="337" height="40" rx="8" fill="#FFFFFF" stroke="#96D8E8" stroke-width="1"/>
+  <g transform="translate(944 867) scale(0.875)"><path d="M3 18a3 3 0 0 1 3 3M3 12a9 9 0 0 1 9 9M3 6a15 15 0 0 1 15 15M3 1a20 20 0 0 1 20 20" stroke="#0E809A" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="979" y="884" font-size="16" fill="#155E75" font-weight="700">SSE 实时推送至 Web 控制台</text>
 </svg>

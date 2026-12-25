@@ -1,0 +1,175 @@
+"""Platform login/status probes (NapCat WebUI + Generic Webhook) and authenticated webhook event ingress."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import time
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from relic.platforms.webhook.driver import verify_webhook_signature
+from relic.web.deps import WebContext
+from relic.web.security import MAX_WEBHOOK_BYTES, read_json_bounded, read_raw_bounded
+
+
+def build_platform_ops_router(ctx: WebContext) -> APIRouter:
+    router = APIRouter()
+
+    async def _platform_status(bot_id: str) -> dict[str, Any]:
+        bid = bot_id.strip().lower()
+        entry = ctx.reg.get(bid)
+        if not entry:
+            raise HTTPException(status_code=404, detail="角色不存在")
+        driver = ctx.manager.platforms.get(entry["platform"])
+        rt = ctx.manager.runtime_summary(bid)
+        return await driver.probe_login_status(
+            entry,
+            runtime_connected=bool(rt["connected"]),
+            webui_client=ctx.napcat,
+        )
+
+    @router.get("/api/bots/{bot_id}/napcat/status")
+    @router.get("/api/bots/{bot_id}/platform/status")
+    async def napcat_status(bot_id: str) -> dict[str, Any]:
+        return await _platform_status(bot_id)
+
+    @router.post("/api/bots/{bot_id}/napcat/refresh-qr")
+    async def napcat_refresh_qr(bot_id: str) -> Any:
+        bid = bot_id.strip().lower()
+        entry = ctx.reg.get(bid)
+        if not entry:
+            raise HTTPException(status_code=404, detail="角色不存在")
+        driver = ctx.manager.platforms.get(entry["platform"])
+        try:
+            return await driver.refresh_login_qrcode(entry, webui_client=ctx.napcat)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @router.post("/api/bots/{bot_id}/napcat/quick-login")
+    async def napcat_quick_login(bot_id: str, request: Request) -> Any:
+        bid = bot_id.strip().lower()
+        body = await read_json_bounded(request)
+        entry = ctx.reg.get(bid)
+        if not entry:
+            raise HTTPException(status_code=404, detail="角色不存在")
+        uin_raw = body.get("uin")
+        if uin_raw is not None and not isinstance(uin_raw, (str, int)):
+            return JSONResponse({"error": "快速登录账号格式无效"}, status_code=400)
+        uin = str(uin_raw or "").strip()
+        bound = ctx.reg.get_bound_account(bid) or entry["self_id"] or ""
+        driver = ctx.manager.platforms.get(entry["platform"])
+        try:
+            return await driver.quick_login(
+                entry,
+                uin=uin,
+                bound_self_id=bound,
+                webui_client=ctx.napcat,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"error": f"快速登录失败：{type(exc).__name__}"}, status_code=502)
+
+    @router.post("/api/bots/{bot_id}/napcat/config")
+    async def napcat_config(bot_id: str, request: Request) -> Any:
+        bid = bot_id.strip().lower()
+        body = await read_json_bounded(request)
+        wui_url = body.get("webui_url", "")
+        if not isinstance(wui_url, str):
+            return JSONResponse({"error": "WebUI 地址格式有误"}, status_code=400)
+        try:
+            res = await asyncio.to_thread(
+                ctx.reg.update_webui,
+                bid,
+                wui_url,
+                body.get("webui_token"),
+                clear_token=bool(body.get("clear_token")),
+            )
+            return {"ok": True, **res}
+        except KeyError:
+            raise HTTPException(status_code=404, detail="角色不存在")
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @router.post("/api/platforms/webhook/{bot_id}/events")
+    async def webhook_event_ingress(bot_id: str, request: Request) -> Any:
+        """Dedicated authenticated ingress for Generic Webhook platform bots (atomic per-bot lock)."""
+        bid = bot_id.strip().lower()
+        raw = await read_raw_bounded(request, max_bytes=MAX_WEBHOOK_BYTES)
+
+        ts_hdr = request.headers.get("x-webhook-timestamp", "").strip()
+        sig_hdr = request.headers.get("x-webhook-signature", "").strip()
+        auth_hdr = request.headers.get("authorization", "").strip()
+
+        if sig_hdr and not ts_hdr:
+            # Explicit legacy unsigned-timestamp HMAC compatibility allowed only when timestamp header is omitted,
+            # while any provided X-Webhook-Timestamp must be finite and within +-300s.
+            pass
+        if ts_hdr:
+            try:
+                ts_val = float(ts_hdr)
+            except ValueError:
+                return JSONResponse({"error": "时间戳格式无效"}, status_code=400)
+            if not math.isfinite(ts_val):
+                return JSONResponse({"error": "时间戳格式无效"}, status_code=400)
+            if abs(time.time() - ts_val) > 300:
+                return JSONResponse({"error": "Webhook 请求已过期"}, status_code=403)
+
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            return JSONResponse({"error": "请求体必须是合法 JSON"}, status_code=400)
+        if not isinstance(payload, dict):
+            return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
+
+        ev_ts_raw = payload.get("timestamp") if payload.get("timestamp") is not None else payload.get("time")
+        if ev_ts_raw is not None and ev_ts_raw != "":
+            if type(ev_ts_raw) is bool:
+                return JSONResponse({"error": "事件时间字段无效"}, status_code=400)
+            try:
+                ev_ts = float(ev_ts_raw)
+            except (TypeError, ValueError):
+                return JSONResponse({"error": "事件时间字段无效"}, status_code=400)
+            if not math.isfinite(ev_ts) or ev_ts <= 0:
+                return JSONResponse({"error": "事件时间字段无效"}, status_code=400)
+
+        async with ctx.manager.lock_for(bid):
+            entry = await asyncio.to_thread(ctx.reg.get, bid)
+            if not entry:
+                raise HTTPException(status_code=404, detail="角色不存在")
+            driver = ctx.manager.platforms.get(entry["platform"])
+            if not driver.supports_webhook_ingress:
+                return JSONResponse({"error": "该角色不是 Webhook 平台"}, status_code=400)
+            if not entry["active"]:
+                return JSONResponse({"error": "该角色已暂停"}, status_code=409)
+
+            pcfg = entry.get("platform_config_dict") or {}
+            secret = str(pcfg.get("inbound_secret") or "").strip()
+            if not secret:
+                return JSONResponse({"error": "未配置 Webhook 入站签名密钥"}, status_code=403)
+
+            signed_material = (f"{ts_hdr}.".encode("utf-8") + raw) if (ts_hdr and sig_hdr) else raw
+            if not verify_webhook_signature(
+                signed_material,
+                secret=secret,
+                signature_header=sig_hdr,
+                auth_header=auth_hdr,
+            ):
+                return JSONResponse({"error": "Webhook 签名或令牌校验失败"}, status_code=401)
+
+            try:
+                return await ctx.manager.ingest_webhook_event_locked(
+                    bid,
+                    payload,
+                    expected_config_rev=int(entry.get("config_rev") or 1),
+                )
+            except PermissionError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=403)
+            except RuntimeError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=409)
+
+    return router

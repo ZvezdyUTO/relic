@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "relic-bot"
+version = "3.0.0"
+description = "Self-hosted, multi-platform, pure-original Engram character bot runtime with full-pipeline decision tracing."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+    "websockets>=13.0",
+    "httpx>=0.27.0",
+    "openai>=1.50.0",
+    "python-dotenv>=1.0.0",
+    "Pillow>=10.0.0",
+    "numpy>=1.26.0",
+    "qrcode>=7.4",
+    "pydantic>=2.7.0",
+]
+
+[project.scripts]
+relic = "relic.cli.main:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["relic*"]
+
+[tool.setuptools.package-data]
+"relic.web" = ["static/**/*", "static/*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 104
+
+[tool.pyright]
+pythonVersion = "3.11"
+include = ["relic", "tests"]
+typeCheckingMode = "basic"

@@ -1,156 +1,182 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1320" height="680" viewBox="0 0 1320 680" role="img" aria-labelledby="title description" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
-  <title id="title">Relic 多账号单进程架构</title>
-  <desc id="description">Web 控制台通过 FastAPI 安全网关管理 BotManager。单进程里的两个角色独占运行时、存储和 NapCat 实例，共享热更新模型网关。独立目录、账号绑定、事件过滤和复合主键提供四层隔离。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="862" viewBox="0 0 1320 862" role="img" aria-labelledby="title description" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif">
+  <title id="title">Relic v3.0 多平台解耦与单进程多角色架构</title>
+  <desc id="description">Web 控制台经 FastAPI 访问 BotManager。各角色独立运行平台无关的引擎与会话状态机，通过统一协议收发消息，共享热更新模型网关，并将配置、语料和决策追踪写入版本化数据库。</desc>
   <defs>
-    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1.15" fill="#CBD5E1" opacity="0.45"/></pattern>
-    <filter id="soft" x="-15%" y="-15%" width="130%" height="140%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.06" result="shadow"/>
-      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1.1" fill="#DCE4EF"/>
+    </pattern>
+    <filter id="soft" x="-12%" y="-15%" width="124%" height="140%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3.4" result="blur"/>
+      <feOffset in="blur" dx="0" dy="3" result="offset"/>
+      <feFlood flood-color="#162D51" flood-opacity="0.08" result="tint"/>
+      <feComposite in="tint" in2="offset" operator="in" result="shadow"/>
+      <feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
-    <marker id="blueArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#3B82F6"/></marker>
-    <marker id="greenArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#059669"/></marker>
-    <marker id="greenStart" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M10 0 0 5 10 10Z" fill="#059669"/></marker>
-    <marker id="goldArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#D97706"/></marker>
-    <style>
-      text{fill:#334155;font-size:16px}
-      .title{font-size:27px;font-weight:700;fill:#0F172A}
-      .heading{font-size:20px;font-weight:700}
-      .code{font-family:ui-monospace, SFMono-Regular, Menlo, monospace;font-size:15px}
-      .small{font-size:14px}.bold{font-weight:700}.mid{text-anchor:middle}
-      .blue{fill:#1E40AF}.purple{fill:#5B21B6}.green{fill:#065F46}.gold{fill:#92400E}.muted{fill:#475569}
-      .control{fill:#EFF6FF;stroke:#93C5FD}.engine{fill:#F5F3FF;stroke:#C4B5FD}
-      .storage{fill:#F8FAFC;stroke:#CBD5E1}.access{fill:#ECFDF5;stroke:#6EE7B7}
-      .icon{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.9}
-      .account{stroke:#059669;stroke-width:2;fill:none;marker-start:url(#greenStart);marker-end:url(#greenArrow)}
-      .model{stroke:#D97706;stroke-width:2;stroke-dasharray:6 5;fill:none}
-    </style>
-    <g id="chip" class="icon" stroke="#fff">
-      <rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/>
-      <path d="M9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3"/>
-    </g>
-    <g id="shield" class="icon" stroke="#2563EB">
-      <path d="M12 1 22 5v6c0 6-5 10-10 12C7 21 2 17 2 11V5Z"/><path d="m7 12 3 3 7-7"/>
-    </g>
-    <g id="runtime">
-      <rect width="462" height="152" rx="12" class="engine" filter="url(#soft)"/>
-      <g class="icon" stroke="#7C3AED" transform="translate(18 11)">
-        <circle cx="11" cy="7" r="5"/><path d="M2 22v-2a7 6 0 0 1 7-6h4a7 6 0 0 1 7 6v2Z"/>
-      </g>
-      <rect x="363" y="11" width="82" height="26" rx="7" fill="#EDE9FE" stroke="#DDD6FE"/>
-      <text x="19" y="64" class="code purple bold" style="font-size:16px">OneBotBridge · Bot · Engine · Vision</text>
-      <rect x="12" y="77" width="438" height="63" rx="9" class="storage"/>
-      <g class="icon" stroke="#64748B" transform="translate(25 87) scale(.84)">
-        <ellipse cx="11" cy="4" rx="10" ry="3.5"/><path d="M1 4v15c0 4.7 20 4.7 20 0V4M1 11.5c0 4.7 20 4.7 20 0"/>
-      </g>
-      <text x="26" y="129" class="code small" font-size="11">panel.db · state.db · persona_memory.md · stickers/</text>
-    </g>
-    <g id="napcat">
-      <rect width="288" height="148" rx="12" class="access" filter="url(#soft)"/>
-      <g class="icon" stroke="#059669" transform="translate(20 19)">
-        <rect x="0" y="0" width="25" height="10" rx="3"/><rect x="0" y="14" width="25" height="10" rx="3"/>
-        <path d="M5 5h2m-2 14h2M19 5h1m-1 14h1"/>
-      </g>
-      <path d="M20 60H268" stroke="#A7F3D0"/>
-      <text x="20" y="88" class="green">独立 HOME、端口与 Token</text>
-      <g transform="translate(20 107)" class="icon" stroke="#059669">
-        <path d="M0 6V0h6m8 0h6v6M0 14v6h6m8 0h6v-6M3 10h14"/>
-      </g>
-      <text x="51" y="123" class="green bold">WebUI 扫码登录</text>
-    </g>
-    <g id="onebot">
-      <path d="M831 0H997" class="account"/>
-      <text x="914" y="-14" class="green mid bold" style="font-size:15px">正向 OneBot v11</text>
-      <text x="914" y="25" class="green mid code">WS + HTTP</text>
-    </g>
   </defs>
+  <rect x="0.5" y="0.5" width="1319" height="861" rx="18" fill="#FCFDFE" stroke="#E2E8F0" stroke-width="1"/>
+  <rect x="1" y="1" width="1318" height="860" rx="18" fill="url(#dots)"/>
+  <rect x="32" y="24" width="40" height="40" rx="11" fill="#2563EB"/>
+  <g transform="translate(39 31) scale(1.08333)"><path d="M7 4H17Q20 4 20 7V17Q20 20 17 20H7Q4 20 4 17V7Q4 4 7 4ZM9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3M9 9h6v6H9Z" stroke="#FFFFFF" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="86" y="54" font-size="27" fill="#122039" font-weight="700">Relic v3.0 多平台解耦与单进程多角色架构</text>
+  <path d="M845 45L875 45" fill="none" stroke="#2563EB" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M881 45l-9 -5l0 10Z" fill="#2563EB"/>
+  <text x="891" y="51" font-size="15" fill="#475569">控制请求</text>
+  <path d="M997 45L1021 45" fill="none" stroke="#059669" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M1027 45l-9 -5l0 10Z" fill="#059669"/>
+  <path d="M991 45l9 5l0 -10Z" fill="#059669"/>
+  <text x="1037" y="51" font-size="15" fill="#475569">平台收发</text>
+  <path d="M1139 45L1169 45" fill="none" stroke="#C46A0B" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
+  <path d="M1175 45l-9 -5l0 10Z" fill="#C46A0B"/>
+  <text x="1185" y="51" font-size="15" fill="#475569">共享模型调用</text>
 
-  <rect x=".5" y=".5" width="1319" height="679" rx="18" fill="#FAFBFD" stroke="#E2E8F0"/>
-  <rect x="1" y="1" width="1318" height="678" rx="18" fill="url(#dots)"/>
-  <g transform="translate(32 25)">
-    <rect width="38" height="38" rx="11" fill="#2563EB"/><use xlink:href="#chip" x="7" y="7"/>
-    <text x="52" y="29" class="title">Relic 多账号单进程架构</text>
-  </g>
-  <g transform="translate(829 44)">
-    <path d="M0 0H34" stroke="#3B82F6" stroke-width="2" marker-end="url(#blueArrow)"/><text x="45" y="6" class="muted">控制请求</text>
-    <path d="M149 0H183" class="account"/><text x="194" y="6" class="muted">账号连接</text>
-    <path d="M298 0H332" class="model" marker-end="url(#goldArrow)"/><text x="343" y="6" class="muted">共享模型调用</text>
-  </g>
+  <!-- Control plane -->
+  <rect x="32" y="90" width="304" height="132" rx="14" fill="#EFF6FF" stroke="#A4C7FB" stroke-width="1.35" filter="url(#soft)"/>
+  <rect x="394" y="90" width="358" height="132" rx="14" fill="#EFF6FF" stroke="#A4C7FB" stroke-width="1.35" filter="url(#soft)"/>
+  <rect x="810" y="90" width="478" height="132" rx="14" fill="#F6F3FF" stroke="#C4B5FD" stroke-width="1.35" filter="url(#soft)"/>
+  <g transform="translate(53 107) scale(1.04167)"><path d="M4 3H20Q22 3 22 5V19Q22 21 20 21H4Q2 21 2 19V5Q2 3 4 3ZM2 8H22M6 5.5h.2m3.3 0h.2M6 15h2l2-3 3 6 2-4h3" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="90" y="128" font-size="20" fill="#1E40AF" font-weight="700">Web 控制台</text>
+  <g transform="translate(55 148) scale(0.75)"><path d="M3 18a3 3 0 0 1 3 3M3 12a9 9 0 0 1 9 9M3 6a15 15 0 0 1 15 15M3 1a20 20 0 0 1 20 20" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="84" y="164" font-size="17" fill="#334155">SSE 实时消息流</text>
+  <g transform="translate(54 180) scale(0.875)"><path d="M2 6h6v5H2ZM16 14h6v5h-6ZM8 8.5h4v8h4M12 8.5h8" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="84" y="198" font-size="17" fill="#334155">决策 Trace 面板</text>
+  <rect x="231" y="142" width="84" height="60" rx="8" fill="#FFFFFF" stroke="#A4C7FB" stroke-width="1"/>
+  <circle cx="244" cy="156" r="3" fill="#2563EB"/>
+  <rect x="253" y="154" width="36" height="4" rx="2" fill="#A2C2FA"/>
+  <circle cx="244" cy="171" r="3" fill="#059669"/>
+  <rect x="253" y="169" width="52" height="4" rx="2" fill="#7BD5B5"/>
+  <circle cx="244" cy="186" r="3" fill="#7C3AED"/>
+  <rect x="253" y="184" width="28" height="4" rx="2" fill="#BFA7F7"/>
+  <g transform="translate(415 107) scale(1.04167)"><path d="M12 2 21 5V11C21 17 17 20 12 22 7 20 3 17 3 11V5ZM8 12l3 3 5-6" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="452" y="128" font-size="20" fill="#1E40AF" font-weight="700">FastAPI 模块化安全网关</text>
+  <text x="416" y="162" font-size="16" fill="#334155">角色管理、平台接入与监控路由</text>
+  <text x="416" y="198" font-size="15" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">Host · Origin · X-Relic · CSP</text>
+  <g transform="translate(832 107) scale(1.04167)"><path d="M2 7 12 2 22 7 12 12ZM2 12l10 5 10-5M2 17l10 5 10-5" stroke="#7C3AED" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="869" y="128" font-size="20" fill="#5B21B6" font-weight="700">BotManager</text>
+  <rect x="1100" y="104" width="166" height="30" rx="8" fill="#EDE9FE"/>
+  <text x="1183.0" y="124.5" font-size="15" fill="#5B21B6" font-weight="700" text-anchor="middle">单进程事件循环</text>
+  <text x="833" y="163" font-size="16" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">per-bot Lock</text>
+  <text x="992" y="163" font-size="16" fill="#334155">串行处理同一角色的启停操作</text>
+  <text x="833" y="198" font-size="16" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">Epoch 守卫</text>
+  <text x="992" y="198" font-size="16" fill="#334155">阻止旧任务覆盖新实例状态</text>
+  <path d="M338 156L384 156" fill="none" stroke="#2563EB" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M390 156l-9 -5l0 10Z" fill="#2563EB"/>
+  <path d="M754 156L800 156" fill="none" stroke="#2563EB" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M806 156l-9 -5l0 10Z" fill="#2563EB"/>
+  <path d="M1049 224L1049 255" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M1049 261l5 -9l-10 0Z" fill="#7C3AED"/>
 
-  <!-- Console and safety checks -->
-  <g filter="url(#soft)">
-    <rect x="32" y="90" width="244" height="168" rx="12" class="control"/>
-    <rect x="32" y="306" width="244" height="248" rx="12" class="control"/>
-  </g>
-  <g transform="translate(106 110)">
-    <rect width="96" height="62" rx="7" fill="white" stroke="#60A5FA" stroke-width="1.8"/>
-    <path d="M0 15H96M25 15V62" stroke="#93C5FD" stroke-width="1.5"/>
-    <g fill="#60A5FA"><circle cx="9" cy="8" r="2"/><circle cx="16" cy="8" r="2"/><circle cx="23" cy="8" r="2"/></g>
-    <path d="M8 25h9M8 33h9M8 41h9" stroke="#93C5FD" stroke-width="3" stroke-linecap="round"/>
-    <rect x="34" y="23" width="53" height="9" rx="3" fill="#DBEAFE"/>
-    <path d="M35 47h11l6-8 9 14 7-10 5 4h12" stroke="#2563EB" class="icon"/>
-  </g>
-  <g class="mid">
-    <text x="154" y="207" class="heading blue">Relic Web 控制台</text>
-    <text x="154" y="235" class="code blue">127.0.0.1:18785</text>
-    <use xlink:href="#shield" transform="translate(135 329) scale(1.55)"/>
-    <text x="154" y="400" class="heading blue">FastAPI 控制面</text>
-    <text x="154" y="427" class="blue">安全网关</text>
-    <g fill="white" stroke="#BFDBFE">
-      <rect x="52" y="447" width="97" height="36" rx="8"/><rect x="159" y="447" width="97" height="36" rx="8"/>
-      <rect x="52" y="494" width="97" height="36" rx="8"/><rect x="159" y="494" width="97" height="36" rx="8"/>
-    </g>
-    <text x="100" y="470" class="code blue">Host</text><text x="207" y="470" class="code blue">Origin</text>
-    <text x="100" y="517" class="code blue">X-Relic</text><text x="207" y="517" class="code blue">CSP</text>
-  </g>
-  <path d="M154 259V303" fill="none" stroke="#3B82F6" stroke-width="2" marker-end="url(#blueArrow)"/>
-  <path d="M277 414H321" fill="none" stroke="#3B82F6" stroke-width="2" marker-end="url(#blueArrow)"/>
+  <!-- Platform-independent engines and isolated room states -->
+  <rect x="32" y="264" width="1256" height="164" rx="14" fill="#F6F3FF" stroke="#C4B5FD" stroke-width="1.35" filter="url(#soft)"/>
+  <g transform="translate(54 281) scale(1.04167)"><path d="M7 4H17Q20 4 20 7V17Q20 20 17 20H7Q4 20 4 17V7Q4 4 7 4ZM9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3M9 9h6v6H9Z" stroke="#7C3AED" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="91" y="302" font-size="20" fill="#5B21B6" font-weight="700">平台无关运行时</text>
+  <text x="1266" y="301" font-size="16" fill="#5B21B6" text-anchor="end">每个角色独享引擎和会话状态，按消息到达顺序调度</text>
+  <rect x="54" y="320" width="594" height="88" rx="11" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1"/>
+  <rect x="69" y="335" width="55" height="57" rx="12" fill="#EDE9FE"/>
+  <g transform="translate(80 347) scale(1.375)"><path d="M5 7H19Q22 7 22 10V18Q22 21 19 21H5Q2 21 2 18V10Q2 7 5 7ZM12 7V3m-2 0h4M8 12v2m8-2v2M10 17h4" stroke="#7C3AED" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="140" y="355" font-size="18" fill="#5B21B6" font-weight="700">角色 A</text>
+  <text x="140" y="382" font-size="15" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">role_a</text>
+  <path d="M236 338V390" fill="none" stroke="#C4B5FD" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="257" y="354" font-size="18" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">BotEngine</text>
+  <text x="257" y="382" font-size="16" fill="#334155">事件处理与决策</text>
+  <path d="M406 364L431 364" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M437 364l-9 -5l0 10Z" fill="#7C3AED"/>
+  <path d="M400 364l9 5l0 -10Z" fill="#7C3AED"/>
+  <text x="460" y="354" font-size="18" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">RoomState</text>
+  <text x="460" y="382" font-size="16" fill="#334155">每个会话独立调度</text>
+  <rect x="672" y="320" width="594" height="88" rx="11" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1"/>
+  <rect x="687" y="335" width="55" height="57" rx="12" fill="#EDE9FE"/>
+  <g transform="translate(698 347) scale(1.375)"><path d="M5 7H19Q22 7 22 10V18Q22 21 19 21H5Q2 21 2 18V10Q2 7 5 7ZM12 7V3m-2 0h4M8 12v2m8-2v2M10 17h4" stroke="#7C3AED" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="758" y="355" font-size="18" fill="#5B21B6" font-weight="700">角色 B</text>
+  <text x="758" y="382" font-size="15" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">role_b</text>
+  <path d="M854 338V390" fill="none" stroke="#C4B5FD" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="875" y="354" font-size="18" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">BotEngine</text>
+  <text x="875" y="382" font-size="16" fill="#334155">事件处理与决策</text>
+  <path d="M1024 364L1049 364" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M1055 364l-9 -5l0 10Z" fill="#7C3AED"/>
+  <path d="M1018 364l9 5l0 -10Z" fill="#7C3AED"/>
+  <text x="1078" y="354" font-size="18" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">RoomState</text>
+  <text x="1078" y="382" font-size="16" fill="#334155">每个会话独立调度</text>
+  <path d="M120 437L120 476" fill="none" stroke="#059669" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M120 482l5 -9l-10 0Z" fill="#059669"/>
+  <path d="M120 431l-5 9l10 0Z" fill="#059669"/>
+  <text x="134" y="462" font-size="15" fill="#065F46" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">IncomingEvent / PlatformSender</text>
+  <path d="M566 431L566 476" fill="none" stroke="#C46A0B" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
+  <path d="M566 482l5 -9l-10 0Z" fill="#C46A0B"/>
+  <text x="580" y="462" font-size="15" fill="#92400E">模型调用</text>
+  <path d="M971 437L971 476" fill="none" stroke="#526984" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M971 482l5 -9l-10 0Z" fill="#526984"/>
+  <path d="M971 431l-5 9l10 0Z" fill="#526984"/>
+  <text x="985" y="462" font-size="15" fill="#334B68">状态与 Trace 读写</text>
 
-  <!-- One process, two separate runtimes and stores -->
-  <rect x="324" y="90" width="526" height="464" rx="16" fill="#FCFBFF" stroke="#A78BFA" stroke-width="1.5" stroke-dasharray="6 4"/>
-  <g class="icon" stroke="#7C3AED" transform="translate(347 109)">
-    <path d="m0 7 13-6 13 6-13 6Zm0 6 13 6 13-6M0 19l13 6 13-6"/>
-  </g>
-  <text x="385" y="130" class="heading purple" style="font-size:23px">BotManager</text>
-  <rect x="598" y="105" width="230" height="32" rx="16" fill="#EDE9FE"/>
-  <text x="713" y="127" class="purple mid bold">单进程 asyncio 事件循环</text>
-  <text x="347" y="162" class="muted">每个角色独享 <tspan class="code purple">asyncio.Lock</tspan>　·　生命周期 <tspan class="code purple">epoch</tspan> 防护</text>
-  <g transform="translate(366 184)">
-    <use xlink:href="#runtime"/>
-    <text x="51" y="31" class="heading purple">角色 A</text><text x="404" y="29" class="code purple mid">role_a</text>
-    <text x="54" y="103" class="code bold">data/role_a/</text>
-  </g>
-  <g transform="translate(366 358)">
-    <use xlink:href="#runtime"/>
-    <text x="51" y="31" class="heading purple">角色 B</text><text x="404" y="29" class="code purple mid">role_b</text>
-    <text x="54" y="103" class="code bold">data/role_b/</text>
-  </g>
+  <!-- Built-in drivers and extension point -->
+  <rect x="32" y="485" width="408" height="258" rx="14" fill="#ECFDF5" stroke="#8DE2C1" stroke-width="1.35" filter="url(#soft)"/>
+  <g transform="translate(53 502) scale(1.04167)"><path d="M10 2h4q2 0 2 2v3q0 2-2 2h-4q-2 0-2-2V4q0-2 2-2ZM12 9v4M5 16v-3h14v3M2 16h6v6H2ZM16 16h6v6h-6Z" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="90" y="523" font-size="20" fill="#065F46" font-weight="700">PlatformRegistry</text>
+  <rect x="52" y="541" width="368" height="60" rx="9" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
+  <g transform="translate(67 558) scale(1.08333)"><path d="M4 3h16q2 0 2 2v4q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM4 14h16q2 0 2 2v4q0 2-2 2H4q-2 0-2-2v-4q0-2 2-2ZM6 7h1m-1 11h1M12 7h6m-6 11h6" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="108" y="566" font-size="17" fill="#065F46" font-weight="700">OneBot v11 / NapCat 实例</text>
+  <text x="108" y="589" font-size="15" fill="#475569">正向 WebSocket · HTTP 回退</text>
+  <rect x="52" y="610" width="368" height="60" rx="9" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
+  <g transform="translate(67 627) scale(1.08333)"><path d="M8 6 2 12 8 18M16 6l6 6-6 6M14 3l-4 18" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="108" y="635" font-size="17" fill="#065F46" font-weight="700">Generic Webhook 驱动</text>
+  <text x="108" y="658" font-size="15" fill="#475569">签名或 Bearer 鉴权 · 异步回调</text>
+  <rect x="52" y="681" width="368" height="42" rx="9" fill="#ECFDF5" stroke="#059669" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <g transform="translate(69 691) scale(0.916667)"><path d="M12 5v14M5 12h14" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="108" y="708" font-size="16" fill="#065F46" font-weight="700">可扩展 Telegram / Discord 等 IM</text>
 
-  <!-- Each forward OneBot connection stays on its own row. -->
-  <use xlink:href="#onebot" y="226"/><use xlink:href="#onebot" y="400"/>
-  <use xlink:href="#napcat" x="1000" y="112"/><text x="1059" y="151" class="heading green">NapCat 实例 A</text>
-  <use xlink:href="#napcat" x="1000" y="286"/><text x="1059" y="325" class="heading green">NapCat 实例 B</text>
+  <!-- Shared providers -->
+  <rect x="470" y="485" width="308" height="258" rx="14" fill="#FFFAEB" stroke="#F6CF7A" stroke-width="1.35" filter="url(#soft)"/>
+  <g transform="translate(490 502) scale(1.04167)"><path d="M4 12a3 3 0 1 0 0 .1ZM17 5a3 3 0 1 0 0 .1ZM17 19a3 3 0 1 0 0 .1ZM7 10.5l10-4M7 13.5l10 4" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="527" y="523" font-size="20" fill="#92400E" font-weight="700">LLMGateway</text>
+  <rect x="681" y="498" width="79" height="30" rx="8" fill="#FEEDBF"/>
+  <text x="720.5" y="518.5" font-size="15" fill="#92400E" font-weight="700" text-anchor="middle">热更新</text>
+  <text x="492" y="556" font-size="16" fill="#334155">所有角色共享模型配置</text>
+  <g transform="translate(492 577) scale(1)"><path d="M5 3H19Q22 3 22 6V15Q22 18 19 18H10L4 22V18Q2 18 2 15V6Q2 3 5 3ZM7 8h10M7 13h6" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="530" y="597" font-size="16" fill="#92400E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">Chat</text>
+  <text x="756" y="597" font-size="16" fill="#334155" text-anchor="end">对话推理</text>
+  <path d="M491 619H757" fill="none" stroke="#F6CF7A" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <g transform="translate(492 628) scale(1)"><path d="M2 12Q12-4 22 12 12 28 2 12ZM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0Z" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="530" y="648" font-size="16" fill="#92400E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">Vision</text>
+  <text x="756" y="648" font-size="16" fill="#334155" text-anchor="end">图像理解</text>
+  <path d="M491 670H757" fill="none" stroke="#F6CF7A" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <g transform="translate(492 679) scale(1)"><path d="M4 19V8M10 19V3M16 19V11M22 19V6" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="530" y="699" font-size="16" fill="#92400E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">Embedding</text>
+  <text x="756" y="699" font-size="16" fill="#334155" text-anchor="end">语义向量</text>
 
-  <!-- Both engines call the same model gateway. -->
-  <path d="M366 248H355Q345 248 345 258V523Q345 533 355 533H997" class="model" marker-end="url(#goldArrow)"/>
-  <path d="M366 422H345" class="model"/>
-  <g fill="#D97706"><circle cx="366" cy="248" r="3.6"/><circle cx="366" cy="422" r="3.6"/><circle cx="345" cy="422" r="3.6"/></g>
-  <rect x="1000" y="458" width="288" height="96" rx="12" fill="#FFFBEB" stroke="#FCD34D" filter="url(#soft)"/>
-  <text x="1019" y="486" class="heading gold">共享模型网关</text>
-  <rect x="1197" y="467" width="72" height="25" rx="12" fill="#FEF3C7"/><text x="1233" y="485" class="gold bold mid small">热更新</text>
-  <text x="1019" y="514" class="code gold">Chat / Vision / Embedding</text>
-  <text x="1019" y="539" class="gold" style="font-size:15px">切换来源时禁止复用旧 Key</text>
+  <!-- Storage and migrations -->
+  <rect x="808" y="485" width="480" height="258" rx="14" fill="#F6F9FC" stroke="#C0CFDF" stroke-width="1.35" filter="url(#soft)"/>
+  <g transform="translate(829 502) scale(1.04167)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="866" y="523" font-size="20" fill="#334B68" font-weight="700">版本化隔离存储</text>
+  <rect x="1075" y="498" width="193" height="30" rx="8" fill="#E6EFF8"/>
+  <text x="1171.5" y="518.5" font-size="15" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">schema_migrations</text>
+  <g transform="translate(831 547) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="862" y="566" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">registry.db</text>
+  <text x="1009" y="566" font-size="16" fill="#334155">全局角色注册与账号绑定</text>
+  <path d="M830 582H1266" fill="none" stroke="#C0CFDF" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <g transform="translate(831 597) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="862" y="616" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">panel.db</text>
+  <text x="1009" y="616" font-size="16" fill="#334155">角色配置、语料与人物记忆</text>
+  <path d="M830 632H1266" fill="none" stroke="#C0CFDF" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <g transform="translate(831 647) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="862" y="666" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">state.db</text>
+  <text x="1009" y="666" font-size="16" fill="#334155">会话历史与可观测数据</text>
+  <rect x="829" y="683" width="438" height="40" rx="8" fill="#FFFFFF" stroke="#C0CFDF" stroke-width="1"/>
+  <text x="1048" y="708" font-size="15" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" text-anchor="middle">event_logs · decision_traces · telemetry</text>
 
-  <!-- Isolation guarantees -->
-  <rect x="32" y="582" width="1256" height="70" rx="12" fill="white" stroke="#CBD5E1"/>
-  <use xlink:href="#shield" x="55" y="605"/><text x="91" y="624" class="bold" style="font-size:18px">四层隔离</text>
-  <g class="storage">
-    <rect x="191" y="597" width="158" height="40" rx="10"/><rect x="363" y="597" width="336" height="40" rx="10"/>
-    <rect x="713" y="597" width="263" height="40" rx="10"/><rect x="990" y="597" width="277" height="40" rx="10"/>
-  </g>
-  <g class="mid">
-    <text x="270" y="623">独立目录</text>
-    <text x="531" y="623">原子账号绑定 <tspan class="code">(bot_accounts)</tspan></text>
-    <text x="844" y="623">事件级 <tspan class="code">self_id</tspan> 过滤</text>
-    <text x="1128" y="623"><tspan class="code">(chat, mid)</tspan> 复合主键</text>
-  </g>
+  <!-- Account isolation -->
+  <rect x="32" y="770" width="1256" height="66" rx="12" fill="#FFFFFF" stroke="#C0CFDF" stroke-width="1.2" filter="url(#soft)"/>
+  <g transform="translate(52 789) scale(1.125)"><path d="M12 2 21 5V11C21 17 17 20 12 22 7 20 3 17 3 11V5ZM8 12l3 3 5-6" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="90" y="810" font-size="18" fill="#122039" font-weight="700">四层防串号隔离</text>
+  <circle cx="277" cy="803" r="13" fill="#DBEAFE"/>
+  <text x="277" y="808" font-size="14" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">1</text>
+  <text x="303" y="809" font-size="16" fill="#334155">角色独立目录</text>
+  <circle cx="485" cy="803" r="13" fill="#DBEAFE"/>
+  <text x="485" y="808" font-size="14" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">2</text>
+  <text x="511" y="809" font-size="16" fill="#334155">账号原子绑定</text>
+  <circle cx="721" cy="803" r="13" fill="#DBEAFE"/>
+  <text x="721" y="808" font-size="14" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">3</text>
+  <text x="747" y="809" font-size="16" fill="#334155" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">事件级 self_id 过滤</text>
+  <circle cx="989" cy="803" r="13" fill="#DBEAFE"/>
+  <text x="989" y="808" font-size="14" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">4</text>
+  <text x="1015" y="809" font-size="16" fill="#334155" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">(chat, mid) 复合主键</text>
 </svg>

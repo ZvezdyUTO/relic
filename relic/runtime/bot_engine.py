@@ -1,0 +1,1424 @@
+"""Platform-agnostic character runtime engine with arrival-order scheduling and full DecisionTrace emission."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from collections import defaultdict
+from datetime import datetime
+from typing import Any, Callable
+
+from relic.domain.events import IncomingEvent
+from relic.domain.models import BOT_SPEAKER, OWNER_SPEAKER
+from relic.domain.ports import PlatformDriver
+from relic.domain.trace import EventLogEntry
+from relic.observability.bus import BotLiveBus
+from relic.observability.logger import bind_log_context, get_logger
+from relic.observability.tracer import TurnTraceBuilder, new_trace_id
+from relic.pipeline.decision.coordinator import DEFAULT_DECISION_COORDINATOR, DecisionCoordinator
+from relic.pipeline.ingestion.text_utils import clean_text, is_usable_message, strip_leading_bot_mention
+from relic.platforms.registry import get_platform_driver
+from relic.providers.media import save_sticker_bytes, sticker_text
+from relic.runtime.room_state import RoomState
+from relic.storage.chat_state_repo import LINK_RE, LINK_TOPIC_RE, TZ, ChatStateRepo, in_active_hours
+from relic.storage.observability_repo import ObservabilityRepo
+
+log = get_logger("runtime.bot_engine")
+
+DIRECT_DELAY = 0.2
+GROUP_PAUSE = 3.5
+BUBBLE_INTERVAL = 0.85
+
+STOP_TURN_RE = re.compile(
+    r"^[，,。!！\s]*(?:别叫|不要叫|别回了|不用回了?|别再回了|别说了|别接话|别追问|别再问了)(?:[啊啦了吧]*)(?:$|[，,。!！\s])"
+)
+
+
+class BotEngine:
+    """Platform-agnostic per-character message processor, state machine, and trace recorder."""
+
+    def __init__(
+        self,
+        store: ChatStateRepo,
+        engine: Any,
+        send: Any,
+        owner: str | None,
+        self_id: str,
+        name: str = "机器人",
+        *,
+        bot_id: str = "",
+        platform: str = "onebot_v11",
+        driver: PlatformDriver | None = None,
+        coordinator: DecisionCoordinator | None = None,
+        obs_repo: ObservabilityRepo | None = None,
+        live_bus: BotLiveBus | None = None,
+        should_save: Callable[[], bool] | None = None,
+    ) -> None:
+        self.bot_id = bot_id or name
+        self.platform = platform
+        self.driver = driver or get_platform_driver(platform)
+        self.name = name
+        self.store = store
+        self.engine = engine
+        self.send = send
+        self.owner = str(owner) if owner else None
+        self.self_id = str(self_id or "")
+        self._should_save = should_save
+        self._stopped = False
+        self._obs_sem = asyncio.Semaphore(128)
+        self.rooms: dict[str, RoomState] = defaultdict(RoomState)
+        self.jobs: set[asyncio.Task[Any]] = set()
+        self.bg_jobs: set[asyncio.Task[Any]] = set()
+        self.non_interruptible_sends: set[asyncio.Task[Any]] = set()
+        self.vision: Any = None
+        self.panel: Any = None
+        self.pending_replies: set[str] = set()
+        self.coordinator = coordinator or DEFAULT_DECISION_COORDINATOR
+        self.obs: ObservabilityRepo | None = obs_repo or (
+            ObservabilityRepo(store) if isinstance(store, ChatStateRepo) else None
+        )
+        self.bus = live_bus
+
+    @property
+    def stopped(self) -> bool:
+        return self._stopped
+
+    def request_stop(self) -> None:
+        """Close new turn/bubble execution gates immediately while letting any single in-flight send finish bookkeeping."""
+        self._stopped = True
+
+    def _epoch_ok(self) -> bool:
+        return not self._stopped and (self._should_save() if self._should_save is not None else True)
+
+    def _track(self, coro: Any, *, background: bool = False) -> asyncio.Task[Any]:
+        task = asyncio.create_task(coro)
+        bucket = self.bg_jobs if background else self.jobs
+        bucket.add(task)
+        task.add_done_callback(bucket.discard)
+        return task
+
+    def _chat_display_name(self, chat_key: str, fallback: str = "") -> str:
+        if fallback:
+            return fallback
+        if self.panel and hasattr(self.panel, "known_rooms"):
+            known = self.panel.known_rooms.get(chat_key)
+            if known:
+                return str(known)
+        return chat_key
+
+    def _schedule_obs_write(self, fn: Callable[[], Any]) -> None:
+        """Dispatch SQLite observability writes off the asyncio event loop if one is running."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            try:
+                fn()
+            except Exception:
+                pass
+            return
+
+        async def _runner() -> None:
+            async with self._obs_sem:
+                try:
+                    await asyncio.to_thread(fn)
+                except Exception as exc:
+                    log.debug("observability async write skipped: %s", type(exc).__name__)
+
+        self._track(_runner(), background=True)
+
+    def _safe_log_event(
+        self,
+        kind: str,
+        summary: str,
+        *,
+        level: str = "info",
+        chat_key: str = "",
+        chat_name: str = "",
+        sender_id: str = "",
+        sender_name: str = "",
+        message_id: str = "",
+        trace_id: str = "",
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        if self.obs is None and self.bus is None:
+            return
+        resolved_name = self._chat_display_name(chat_key, chat_name) if chat_key else ""
+        entry = EventLogEntry(
+            kind=kind,
+            summary=summary,
+            level=level,
+            chat_key=chat_key,
+            chat_name=resolved_name,
+            sender_id=sender_id,
+            sender_name=sender_name,
+            message_id=message_id,
+            trace_id=trace_id,
+            detail=detail or {},
+        )
+        if self.bus is not None:
+            try:
+                self.bus.emit("event", entry.to_dict())
+            except Exception:
+                pass
+        obs = self.obs
+        if obs is not None:
+            try:
+                if hasattr(obs, "enqueue_event"):
+                    obs.enqueue_event(entry)
+                else:
+                    self._schedule_obs_write(lambda: obs.log_event(entry))
+            except Exception as exc:
+                log.debug("observability enqueue_event skipped: %s", type(exc).__name__)
+
+    def _safe_metric(self, metric: str, chat_key: str = "", value: float = 1.0) -> None:
+        obs = self.obs
+        if obs is None:
+            return
+        try:
+            if hasattr(obs, "enqueue_metric"):
+                obs.enqueue_metric(metric, chat_key=chat_key, value=value)
+            else:
+                self._schedule_obs_write(lambda: obs.record_metric(metric, chat_key=chat_key, value=value))
+        except Exception:
+            pass
+
+    def _safe_save_trace(self, tracer: TurnTraceBuilder) -> None:
+        trace_copy = tracer.trace
+        if self.bus is not None:
+            try:
+                self.bus.emit(
+                    "trace",
+                    {
+                        "trace_id": trace_copy.trace_id,
+                        "chat_key": trace_copy.chat_key,
+                        "chat_name": trace_copy.chat_name,
+                        "outcome": trace_copy.outcome,
+                        "mode": trace_copy.mode,
+                        "elapsed_ms": trace_copy.elapsed_ms,
+                        "planned_bubbles": list(trace_copy.planned_bubbles),
+                        "final_bubbles": list(trace_copy.final_bubbles),
+                    },
+                )
+            except Exception:
+                pass
+        obs = self.obs
+        if obs is not None:
+            try:
+                if hasattr(obs, "enqueue_trace"):
+                    obs.enqueue_trace(trace_copy)
+                else:
+                    self._schedule_obs_write(lambda: obs.save_trace(trace_copy))
+            except Exception as exc:
+                log.debug("observability enqueue_trace skipped: %s", type(exc).__name__)
+
+    async def _cache_owner_stickers(self, mid: str, files: list[tuple[str, str]]) -> None:
+        if not self.panel or not hasattr(self.send, "download") or not self._epoch_ok():
+            return
+        now = int(time.time())
+        for kind, ref in files:
+            if not self._epoch_ok():
+                return
+            try:
+                raw = await self.send.download(mid, kind, ref)
+                if not raw or not self._epoch_ok():
+                    continue
+                asset_id, filename = await asyncio.to_thread(
+                    save_sticker_bytes, self.panel.folder, raw
+                )
+                if not self._epoch_ok():
+                    continue
+                await asyncio.to_thread(
+                    self.panel.add_asset, asset_id, ref, str(mid), now, filename
+                )
+            except Exception as exc:
+                log.warning("sticker cache failed: %s", type(exc).__name__)
+
+    async def _resolve_unknown_parent(
+        self, chat: str, reply_id: str, *, private: bool = False
+    ) -> dict[str, Any] | None:
+        if not reply_id or not hasattr(self.send, "lookup_message"):
+            return None
+        try:
+            info = await asyncio.wait_for(
+                self.send.lookup_message(
+                    chat,
+                    reply_id,
+                    self_id=self.self_id,
+                    bot_name=self.name,
+                    owner=self.owner,
+                ),
+                timeout=3.0,
+            )
+        except Exception:
+            return None
+        if not info or not info.get("text"):
+            return None
+        if not private and self.panel:
+            snap = await asyncio.to_thread(self.panel.snapshot, chat)
+            if not snap.get("enabled"):
+                return None
+        await asyncio.to_thread(
+            self.store.cache_external_message,
+            info["mid"],
+            chat,
+            info["speaker"],
+            info["text"],
+            ts=info.get("ts") or 0,
+            uid=info.get("uid") or "",
+            files=info.get("files") or None,
+        )
+        return info
+
+    async def _resolve_and_dispatch(
+        self,
+        chat_type: str,
+        chat_id: str,
+        chat: str,
+        room: RoomState,
+        mid: str,
+        text: str,
+        reply_id: str,
+        arrival_seq: int,
+        pinned_mode: str,
+        corr_trace_id: str = "",
+    ) -> None:
+        if self._stopped:
+            return
+        private = chat_type == "private"
+        info = await self._resolve_unknown_parent(chat, reply_id, private=private)
+        if self._stopped or arrival_seq <= room.latest_stop_arrival or room.mute_until > time.time():
+            return
+        if self.panel:
+            snap = await asyncio.to_thread(self.panel.snapshot, chat)
+            if not private and not snap.get("enabled"):
+                return
+            if pinned_mode == "live" and not snap.get("live_reply", False):
+                return
+            if pinned_mode == "observe_dry_run" and not snap.get("dry_run_in_observe", False):
+                return
+        else:
+            snap = None
+
+        parent = (info["mid"], info["speaker"], info["text"]) if info else None
+        is_direct_quote = bool(info and self.self_id and info.get("uid") == self.self_id)
+        if is_direct_quote:
+            if not private and STOP_TURN_RE.match(text.replace(self.name, "").strip()):
+                if arrival_seq > max(room.latest_stop_arrival, room.latest_direct_arrival):
+                    room.latest_stop_arrival = arrival_seq
+                    room.latest_direct_arrival = max(room.latest_direct_arrival, arrival_seq)
+                    room.stop_seq += 1
+                    room.direct_seq += 1
+                    room.cancel_proactive()
+                return
+            if arrival_seq <= room.latest_direct_arrival:
+                return
+            room.latest_direct_arrival = arrival_seq
+            room.direct_seq += 1
+            room.last_direct_ts = time.time()
+            room.cancel_proactive()
+            self._safe_metric("direct", chat)
+            p_seq = (
+                self.bus.set_pending_room(
+                    chat,
+                    chat_name=self._chat_display_name(chat),
+                    direct=True,
+                    trigger_at=time.time() + DIRECT_DELAY,
+                    preview=text[:80],
+                )
+                if self.bus is not None
+                else None
+            )
+            self._track(
+                self._respond_direct(
+                    chat_type,
+                    chat_id,
+                    chat,
+                    room,
+                    mid,
+                    (mid, parent) if parent else None,
+                    None,
+                    room.stop_seq,
+                    room.direct_seq,
+                    DIRECT_DELAY,
+                    pinned_mode=pinned_mode,
+                    backfilled_quote=True,
+                    pending_seq=p_seq,
+                    corr_trace_id=corr_trace_id,
+                )
+            )
+            return
+
+        if arrival_seq < room.arrival_seq or arrival_seq <= room.latest_direct_arrival:
+            return
+        if snap and snap.get("proactive_interval", 180) <= 0:
+            return
+        self._schedule_proactive(
+            chat_type,
+            chat_id,
+            chat,
+            room,
+            mid,
+            (mid, parent) if parent else None,
+            pinned_mode=pinned_mode,
+            corr_trace_id=corr_trace_id,
+        )
+
+    def _schedule_proactive(
+        self,
+        chat_type: str,
+        chat_id: str,
+        chat: str,
+        room: RoomState,
+        mid: str,
+        quote: tuple[str, tuple[str, str, str]] | None,
+        *,
+        pinned_mode: str = "live",
+        corr_trace_id: str = "",
+    ) -> None:
+        if self._stopped:
+            return
+        room.through = mid
+        room.quote = quote
+        room.generation += 1
+        gen = room.generation
+        dseq = room.direct_seq
+        sseq = room.stop_seq
+        p_seq = (
+            self.bus.set_pending_room(
+                chat,
+                chat_name=self._chat_display_name(chat),
+                direct=False,
+                trigger_at=time.time() + GROUP_PAUSE,
+            )
+            if self.bus is not None
+            else None
+        )
+        self._track(
+            self._respond_proactive(
+                chat_type,
+                chat_id,
+                chat,
+                room,
+                gen,
+                sseq,
+                dseq,
+                GROUP_PAUSE,
+                pinned_mode=pinned_mode,
+                pending_seq=p_seq,
+                corr_trace_id=corr_trace_id,
+            )
+        )
+
+    def receive(self, raw_event: dict[str, Any] | IncomingEvent) -> bool:
+        """Accept either a raw platform event dict or IncomingEvent. Returns True if newly accepted."""
+        if self._stopped:
+            return False
+        if isinstance(raw_event, IncomingEvent):
+            ev = raw_event
+            if self.self_id and ev.self_id != self.self_id:
+                return False
+            if self.self_id and ev.sender_id == self.self_id:
+                return False
+        else:
+            parsed_ev = self.driver.parse_raw_event(
+                raw_event,
+                bound_self_id=self.self_id,
+                bot_name=self.name,
+            )
+            if parsed_ev is None:
+                return False
+            ev = parsed_ev
+
+        private = ev.chat_type == "private"
+        if private and (not self.owner or ev.sender_id != self.owner):
+            return False
+
+        if ev.timestamp is not None and ev.timestamp > 0 and time.time() - ev.timestamp > 300:
+            return False
+
+        text = ev.text
+        if not text:
+            return False
+
+        chat = ev.chat_key
+        raw_chat_id = ev.chat_id
+        uid = ev.sender_id
+        mid = ev.message_id
+
+        cfg: dict[str, Any] | None = None
+        if self.panel:
+            if not private and self._epoch_ok():
+                if self.panel.needs_room_write(chat, ev.chat_name or None):
+                    def _safe_seen() -> None:
+                        if self._epoch_ok():
+                            self.panel.seen(chat, ev.chat_name or None)
+
+                    self._track(asyncio.to_thread(_safe_seen), background=True)
+            cfg = self.panel.snapshot(chat)
+            # Non-whitelisted group: strictly NO message persistence, NO event log, NO trace, NO model call!
+            if not private and not cfg.get("enabled"):
+                return False
+
+        address = LINK_RE.sub(" ", text)
+        shared_link = address != text
+        named = bool(self.name) and self.name.casefold() in address.casefold()
+        parent = self.store.parent(chat, ev.reply_to_id) if ev.reply_to_id else None
+        direct = (
+            private
+            or named
+            or ev.mentioned_bot
+            or (parent is not None and parent[1] == BOT_SPEAKER)
+        )
+
+        if self.owner and uid == self.owner:
+            speaker = OWNER_SPEAKER
+        else:
+            nick = (ev.sender_name or "").strip()[:16]
+            if (
+                not nick
+                or nick in (BOT_SPEAKER, OWNER_SPEAKER)
+                or nick.startswith((BOT_SPEAKER, OWNER_SPEAKER))
+            ):
+                speaker = "群友" + uid[-4:]
+            else:
+                speaker = nick
+
+        msg_ts = int(ev.timestamp) if ev.timestamp is not None and ev.timestamp > 0 else None
+        if not self.store.add(mid, chat, speaker, text, ts=msg_ts, uid=uid):
+            return False
+        if ev.files:
+            self.store.add_media(chat, mid, ev.files)
+            if private and uid == self.owner and self._epoch_ok():
+                self._track(self._cache_owner_stickers(mid, ev.files), background=True)
+
+        room = self.rooms[chat]
+        room.arrival_seq += 1
+        my_arrival = room.arrival_seq
+
+        is_mute_cmd = bool(
+            re.fullmatch(
+                re.escape(self.name)
+                + r"[，, ]*(说话|取消闭嘴|解除静音|闭嘴|静音)\s*(?:(\d{1,3})(m|h))?[！!。]?",
+                text,
+            )
+        )
+        is_stop_cmd = bool(
+            not private and direct and STOP_TURN_RE.match(text.replace(self.name, "").strip())
+        )
+        is_bare_at = bool(self.name and text.strip().casefold() == self.name.casefold())
+
+        self._safe_metric("received", chat)
+        if direct:
+            self._safe_metric("direct", chat)
+
+        # Auto-collect plain text utterances from watched target accounts in enabled groups.
+        will_collect = False
+        if (
+            not private
+            and cfg
+            and cfg.get("auto_collect_enabled")
+            and uid in cfg.get("auto_collect_targets", ())
+            and not ev.has_media
+            and not ev.files
+            and not ev.is_card_share
+            and not is_mute_cmd
+            and not is_stop_cmd
+            and not is_bare_at
+        ):
+            clean_rep = clean_text(strip_leading_bot_mention(text, self.name))
+            if clean_rep and is_usable_message(clean_rep):
+                will_collect = True
+                trigger = ""
+                if ev.reply_to_id:
+                    p_row = self.store.parent_with_uid(chat, ev.reply_to_id)
+                    if (
+                        p_row
+                        and p_row[1] != BOT_SPEAKER
+                        and p_row[3]
+                        and p_row[3] != uid
+                        and is_usable_message(clean_text(p_row[2]))
+                    ):
+                        trigger = clean_text(p_row[2])[:220]
+                if not trigger:
+                    prev_row = self.store.last_other_utterance(chat, uid, mid, target_ts=msg_ts)
+                    if prev_row and is_usable_message(clean_text(prev_row[2])):
+                        trigger = clean_text(prev_row[2])[:220]
+                g_name = ev.chat_name or self._chat_display_name(chat)
+
+                def _safe_collect() -> None:
+                    if not self._epoch_ok():
+                        return
+                    try:
+                        added = self.panel.collect_live_utterance(
+                            chat, g_name, trigger, clean_rep, uid, msg_ts
+                        )
+                        if added and self._epoch_ok():
+                            self._safe_metric("auto_collect", chat)
+                            self._safe_log_event(
+                                "collect",
+                                f"自动收录原话：{clean_rep[:80]}",
+                                chat_key=chat,
+                                chat_name=g_name,
+                                sender_id=uid,
+                                sender_name=speaker,
+                                message_id=mid,
+                                detail={"trigger": trigger, "reply": clean_rep},
+                            )
+                    except Exception as exc:
+                        log.warning("auto_collect skipped: %s", type(exc).__name__)
+
+                self._track(asyncio.to_thread(_safe_collect), background=True)
+
+        corr_trace_id = new_trace_id()
+        command = re.fullmatch(
+            re.escape(self.name)
+            + r"[，, ]*(说话|取消闭嘴|解除静音|闭嘴|静音)\s*(?:(\d{1,3})(m|h))?[！!。]?",
+            text,
+        )
+        if command and self.owner and uid == self.owner:
+            word, n, unit = command.groups()
+            room.mute_until = (
+                time.time() + int(n or 2) * (60 if unit == "m" else 3600)
+                if word in ("闭嘴", "静音")
+                else 0
+            )
+            room.latest_stop_arrival = my_arrival
+            room.latest_direct_arrival = max(room.latest_direct_arrival, my_arrival)
+            room.stop_seq += 1
+            room.direct_seq += 1
+            room.cancel_proactive()
+            self._safe_log_event(
+                "config",
+                f"管理员会话控制：{word}",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=mid,
+                detail={"command": word, "mute_until": room.mute_until},
+            )
+            if word != "说话":
+                self._safe_log_event(
+                    "received",
+                    f"{speaker}: {text[:100]}",
+                    chat_key=chat,
+                    chat_name=ev.chat_name,
+                    sender_id=uid,
+                    sender_name=speaker,
+                    message_id=mid,
+                    detail={"disposition": "owner_mute_cmd", "word": word},
+                )
+                return True
+
+        if is_stop_cmd:
+            room.latest_stop_arrival = my_arrival
+            room.latest_direct_arrival = max(room.latest_direct_arrival, my_arrival)
+            room.stop_seq += 1
+            room.direct_seq += 1
+            room.cancel_proactive()
+            self._safe_log_event(
+                "received",
+                f"{speaker}: {text[:100]}",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=mid,
+                detail={"disposition": "stop_cmd", "direct": direct},
+            )
+            return True
+
+        plain_share = (shared_link or ev.is_card_share) and not (named or ev.mentioned_bot)
+        if not private and (ev.mentions_other or plain_share):
+            if not direct:
+                room.cancel_proactive()
+            self._safe_log_event(
+                "received",
+                f"{speaker}: {text[:100]}",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=mid,
+                detail={"disposition": "ignored_share_or_other_mention"},
+            )
+            return True
+
+        # Pin execution mode on ingress: live vs observe_dry_run vs silent observe
+        is_live = True if cfg is None else bool(cfg.get("live_reply", False))
+        is_dry_run = (not is_live) and bool(cfg and cfg.get("dry_run_in_observe", False))
+        if not is_live and not is_dry_run:
+            self._safe_log_event(
+                "received",
+                f"{speaker}: {text[:100]}",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=mid,
+                detail={
+                    "disposition": "observe_recorded",
+                    "direct": direct,
+                    "auto_collect_candidate": will_collect,
+                },
+            )
+            return True
+
+        if room.mute_until > time.time():
+            self._safe_log_event(
+                "received",
+                f"{speaker}: {text[:100]}",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=mid,
+                detail={"disposition": "room_muted"},
+            )
+            return True
+
+        pinned_mode = "live" if is_live else "observe_dry_run"
+        chat_type = "private" if private else "group"
+        quote = (mid, parent) if parent else None
+        unknown_parent = ev.reply_to_id if (ev.reply_to_id and not parent) else None
+
+        if direct:
+            room.latest_direct_arrival = my_arrival
+            room.direct_seq += 1
+            room.last_direct_ts = time.time()
+            room.cancel_proactive()
+            self._safe_log_event(
+                "received",
+                f"{speaker}: {text[:100]}",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=mid,
+                trace_id=corr_trace_id,
+                detail={"disposition": "queued_direct", "mode": pinned_mode, "direct": True},
+            )
+            p_seq = (
+                self.bus.set_pending_room(
+                    chat,
+                    chat_name=self._chat_display_name(chat, ev.chat_name),
+                    direct=True,
+                    trigger_at=time.time() + DIRECT_DELAY,
+                    preview=f"{speaker}: {text}",
+                )
+                if self.bus is not None
+                else None
+            )
+            self._track(
+                self._respond_direct(
+                    chat_type,
+                    raw_chat_id,
+                    chat,
+                    room,
+                    mid,
+                    quote,
+                    unknown_parent,
+                    room.stop_seq,
+                    room.direct_seq,
+                    DIRECT_DELAY,
+                    pinned_mode=pinned_mode,
+                    pending_seq=p_seq,
+                    corr_trace_id=corr_trace_id,
+                )
+            )
+            return True
+
+        if unknown_parent and hasattr(self.send, "lookup_message"):
+            self._safe_log_event(
+                "received",
+                f"{speaker}: {text[:100]}",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=mid,
+                trace_id=corr_trace_id,
+                detail={"disposition": "resolving_quote", "mode": pinned_mode},
+            )
+            self._track(
+                self._resolve_and_dispatch(
+                    chat_type,
+                    raw_chat_id,
+                    chat,
+                    room,
+                    mid,
+                    text,
+                    unknown_parent,
+                    my_arrival,
+                    pinned_mode,
+                    corr_trace_id,
+                )
+            )
+            return True
+
+        if cfg and cfg.get("proactive_interval", 180) <= 0:
+            self._safe_log_event(
+                "received",
+                f"{speaker}: {text[:100]}",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=mid,
+                detail={"disposition": "stored_mention_only"},
+            )
+            return True
+
+        self._safe_log_event(
+            "received",
+            f"{speaker}: {text[:100]}",
+            chat_key=chat,
+            chat_name=ev.chat_name,
+            sender_id=uid,
+            sender_name=speaker,
+            message_id=mid,
+            trace_id=corr_trace_id,
+            detail={"disposition": "queued_proactive", "mode": pinned_mode, "direct": False},
+        )
+        self._schedule_proactive(
+            chat_type,
+            raw_chat_id,
+            chat,
+            room,
+            mid,
+            quote,
+            pinned_mode=pinned_mode,
+            corr_trace_id=corr_trace_id,
+        )
+        return True
+
+    async def _respond_direct(
+        self,
+        chat_type: str,
+        chat_id: str,
+        chat: str,
+        room: RoomState,
+        target: str,
+        quote: tuple[str, tuple[str, str, str]] | None,
+        unknown_parent: str | None,
+        stop_seq: int,
+        direct_seq: int,
+        delay: float,
+        *,
+        pinned_mode: str = "live",
+        backfilled_quote: bool = False,
+        pending_seq: int | None = None,
+        corr_trace_id: str = "",
+    ) -> None:
+        room.active_direct += 1
+        try:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            if self.bus is not None:
+                self.bus.clear_pending_room(chat, pending_seq)
+            if self._stopped:
+                return
+            async with room.lock:
+                if self._stopped:
+                    return
+                await self._execute_turn(
+                    chat_type,
+                    chat_id,
+                    chat,
+                    room,
+                    direct=True,
+                    target=target,
+                    quote=quote,
+                    unknown_parent=unknown_parent,
+                    stop_seq=stop_seq,
+                    direct_seq=direct_seq,
+                    generation=None,
+                    pinned_mode=pinned_mode,
+                    backfilled_quote=backfilled_quote,
+                    corr_trace_id=corr_trace_id,
+                )
+        finally:
+            if self.bus is not None:
+                self.bus.clear_pending_room(chat, pending_seq)
+            room.active_direct = max(0, room.active_direct - 1)
+
+    async def _respond_proactive(
+        self,
+        chat_type: str,
+        chat_id: str,
+        chat: str,
+        room: RoomState,
+        generation: int,
+        stop_seq: int,
+        direct_seq: int,
+        delay: float,
+        *,
+        pinned_mode: str = "live",
+        pending_seq: int | None = None,
+        corr_trace_id: str = "",
+    ) -> None:
+        cur_task = asyncio.current_task()
+        scheduled_at = time.time()
+        if cur_task is not None:
+            room.proactive_cancellable.add(cur_task)
+        try:
+            await asyncio.sleep(delay)
+            if self.bus is not None:
+                self.bus.clear_pending_room(chat, pending_seq)
+            if self._stopped:
+                return
+            async with room.lock:
+                if (
+                    self._stopped
+                    or generation != room.generation
+                    or room.handled_generation == generation
+                    or room.direct_seq != direct_seq
+                    or room.stop_seq != stop_seq
+                ):
+                    return
+                if room.active_direct > 0 or room.last_direct_ts >= scheduled_at:
+                    return
+                room.handled_generation = generation
+                target, quote = room.through, room.quote
+                await self._execute_turn(
+                    chat_type,
+                    chat_id,
+                    chat,
+                    room,
+                    direct=False,
+                    target=target,
+                    quote=quote,
+                    unknown_parent=None,
+                    stop_seq=stop_seq,
+                    direct_seq=direct_seq,
+                    generation=generation,
+                    pinned_mode=pinned_mode,
+                    corr_trace_id=corr_trace_id,
+                )
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if self.bus is not None:
+                self.bus.clear_pending_room(chat, pending_seq)
+            if cur_task is not None:
+                room.proactive_cancellable.discard(cur_task)
+
+    async def _execute_turn(
+        self,
+        chat_type: str,
+        chat_id: str,
+        chat: str,
+        room: RoomState,
+        *,
+        direct: bool,
+        target: str | None,
+        quote: tuple[str, tuple[str, str, str]] | None,
+        unknown_parent: str | None,
+        stop_seq: int,
+        direct_seq: int,
+        generation: int | None,
+        pinned_mode: str = "live",
+        backfilled_quote: bool = False,
+        corr_trace_id: str = "",
+    ) -> None:
+        private = chat_type == "private"
+        is_dry_run = pinned_mode == "observe_dry_run"
+        cur_task = asyncio.current_task()
+        reserved: set[str] = set()
+        tracer: TurnTraceBuilder | None = None
+        trace_closed = False
+        planned_bubbles: list[str] = []
+        sent_bubbles: list[str] = []
+        sent_mids: list[str] = []
+
+        def _close_trace(
+            outcome: str,
+            *,
+            reason: str = "",
+            sticker_id: str = "",
+            planned: list[str] | None = None,
+            bubbles: list[str] | None = None,
+            partial: bool = False,
+            error: str = "",
+        ) -> None:
+            nonlocal trace_closed
+            if tracer is None or trace_closed:
+                return
+            trace_closed = True
+            actual_sent = bubbles if bubbles is not None else sent_bubbles
+            actual_planned = planned if planned is not None else planned_bubbles
+            tracer.finalize(
+                outcome=outcome,
+                planned_bubbles=actual_planned,
+                sent_bubbles=actual_sent,
+                sent_mids=sent_mids,
+                sticker_id=sticker_id,
+                partial_delivery=partial,
+                reason=reason,
+                error=error,
+            )
+            self._safe_save_trace(tracer)
+            self._safe_metric("turn_latency_ms", chat, float(tracer.trace.elapsed_ms))
+
+        def _sync_ok(t: float, *, continuing: bool = False) -> bool:
+            if self._stopped or not self._epoch_ok():
+                return False
+            if room.stop_seq != stop_seq or t < room.mute_until:
+                return False
+            if room.direct_seq != direct_seq:
+                return False
+            if not direct and not continuing and generation != room.generation:
+                return False
+            return True
+
+        async def ready(
+            now: float,
+            *,
+            continuing: bool = False,
+            action: dict[str, Any] | None = None,
+        ) -> dict[str, Any] | None:
+            if not _sync_ok(now, continuing=continuing):
+                return None
+            snap: dict[str, Any] | None = None
+            if self.panel:
+                snap = await asyncio.to_thread(self.panel.snapshot, chat)
+                if not private and not snap.get("enabled"):
+                    return None
+                if is_dry_run:
+                    # Observe dry-run must NEVER escalate to live send even if live_reply was toggled mid-turn
+                    if not snap.get("dry_run_in_observe", False) and not snap.get("live_reply", False):
+                        return None
+                else:
+                    if not snap.get("live_reply", False):
+                        return None
+                if not direct and not continuing and snap.get("proactive_interval", 180) <= 0:
+                    return None
+                if action and action.get("action") == "sticker":
+                    if not snap.get("stickers_enabled") or action["id"] not in snap.get("labels", {}):
+                        return None
+                    if hasattr(self.send, "stickers"):
+                        self.send.stickers = dict(snap.get("keys") or {})
+                if not _sync_ok(time.time(), continuing=continuing):
+                    return None
+            return snap or {}
+
+        try:
+            now = time.time()
+            config = await ready(now)
+            if config is None:
+                return
+            if not is_dry_run and target and await asyncio.to_thread(self.store.answered, chat, target):
+                return
+            if not self.panel:
+                config = None
+            interval = config.get("proactive_interval", 180) if config else 180
+            quiet_hours = config.get("quiet_hours") if config else None
+            if config and hasattr(self.send, "stickers") and not is_dry_run:
+                self.send.stickers = dict(config.get("keys") or {})
+
+            options: set[str] | None = None
+            if not direct:
+                if not room.has_space(now):
+                    return
+                if not await asyncio.to_thread(
+                    self.store.can_interject, chat, now, False, interval, quiet_hours
+                ):
+                    return
+                options = {"reply"}
+
+            if unknown_parent and quote is None:
+                info = await self._resolve_unknown_parent(chat, unknown_parent, private=private)
+                if info:
+                    quote = (target or "", (info["mid"], info["speaker"], info["text"]))
+                    backfilled_quote = True
+                if await ready(time.time()) is None:
+                    return
+
+            rows = await asyncio.to_thread(self.store.recent, chat, target, group=not private)
+            if not rows or (target and rows[-1][0] != str(target)):
+                return
+            quoted_message = (quote[1][1], quote[1][2]) if quote else None
+            timing = await asyncio.to_thread(self.store.timing, chat, rows)
+            trig_uid = (
+                await asyncio.to_thread(self.store.message_uid, chat, rows[-1][0])
+                if hasattr(self.store, "message_uid")
+                else ""
+            )
+
+            # Start end-to-end DecisionTrace once context is anchored!
+            tracer = TurnTraceBuilder(
+                trace_id=corr_trace_id,
+                bot_id=self.bot_id,
+                platform=self.platform,
+                chat_key=chat,
+                chat_name=self._chat_display_name(chat),
+                mode=pinned_mode,
+                direct=direct,
+                trigger_mid=rows[-1][0],
+                trigger_uid=trig_uid,
+                trigger_speaker=rows[-1][1],
+                trigger_text=rows[-1][2],
+                bus=self.bus,
+            )
+
+            with bind_log_context(bot_id=self.bot_id, chat_key=chat, trace_id=tracer.trace_id):
+                link_request = (
+                    not private
+                    and direct
+                    and (
+                        LINK_RE.search(rows[-1][2])
+                        or LINK_TOPIC_RE.search(rows[-1][2])
+                        or (quote and LINK_RE.search(quote[1][2]))
+                    )
+                )
+                visual: str | None = None
+                vision_ms = 0
+                if self.vision and getattr(self.engine, "vision", "") and not link_request:
+                    quote_id = quote[1][0] if quote else unknown_parent
+                    ref = await asyncio.to_thread(
+                        self.store.media_for, chat, target, quote_id, rows[-1][2]
+                    )
+                    if not ref and unknown_parent and direct and not re.search(
+                        r"发.{0,5}表情包", rows[-1][2]
+                    ):
+                        ref = (unknown_parent, [])
+                    if ref:
+                        tracer.mark_stage("vision", model=getattr(self.engine, "vision", ""))
+                        image_mid, files = ref
+                        t_vis = time.monotonic()
+                        try:
+                            visual = await self.vision.describe(
+                                chat, image_mid, files, lambda: _sync_ok(time.time())
+                            )
+                        except TimeoutError:
+                            log.warning("vision timeout")
+                        vision_ms = int((time.monotonic() - t_vis) * 1000)
+                        if await ready(time.time()) is None:
+                            _close_trace("preempted", reason="preempted_after_vision")
+                            return
+                        if not visual and not direct and image_mid == target:
+                            _close_trace("skipped", reason="media_unavailable")
+                            return
+
+                tracer.record_context(
+                    window_count=len(rows),
+                    quoted_message=quoted_message,
+                    backfilled_quote=backfilled_quote,
+                    visual_tags=visual,
+                    vision_ms=vision_ms,
+                )
+
+                corpus_hits: list[dict[str, Any]] = []
+                plan_obj = None
+                cooling_hashes: set[str] | None = None
+                if self.panel and (direct or (options and "reply" in options)):
+                    corpus_hits, _meta, plan_obj, recall_rep = await self.coordinator.run_retrieval(
+                        panel=self.panel,
+                        rows=rows,
+                        engine=self.engine,
+                        direct=direct,
+                        config=config or {},
+                        chat=chat,
+                        bot_id=self.bot_id,
+                        private=private,
+                        exclude_current=True,
+                        quoted_message=quoted_message,
+                        visual=visual,
+                        timing=timing,
+                        tracer=tracer,
+                    )
+                    cooling_hashes = recall_rep.cooling_hashes
+                    if await ready(time.time()) is None:
+                        _close_trace("preempted", reason="preempted_after_recall")
+                        return
+
+                action, _draft, critic_rep = await self.coordinator.run_selection_and_critic(
+                    engine=self.engine,
+                    rows=rows,
+                    direct=direct,
+                    bot_id=self.bot_id,
+                    chat_key=chat,
+                    private=private,
+                    config=config,
+                    corpus_hits=corpus_hits,
+                    options=options,
+                    timing=timing,
+                    quoted_message=quoted_message,
+                    visual=visual,
+                    plan=plan_obj,
+                    cooling_hashes=cooling_hashes,
+                    tracer=tracer,
+                )
+
+                if critic_rep.verdict == "revise":
+                    self._safe_metric("critic_revise", chat)
+                elif critic_rep.verdict == "reject":
+                    self._safe_metric("critic_reject", chat)
+
+                if await ready(time.time(), action=action) is None:
+                    _close_trace("preempted", reason="policy_or_sequence_revoked_before_send")
+                    return
+
+                if action["action"] == "silent":
+                    self._safe_metric("silent", chat)
+                    _close_trace(
+                        "silent",
+                        reason="critic_reject" if critic_rep.verdict == "reject" else "model_silent",
+                    )
+                    self._safe_log_event(
+                        "silent",
+                        f"本轮保持静默（{rows[-1][1]}: {rows[-1][2][:40]}）",
+                        chat_key=chat,
+                        trace_id=tracer.trace_id,
+                        detail={"via": action.get("via", ""), "critic": critic_rep.verdict},
+                    )
+                    return
+
+                # Observe Dry-Run mode: NEVER send, NEVER mutate history/answered/cooldown/quota!
+                if is_dry_run:
+                    dry_bubbles = list(action.get("bubbles") or [])
+                    stk_id = str(action.get("id") or "")
+                    self._safe_metric("dry_run", chat)
+                    _close_trace(
+                        "dry_run",
+                        reason="observe_dry_run",
+                        sticker_id=stk_id,
+                        planned=dry_bubbles,
+                        bubbles=[],
+                    )
+                    preview = (
+                        " / ".join(dry_bubbles)
+                        if dry_bubbles
+                        else sticker_text(stk_id, (config or {}).get("labels") or {})
+                    )
+                    self._safe_log_event(
+                        "observe",
+                        f"[观察试跑未实发] {preview[:120]}",
+                        chat_key=chat,
+                        trace_id=tracer.trace_id,
+                        detail={"planned_bubbles": dry_bubbles, "sticker_id": stk_id},
+                    )
+                    return
+
+                if target and await asyncio.to_thread(self.store.answered, chat, target):
+                    _close_trace("skipped", reason="already_answered")
+                    return
+
+                bubbles: list[str | None] = (
+                    list(action["bubbles"]) if action.get("bubbles") else [None]
+                )
+                planned_bubbles = [b for b in bubbles if b]
+                if self.panel and action.get("bubbles"):
+                    str_bubbles = [b for b in bubbles if b]
+                    # Final pure-original utterance verification directly against panel.db corpus!
+                    if hasattr(self.panel, "has_exact_replies"):
+                        exact_ok = await asyncio.to_thread(self.panel.has_exact_replies, str_bubbles)
+                        if not exact_ok:
+                            _close_trace("error", reason="non_original_utterance_blocked")
+                            return
+                    keys = set(str_bubbles) | {"\n".join(str_bubbles)}
+                    if keys & self.pending_replies:
+                        _close_trace("skipped", reason="concurrent_duplicate_reply")
+                        return
+                    self.pending_replies.update(keys)
+                    reserved = keys
+                    if await asyncio.to_thread(
+                        lambda: any(self.panel.reply_cooling(k) for k in keys)
+                    ):
+                        _close_trace("skipped", reason="reply_entered_cooldown")
+                        return
+
+                tracer.mark_stage("sending", model=getattr(self.engine, "model", ""))
+                for i, line in enumerate(bubbles):
+                    if i:
+                        if self._stopped:
+                            self._safe_metric("sent", chat)
+                            _close_trace(
+                                "sent",
+                                partial=True,
+                                reason="bot_stopped_between_bubbles",
+                            )
+                            return
+                        if not direct and cur_task is not None:
+                            room.proactive_cancellable.add(cur_task)
+                        await asyncio.sleep(BUBBLE_INTERVAL)
+                    now = time.time()
+                    if not direct:
+                        if not room.has_space(now, len(bubbles) - i) or not await asyncio.to_thread(
+                            self.store.can_interject, chat, now, i > 0, interval, quiet_hours
+                        ):
+                            if sent_bubbles:
+                                self._safe_metric("sent", chat)
+                            _close_trace(
+                                "sent" if sent_bubbles else "skipped",
+                                partial=bool(sent_bubbles),
+                                reason="proactive_quota_or_quiet_hours",
+                            )
+                            return
+                    # Final fresh policy/sequence gate with ZERO awaits before self.send()!
+                    fresh_cfg = await ready(time.time(), continuing=i > 0, action=action)
+                    if fresh_cfg is None:
+                        if sent_bubbles:
+                            self._safe_metric("sent", chat)
+                        _close_trace(
+                            "sent" if sent_bubbles else "preempted",
+                            partial=bool(sent_bubbles),
+                            reason="preempted_before_bubble",
+                        )
+                        return
+                    if not direct:
+                        cur_qh = (
+                            fresh_cfg.get("quiet_hours", quiet_hours) if fresh_cfg else quiet_hours
+                        )
+                        if not in_active_hours(
+                            datetime.fromtimestamp(time.time(), TZ).hour, cur_qh
+                        ):
+                            if sent_bubbles:
+                                self._safe_metric("sent", chat)
+                            _close_trace(
+                                "sent" if sent_bubbles else "skipped",
+                                partial=bool(sent_bubbles),
+                                reason="entered_quiet_hours",
+                            )
+                            return
+                    outgoing = action
+                    if (
+                        i == 0
+                        and not private
+                        and target
+                        and action["action"] == "reply"
+                        and (direct or len(bubbles) > 1)
+                    ):
+                        outgoing = {
+                            "action": "quote_reply",
+                            "target": target,
+                            "bubbles": action["bubbles"],
+                        }
+
+                    # Enter non-cancellable atomic send + bookkeeping phase.
+                    if not direct and cur_task is not None:
+                        room.proactive_cancellable.discard(cur_task)
+                    if cur_task is not None:
+                        self.non_interruptible_sends.add(cur_task)
+
+                    try:
+                        mid = await asyncio.wait_for(
+                            self.send(chat_type, chat_id, outgoing, line, i),
+                            timeout=18.0,
+                        )
+                        labels_map = (fresh_cfg or config or {}).get("labels") or {}
+                        saved = (
+                            sticker_text(outgoing["id"], labels_map)
+                            if outgoing["action"] == "sticker"
+                            else line or ""
+                        )
+                        if hasattr(self.store, "record_sent_bubble"):
+                            self.store.record_sent_bubble(
+                                chat=chat,
+                                mid=str(mid),
+                                text=saved,
+                                proactive=(not direct and i == 0),
+                                mark_target=(target if i == 0 else None),
+                            )
+                        else:
+                            if i == 0:
+                                self.store.mark_answered(chat, target)
+                            self.store.add(
+                                mid, chat, BOT_SPEAKER, saved, proactive=(not direct and i == 0)
+                            )
+                        room.last_sent = time.time()
+                        if not direct:
+                            room.proactive_sent.append(room.last_sent)
+                        sent_bubbles.append(saved)
+                        sent_mids.append(str(mid))
+                        if self.panel and action.get("bubbles") and line:
+                            try:
+                                await asyncio.to_thread(
+                                    self.panel.record_corpus_usage, chat, line
+                                )
+                            except Exception as exc:
+                                log.warning(
+                                    "record_corpus_usage skipped: %s", type(exc).__name__
+                                )
+                    finally:
+                        if cur_task is not None:
+                            self.non_interruptible_sends.discard(cur_task)
+
+                    # Immediately stop multi-bubble loop if bot was paused while this bubble was in flight!
+                    if self._stopped and i + 1 < len(bubbles):
+                        self._safe_metric("sent", chat)
+                        _close_trace(
+                            "sent",
+                            partial=True,
+                            reason="bot_stopped_after_bubble",
+                        )
+                        self._safe_log_event(
+                            "sent",
+                            f"已部分发送（暂停中断 · {len(sent_bubbles)}/{len(bubbles)} 条）：{' / '.join(sent_bubbles)[:120]}",
+                            chat_key=chat,
+                            trace_id=tracer.trace_id,
+                            detail={
+                                "direct": direct,
+                                "partial": True,
+                                "bubbles": list(sent_bubbles),
+                                "message_ids": list(sent_mids),
+                            },
+                        )
+                        return
+
+                stk_id = str(action.get("id") or "") if action.get("action") == "sticker" else ""
+                self._safe_metric("sent", chat)
+                _close_trace("sent", sticker_id=stk_id)
+                self._safe_log_event(
+                    "sent",
+                    f"已发送（{'直连' if direct else '主动'} · {len(sent_bubbles)} 条）：{' / '.join(sent_bubbles)[:120]}",
+                    chat_key=chat,
+                    trace_id=tracer.trace_id,
+                    detail={
+                        "direct": direct,
+                        "bubbles": list(sent_bubbles),
+                        "message_ids": list(sent_mids),
+                    },
+                )
+        except asyncio.CancelledError:
+            if sent_bubbles:
+                self._safe_metric("sent", chat)
+            _close_trace(
+                "sent" if sent_bubbles else "preempted",
+                partial=bool(sent_bubbles),
+                reason="task_cancelled",
+            )
+            raise
+        except Exception as exc:
+            log.warning("response failed: %s", type(exc).__name__)
+            self._safe_metric("error", chat)
+            if sent_bubbles:
+                self._safe_metric("sent", chat)
+            _close_trace(
+                "error",
+                partial=bool(sent_bubbles),
+                reason="partial_send_error" if sent_bubbles else "turn_error",
+                error=type(exc).__name__,
+            )
+            self._safe_log_event(
+                "error",
+                f"回合执行异常：{type(exc).__name__}",
+                level="error",
+                chat_key=chat,
+                trace_id=tracer.trace_id if tracer else "",
+                detail={"partial_sent": list(sent_bubbles)},
+            )
+        finally:
+            if not trace_closed and tracer is not None:
+                _close_trace("skipped", reason="early_exit")
+            if cur_task is not None:
+                self.non_interruptible_sends.discard(cur_task)
+                if not direct:
+                    room.proactive_cancellable.discard(cur_task)
+            self.pending_replies.difference_update(reserved)
+            if not direct and generation == room.generation:
+                room.clear_proactive()
+
+
+Bot = BotEngine

@@ -1,0 +1,508 @@
+import {
+  authCancelled,
+  botApi,
+  current,
+  getActiveSession,
+  initAuthDialog,
+  nextSeq,
+  request,
+  resetAuthCancelled,
+  run,
+  setActiveSession,
+} from "./api.js";
+import { $, badge, button, dot, feedback, first, format, formData, node, onSubmit, qqRe, toast } from "./dom.js";
+import { initMemory, paintMemoryControls, refreshJob, updateJobControls } from "./tabs/memory.js";
+import { initMonitor, refreshMonitorAll, startMonitorStream, stopMonitorStream } from "./tabs/monitor.js";
+import { buildBotPayloadFromForm, initRules, syncPlatformFieldGroups, validateConnectionForm } from "./tabs/rules.js";
+import { chatHint, initChat } from "./tabs/sandbox.js";
+import { initStickers, paintStickers } from "./tabs/stickers.js";
+
+const workspaceTemplate = $("botView").cloneNode(true);
+let overviewSeq = 0, overviewTimer;
+let bots = [], config = {}, apiDirty = false, apiBusy = false, creating = false;
+
+initAuthDialog();
+
+function menu(open) {
+  document.body.classList.toggle("menu", open);
+  $("menu").setAttribute("aria-expanded", open);
+}
+$("menu").onclick = () => menu(true);
+$("closeMenu").onclick = $("shade").onclick = () => menu(false);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") menu(false); });
+
+function canLeave() {
+  const session = getActiveSession();
+  if (session?.saving || apiBusy || creating) { toast("请等待保存完成"); return false; }
+  return !(session?.dirty || session?.connectionDirty || session?.webDirty || apiDirty) ||
+    confirm("有未保存的更改。放弃这些更改并离开吗？");
+}
+
+window.addEventListener("beforeunload", (e) => {
+  const session = getActiveSession();
+  if (session?.dirty || session?.saving || session?.connectionDirty || session?.webDirty || apiDirty || creating) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+
+function clearTimers(s) {
+  clearTimeout(s?.napTimer);
+  clearTimeout(s?.jobTimer);
+  clearTimeout(s?.searchTimer);
+  stopMonitorStream(s);
+}
+
+function navigate(view, id = "") {
+  const prev = getActiveSession();
+  clearTimers(prev);
+  prev?.controller.abort();
+  prev?.observer?.disconnect();
+  const s = {
+    view,
+    id,
+    seq: nextSeq(),
+    controller: new AbortController(),
+    path: "bots/" + encodeURIComponent(id),
+    tab: "monitor",
+    napSeq: 0,
+    jobSeq: 0,
+    turn: 0,
+    fileSeq: 0,
+    previewSeq: 0,
+    corpusSeq: 0,
+    images: new Map(),
+    names: new Map(),
+  };
+  setActiveSession(s);
+  menu(false);
+  $("botView").replaceWith(workspaceTemplate.cloneNode(true));
+  $("apiForm").reset();
+  apiDirty = false;
+  $("apiDraft").textContent = "";
+  feedback("apiMsg");
+  $("shared").hidden = view !== "api";
+  $("launch").hidden = view !== "empty";
+  $("problem").hidden = $("savebar").hidden = $("roleActions").hidden = true;
+  $("roleTitle").textContent = view === "api" ? "全局设置" : "Relic";
+  $("identity").textContent = view === "api" ? "适用于所有角色" : view === "empty" ? "多平台纯原话记忆体控制台" : "正在加载角色…";
+  $("toast").textContent = "";
+  window.scrollTo(0, 0);
+  renderRoles();
+  return s;
+}
+
+function problem(text, retry) {
+  $("problem").hidden = false;
+  $("problem").replaceChildren(node("span", text + "  "), button("重试", () => {
+    resetAuthCancelled();
+    retry();
+  }, "thin"));
+}
+
+const tone = (bot) => bot.connected ? "good" : bot.active ? "warn" : "";
+const platformShort = (p) => p === "generic_webhook" ? "Webhook" : "QQ";
+
+function renderRoles() {
+  const session = getActiveSession();
+  $("roleCount").textContent = String(bots.length).padStart(2, "0");
+  $("models").setAttribute("aria-current", session?.view === "api");
+  $("modelDot").className = config.ready ? "dot good" : "dot";
+  const rows = bots.map((bot) => {
+    const role = button(null, () => selectRole(bot.bot_id), "role");
+    role.setAttribute("aria-current", session?.id === bot.bot_id);
+    role.title = `${bot.name} · ${platformShort(bot.platform)} · ${bot.status}`;
+    const info = node("div", null, "grow");
+    const ident = bot.self_id ? `${platformShort(bot.platform)} ${bot.self_id}` : `${platformShort(bot.platform)} 待绑定`;
+    info.append(
+      node("strong", bot.name),
+      node("small", ident, "num"),
+      node("small", format(bot.enabled_group_count) + " 个会话 · " + format(bot.corpus_total) + " 条语料")
+    );
+    role.append(node("span", first(bot.name), "avatar"), info, dot(tone(bot)));
+    return role;
+  });
+  $("roles").replaceChildren(...rows);
+}
+
+function header(s) {
+  const bot = s.bot;
+  $("roleTitle").textContent = bot.name;
+  const plat = platformShort(bot.platform);
+  $("identity").replaceChildren(
+    dot(tone(bot)),
+    node("span", [bot.status, bot.self_id ? `${plat} ${bot.self_id}` : `${plat} 待识别`, s.id].join(" · "))
+  );
+  $("toggleBot").textContent = bot.active ? "暂停连接" : "启动连接";
+}
+
+function patchRole(s, patch) {
+  overviewSeq++;
+  Object.assign(s.bot, patch);
+  const item = bots.find((b) => b.bot_id === s.id);
+  if (item) Object.assign(item, patch);
+  header(s);
+  renderRoles();
+}
+
+async function overview(preferredId) {
+  clearTimeout(overviewTimer);
+  const ticket = ++overviewSeq;
+  try {
+    const result = await request("overview");
+    if (ticket !== overviewSeq) return;
+    const changed = JSON.stringify(result.bots) !== JSON.stringify(bots);
+    bots = result.bots;
+    config = result.api;
+    $("version").textContent = "v" + result.version;
+    $("serverDot").className = "dot good";
+    $("serverState").textContent = "服务在线";
+    $("modelDot").className = config.ready ? "dot good" : "dot";
+    if (changed) renderRoles();
+    const session = getActiveSession();
+    if (preferredId || !session || (session.view === "empty" && bots.length)) {
+      if (bots.length) selectRole(preferredId || bots[0].bot_id, true);
+      else navigate("empty");
+    } else if (session.view === "api" && !apiDirty && !apiBusy) {
+      paintConfig(config);
+    } else if (session.bot) {
+      const bot = bots.find((item) => item.bot_id === session.id);
+      if (bot) {
+        Object.assign(session.bot, bot);
+        header(session);
+        paintMemoryControls(session, config);
+        updateJobControls(session, config);
+      } else {
+        problem("当前角色已被移除。", () => bots.length ? selectRole(bots[0].bot_id) : navigate("empty"));
+      }
+    }
+  } catch (e) {
+    if (ticket !== overviewSeq) return;
+    $("serverDot").className = "dot warn";
+    $("serverState").textContent = "连接中断";
+    if (!getActiveSession() || authCancelled) problem(e.message, () => overview(preferredId));
+  } finally {
+    if (!authCancelled) {
+      clearTimeout(overviewTimer);
+      overviewTimer = setTimeout(() => overview(), 8000);
+    }
+  }
+}
+
+function initPlatformBar(s) {
+  const isWebhook = s.bot.platform === "generic_webhook";
+  $("platformLabel").textContent = isWebhook ? "Webhook 通道" : "NapCat";
+  $("webToggle").hidden = isWebhook;
+  $("webhookEndpointHint").hidden = !isWebhook;
+  if (isWebhook) {
+    $("webhookEndpointHint").textContent = `入站事件推送端点：POST ${location.origin}/api/platforms/webhook/${s.id}/events （支持 X-Webhook-Signature: sha256=... 或 Authorization: Bearer <密钥>）`;
+  }
+
+  function fillWeb() {
+    const fields = $("webForm").elements;
+    fields.webui_url.value = s.bot.webui_url || "";
+    fields.webui_token.value = "";
+    fields.webui_token.placeholder = s.bot.has_webui_token ? "已设置，留空保留" : "选填";
+    fields.webui_token.disabled = $("clearWeb").checked = false;
+    s.webDirty = false;
+  }
+  s.fillWeb = fillWeb;
+  fillWeb();
+
+  $("discardWeb").onclick = () => { fillWeb(); feedback("webMsg"); };
+  $("webToggle").onclick = () => {
+    $("webForm").hidden = !$("webForm").hidden;
+    $("webToggle").setAttribute("aria-expanded", !$("webForm").hidden);
+  };
+  $("webForm").oninput = () => {
+    s.webDirty = true;
+    $("webForm").elements.webui_token.disabled = $("clearWeb").checked;
+  };
+  onSubmit("webForm", () => run(s, $("webForm"), "webMsg", async () => {
+    const body = formData("webForm");
+    body.clear_token = $("clearWeb").checked;
+    body.webui_token ||= "";
+    const edit = $("editForm").elements;
+    if (s.connectionDirty && (edit.webui_url.value !== s.bot.webui_url || edit.webui_token.value)) {
+      throw Error("连接设置中也有 WebUI 修改，请先重置其中一处。");
+    }
+    if (body.webui_token && !body.webui_url) throw Error("请输入 WebUI 地址。");
+    if (!body.webui_url && s.bot.webui_url && !confirm("确定移除 WebUI 地址和已保存的令牌？")) return;
+    const result = await botApi(s, "/napcat/config", body);
+    patchRole(s, { webui_url: result.webui_url, has_webui_token: result.has_webui_token });
+    fillWeb();
+    const fields = $("editForm").elements;
+    fields.webui_url.value = result.webui_url;
+    fields.webui_token.value = "";
+    fields.webui_token.placeholder = result.has_webui_token ? "已设置，留空保留" : "选填";
+    feedback("webMsg", "WebUI 配置已保存。", "good");
+    refreshNap(s);
+  }));
+  $("refreshNap").onclick = () => refreshNap(s);
+  $("refreshQr").onclick = () => refreshNap(s, "refresh-qr");
+  refreshNap(s);
+}
+
+function showNap(s, data) {
+  const isWebhook = s.bot.platform === "generic_webhook";
+  const online = data.online || data.state === "online";
+  const identity = [data.nickname, data.uin && "(" + data.uin + ")"].filter(Boolean).join(" ");
+  const names = {
+    unconfigured: isWebhook ? "未设置签名密钥" : "未配置登录检测",
+    unreachable: "暂时无法连接",
+    waiting_qr: "等待扫码",
+    offline: isWebhook ? "通道已暂停" : "QQ 离线",
+  };
+  const label = online
+    ? (isWebhook ? "Webhook 就绪" : "QQ 在线") + (identity ? " · " + identity : "")
+    : names[data.state] || "检查中";
+  const kind = online ? "good" : data.configured ? "warn" : "";
+  badge("napState", label, kind);
+  $("napState").prepend(dot(kind));
+
+  const login = $("napLogin");
+  login.hidden = isWebhook || online || !data.has_webui;
+  const img = $("qr");
+  const uri = data.qrcode_data_uri || "";
+  img.hidden = login.hidden || !/^data:image\/(?:svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(uri);
+  if (img.hidden) img.removeAttribute("src");
+  else if (img.getAttribute("src") !== uri) img.src = uri;
+  $("qrTitle").textContent = img.hidden ? "暂未获取到二维码，请检查 WebUI 配置" : "扫码登录 QQ";
+  feedback("napError", [data.login_error, ...(data.errors || [])].filter(Boolean).join(" · "), "err");
+  const accounts = login.hidden ? [] : data.quick_accounts || [];
+  if (JSON.stringify(accounts) !== s.quickKey) {
+    s.quickKey = JSON.stringify(accounts);
+    $("quickLogins").replaceChildren();
+    if (accounts.length) $("quickLogins").append(node("small", "快速登录"));
+    for (const a of accounts) {
+      if (!qqRe.test(a.uin)) continue;
+      $("quickLogins").append(button([a.nickName, a.uin].filter(Boolean).join(" · "),
+        () => refreshNap(s, "quick-login", String(a.uin)), "chip"));
+    }
+  }
+}
+
+async function refreshNap(s, action = "status", uin) {
+  if (!current(s) || s.napBusy) return;
+  clearTimeout(s.napTimer);
+  const ticket = ++s.napSeq;
+  const valid = () => current(s) && ticket === s.napSeq;
+  let delay = 4000;
+  $("refreshNap").disabled = true;
+  s.napBusy = $("napLogin").inert = action !== "status";
+  try {
+    let data = await botApi(s, "/napcat/" + action, action === "status" ? undefined : uin ? { uin } : {});
+    if (!valid()) return;
+    if (action === "quick-login") {
+      toast("已请求快速登录 " + uin);
+      data = await botApi(s, "/napcat/status");
+      if (!valid()) return;
+    }
+    showNap(s, data);
+    if (data.online || !data.configured) delay = 30000;
+  } catch (e) {
+    if (valid()) {
+      badge("napState", "状态待确认", "warn");
+      feedback("napError", e.message, "err");
+    }
+  } finally {
+    if (valid()) {
+      s.napBusy = $("refreshNap").disabled = $("napLogin").inert = false;
+      if (!authCancelled) s.napTimer = setTimeout(() => refreshNap(s), delay);
+    }
+  }
+}
+
+function showTab(s, tab) {
+  s.tab = tab;
+  for (const b of document.querySelectorAll("[data-tab]")) {
+    const selected = b.dataset.tab === tab;
+    b.setAttribute("aria-current", selected);
+    $(b.dataset.tab).hidden = !selected;
+  }
+  if (tab === "monitor") {
+    refreshMonitorAll(s);
+    startMonitorStream(s);
+  } else {
+    stopMonitorStream(s);
+  }
+  if (tab === "memory") refreshJob(s, () => config);
+  if (tab === "stickers") paintStickers(s);
+  if (tab === "sandbox") {
+    $("chat").scrollTop = $("chat").scrollHeight;
+    chatHint(s);
+  }
+}
+
+async function selectRole(id, force = false) {
+  const cur = getActiveSession();
+  if (!force && id === cur?.id && cur?.bot) return menu(false);
+  if (!force && !canLeave()) return;
+  const s = navigate("role", id);
+  try {
+    const data = await botApi(s, "/state");
+    if (!current(s)) return;
+    Object.assign(s, data);
+    s.saved = structuredClone(data.state);
+    s.rooms = new Map(Object.entries(data.groups));
+    $("botView").hidden = $("roleActions").hidden = false;
+    header(s);
+    initMonitor(s);
+    initRules(s, {
+      patchRole,
+      refreshNap,
+      refreshJob: (sess) => refreshJob(sess, () => config),
+      navigate,
+      overview,
+      paintStickers,
+      chatHint,
+    });
+    initMemory(s, { getConfig: () => config, patchRole });
+    initStickers(s);
+    initChat(s);
+    initPlatformBar(s);
+    document.querySelectorAll("[data-tab]").forEach((b) => { b.onclick = () => showTab(s, b.dataset.tab); });
+    showTab(s, "monitor");
+  } catch (e) {
+    if (current(s)) problem(e.message, () => selectRole(id, true));
+  }
+}
+
+// Global Model & API config panel
+function paintConfig(api) {
+  if (apiDirty || apiBusy) return;
+  $("apiBase").value = api.base_url;
+  $("apiModel").value = api.chat_model;
+  $("apiVision").value = api.vision_model;
+  $("apiEmbedding").value = api.embedding_model;
+  $("keyHint").textContent = api.has_api_key ? " · " + api.api_key_masked : " · 未设置";
+  $("apiKey").value = "";
+  $("testApi").disabled = $("apiKey").disabled = $("clearKey").checked = false;
+  const ready = [api.ready && "对话", api.vision_ready && "识图", api.embedding_ready && "向量"].filter(Boolean);
+  badge("apiBadge", ready.length ? ready.join(" · ") + " 已配置" : "尚未配置", ready.length ? "good" : "");
+}
+
+$("models").onclick = () => {
+  if (getActiveSession()?.view === "api") return menu(false);
+  if (!canLeave()) return;
+  const s = navigate("api");
+  run(s, $("apiForm"), "apiMsg", async () => {
+    config = await request("api-config", { scope: s });
+    paintConfig(config);
+  });
+};
+$("apiForm").oninput = () => {
+  apiDirty = true;
+  $("apiDraft").textContent = "尚未保存";
+  $("testApi").disabled = $("apiKey").disabled = $("clearKey").checked;
+  feedback("apiMsg");
+};
+
+async function modelAction(test) {
+  if (apiBusy) return;
+  const s = getActiveSession();
+  const body = {
+    base_url: $("apiBase").value.trim(),
+    api_key: $("apiKey").value.trim(),
+    chat_model: $("apiModel").value.trim(),
+  };
+  if (test && (!body.base_url || !body.chat_model)) return feedback("apiMsg", "请填写接口地址和对话模型。", "err");
+  if (!test) {
+    Object.assign(body, {
+      vision_model: $("apiVision").value.trim(),
+      embedding_model: $("apiEmbedding").value.trim(),
+      clear_key: $("clearKey").checked,
+    });
+    if (body.clear_key) body.api_key = "";
+    if (config.has_api_key && (body.clear_key || (!body.base_url && !body.api_key)) && !confirm("将清空所有角色共用的 API Key，继续吗？")) return;
+  }
+  apiBusy = true;
+  await run(s, $("apiForm"), "apiMsg", async () => {
+    feedback("apiMsg", test ? "正在测试连接…" : "正在保存…");
+    const result = await request(test ? "api-config/test" : "api-config", { body, scope: s });
+    if (test) {
+      feedback("apiMsg", result.ok ? `连接成功 · ${result.latency_ms} ms · ${result.reply || "无返回文本"}` : "模型连接失败", result.ok ? "good" : "err");
+    } else {
+      overviewSeq++;
+      config = result.api;
+      apiDirty = apiBusy = false;
+      $("apiDraft").textContent = "";
+      paintConfig(config);
+      renderRoles();
+      feedback("apiMsg", "模型配置已更新，所有角色下次调用时生效。", "good");
+    }
+  });
+  apiBusy = false;
+}
+onSubmit("apiForm", () => modelAction(false));
+$("testApi").onclick = () => modelAction(true);
+
+// New character creation dialog
+$("newFields").append($("connectionFields").content.cloneNode(true));
+$("newForm").elements.platform.onchange = () => syncPlatformFieldGroups($("newForm"));
+syncPlatformFieldGroups($("newForm"));
+
+$("newRole").onclick = $("firstRole").onclick = () => {
+  menu(false);
+  $("newForm").reset();
+  syncPlatformFieldGroups($("newForm"));
+  feedback("newMsg");
+  $("create").showModal();
+};
+$("cancelNew").onclick = () => $("create").close();
+$("create").oncancel = (e) => { if (creating) e.preventDefault(); };
+$("create").onclose = () => { $("newForm").reset(); syncPlatformFieldGroups($("newForm")); };
+
+onSubmit("newForm", async () => {
+  if (creating || !canLeave()) return;
+  creating = true;
+  $("newForm").inert = true;
+  try {
+    const raw = formData("newForm");
+    validateConnectionForm(raw);
+    if (raw.platform === "generic_webhook" && !raw.inbound_secret) {
+      throw Error("请为 Webhook 角色设置入站签名密钥。");
+    }
+    const latest = await request("overview");
+    if (latest.bots.some((b) => b.bot_id === raw.bot_id.toLowerCase())) {
+      throw Error("此角色 ID 已存在，请换一个 ID。");
+    }
+    const result = await request("bots", { body: buildBotPayloadFromForm(raw) });
+    $("create").close();
+    await overview(result.bot_id);
+  } catch (e) {
+    feedback("newMsg", e.message, "err");
+  } finally {
+    creating = $("newForm").inert = false;
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  const s = getActiveSession();
+  if (!s?.bot) return;
+  if (document.hidden) stopMonitorStream(s);
+  else if (s.tab === "monitor") {
+    refreshMonitorAll(s);
+    startMonitorStream(s);
+  }
+});
+
+window.addEventListener("pagehide", () => {
+  clearTimers(getActiveSession());
+  clearTimeout(overviewTimer);
+});
+window.addEventListener("pageshow", (e) => {
+  if (!e.persisted) return;
+  overview();
+  const s = getActiveSession();
+  if (s?.bot) {
+    refreshNap(s);
+    refreshJob(s, () => config);
+    if (s.tab === "monitor") {
+      refreshMonitorAll(s);
+      startMonitorStream(s);
+    }
+  }
+});
+
+overview();

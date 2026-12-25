@@ -28,14 +28,26 @@ if [[ -z "$NAPCAT_QQ_BIN" || ! -x "$NAPCAT_QQ_BIN" ]]; then
   exit 1
 fi
 
-INSTANCE_DIR="$("$ROOT/.venv/bin/python" "$ROOT/setup_napcat.py" --print-dir)"
-export HOME="$INSTANCE_DIR/home"
-export XDG_CONFIG_HOME="$HOME/.config"
-export NAPCAT_WORKDIR="$INSTANCE_DIR/workdir"
-export NAPCAT_WEBUI_PREFERRED_PORT="${RELIC_NAPCAT_WEBUI_PORT:-${TUNER_NAPCAT_WEBUI_PORT:-6199}}"
-export TZ=Asia/Shanghai
+LAUNCH_JSON="$(PYTHONPATH="$ROOT" "$ROOT/.venv/bin/python" -m relic.platforms.onebot.provisioning --print-launch-env "$@")"
+INSTANCE_DIR="$("$ROOT/.venv/bin/python" -c 'import json,sys; print(json.loads(sys.argv[1])["instance_dir"])' "$LAUNCH_JSON")"
+WEBUI_PORT="$("$ROOT/.venv/bin/python" -c 'import json,sys; print(json.loads(sys.argv[1])["webui_port"])' "$LAUNCH_JSON")"
 
-mkdir -p "$HOME/.config/QQ"
-cd "$NAPCAT_WORKDIR"
-unset RELIC_API_KEY TUNER_API_KEY OPENAI_API_KEY RELIC_ADMIN_TOKEN TUNER_ADMIN_TOKEN
-exec xvfb-run -a "$NAPCAT_QQ_BIN" --no-sandbox --disable-gpu --user-data-dir="$HOME/.config/QQ"
+NAPCAT_HOME="$INSTANCE_DIR/home"
+NAPCAT_WDIR="$INSTANCE_DIR/workdir"
+mkdir -p "$NAPCAT_HOME/.config/QQ"
+cd "$NAPCAT_WDIR"
+
+ENV_ARGS=(
+  "HOME=$NAPCAT_HOME"
+  "XDG_CONFIG_HOME=$NAPCAT_HOME/.config"
+  "NAPCAT_WORKDIR=$NAPCAT_WDIR"
+  "NAPCAT_WEBUI_PREFERRED_PORT=$WEBUI_PORT"
+  "TZ=Asia/Shanghai"
+  "PATH=${PATH:-/usr/local/bin:/usr/bin:/bin}"
+  "LANG=${LANG:-C.UTF-8}"
+)
+[[ -n "${USER:-}" ]] && ENV_ARGS+=("USER=$USER")
+[[ -n "${LOGNAME:-}" ]] && ENV_ARGS+=("LOGNAME=$LOGNAME")
+[[ -n "${XDG_RUNTIME_DIR:-}" ]] && ENV_ARGS+=("XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR")
+
+exec env -i "${ENV_ARGS[@]}" xvfb-run -a "$NAPCAT_QQ_BIN" --no-sandbox --disable-gpu --user-data-dir="$NAPCAT_HOME/.config/QQ"
