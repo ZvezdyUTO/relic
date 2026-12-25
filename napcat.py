@@ -1,27 +1,28 @@
-"""OneBot v11 / NapCat protocol bridge (forward WS client, reverse WS server, API calls, media)."""
+"""Unified NapCat / OneBot v11 protocol client, message parser, media downloader, and WebUI QR login."""
 
 import asyncio
 import base64
-import hmac
+import hashlib
 import html
+import io
 import ipaddress
 import json
 import os
 import re
-import socket
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
-import websockets
+import qrcode
+import qrcode.image.svg
 from websockets.asyncio.client import connect as ws_client_connect
 from websockets.exceptions import SecurityError
 
-from engine import FACE_TO_EMOJI, QQ_EMOJI
 from media import MAX_IMAGE_BYTES
-from registry import is_loopback_host, url_origin
+from registry import QQ_RE, url_origin
 
 DEFAULT_MEDIA_HOST_SUFFIXES = (
     "qpic.cn",
@@ -29,37 +30,35 @@ DEFAULT_MEDIA_HOST_SUFFIXES = (
     "gtimg.cn",
     "qlogo.cn",
 )
+CQ_SEG_RE = re.compile(r"\[CQ:([a-zA-Z0-9_-]+)(?:,([^\]]*))?\]")
+SAFE_DATA_IMAGE_RE = re.compile(r"^data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$")
 
 
 class _SameOriginWSConnect(ws_client_connect):
-    """WebSocket client connector that blocks cross-origin redirects to protect bearer tokens."""
+    """Block cross-origin WebSocket redirects so bearer tokens never leak."""
 
     def process_redirect(self, exc):
         res = super().process_redirect(exc)
-        if isinstance(res, str):
-            if url_origin(res) != url_origin(self.uri):
-                return SecurityError("cross-origin WebSocket redirect blocked")
+        if isinstance(res, str) and url_origin(res) != url_origin(self.uri):
+            return SecurityError("cross-origin WebSocket redirect blocked")
         return res
 
 
 def _allowed_media_suffixes():
-    extra = os.getenv("TUNER_MEDIA_HOSTS", "")
+    extra = os.getenv("RELIC_MEDIA_HOSTS") or os.getenv("TUNER_MEDIA_HOSTS") or ""
     parts = [s.strip().lower().lstrip(".") for s in re.split(r"[,;\s]+", extra) if s.strip()]
     return DEFAULT_MEDIA_HOST_SUFFIXES + tuple(parts)
 
 
 async def validate_media_url(url, allowed_http_origin=None):
-    """Verify media download URL points to a trusted QQ media host (or configured NapCat HTTP origin)
-    and resolves strictly to public IPs unless matching the explicitly configured NapCat HTTP origin.
-    """
+    """Allow only trusted QQ media hosts (resolving to global IPs) or the configured NapCat HTTP origin."""
     parsed = urlsplit(url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("unsupported media URL scheme")
     host = parsed.hostname.lower()
     if allowed_http_origin and url_origin(url) == allowed_http_origin:
         return True
-    suffixes = _allowed_media_suffixes()
-    if not any(host == suf or host.endswith("." + suf) for suf in suffixes):
+    if not any(host == suf or host.endswith("." + suf) for suf in _allowed_media_suffixes()):
         raise ValueError(f"untrusted media host: {host}")
     loop = asyncio.get_running_loop()
     infos = await loop.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
@@ -70,8 +69,6 @@ async def validate_media_url(url, allowed_http_origin=None):
         if not ip.is_global:
             raise ValueError(f"non-public media IP rejected: {ip}")
     return True
-
-CQ_SEG_RE = re.compile(r"\[CQ:([a-zA-Z0-9_-]+)(?:,([^\]]*))?\]")
 
 
 def _unescape_cq(s):
@@ -85,7 +82,7 @@ def _unescape_cq(s):
 
 
 def cq_to_segments(raw):
-    """Fallback parser converting a CQ-code string into OneBot v11 segment dicts."""
+    """Convert a CQ-code string into OneBot v11 segment dicts."""
     if not isinstance(raw, str):
         return []
     segs = []
@@ -93,14 +90,13 @@ def cq_to_segments(raw):
     for m in CQ_SEG_RE.finditer(raw):
         if m.start() > pos:
             segs.append({"type": "text", "data": {"text": _unescape_cq(raw[pos : m.start()])}})
-        stype = m.group(1)
         data = {}
         if m.group(2):
             for kv in m.group(2).split(","):
                 if "=" in kv:
                     k, v = kv.split("=", 1)
                     data[k.strip()] = _unescape_cq(v)
-        segs.append({"type": stype, "data": data})
+        segs.append({"type": m.group(1), "data": data})
         pos = m.end()
     if pos < len(raw):
         segs.append({"type": "text", "data": {"text": _unescape_cq(raw[pos:])}})
@@ -119,7 +115,7 @@ class ParsedMessage:
 
 
 def parse_onebot_message(message, self_id="", bot_name="机器人"):
-    """Parse OneBot v11 message (array segments or CQ string) into normalized fields."""
+    """Normalize an OneBot v11 message (array segments or CQ string)."""
     if isinstance(message, list):
         segs = message
     elif isinstance(message, str):
@@ -197,6 +193,8 @@ def parse_onebot_message(message, self_id="", bot_name="机器人"):
             has_media = True
 
     text = " ".join("".join(parts).split()).strip()[:2000]
+    if not text and mentioned_me:
+        text = bot_name or "[@你]"
     return ParsedMessage(
         text=text,
         mentioned_me=mentioned_me,
@@ -208,31 +206,11 @@ def parse_onebot_message(message, self_id="", bot_name="机器人"):
     )
 
 
-def parse_emoji_like_notice(event):
-    """Parse NapCat group_msg_emoji_like notice into (group_id, user_id, message_id, emoji_key, added)."""
-    if event.get("post_type") != "notice" or event.get("notice_type") != "group_msg_emoji_like":
-        return None
-    group_id = str(event.get("group_id") or "")
-    user_id = str(event.get("user_id") or "")
-    mid = str(event.get("message_id") or "")
-    likes = event.get("likes") or []
-    is_add = event.get("is_add", True)
-    if not (group_id and user_id and mid and likes and isinstance(likes, list)):
-        return None
-    first = likes[0] if isinstance(likes[0], dict) else {}
-    face_id = str(first.get("emoji_id") or "")
-    emoji_key = FACE_TO_EMOJI.get(face_id)
-    if not emoji_key:
-        return None
-    return group_id, user_id, mid, emoji_key, bool(is_add)
-
-
 class OneBotBridge:
-    """Manages one active OneBot v11 WebSocket connection (forward client or reverse server) + RPC."""
+    """Forward OneBot v11 WebSocket client + HTTP fallback RPC."""
 
     def __init__(
         self,
-        mode,
         ws_url,
         *,
         http_url="",
@@ -242,7 +220,6 @@ class OneBotBridge:
         on_connected=None,
         verify_connection=None,
     ):
-        self.mode = mode
         self.ws_url = ws_url
         self.http_url = http_url.rstrip("/") if http_url else ""
         self.access_token = access_token or ""
@@ -251,9 +228,13 @@ class OneBotBridge:
         self.on_connected = on_connected
         self.verify_connection = verify_connection
         self._ws = None
-        self._conn_pending = {}  # ws -> {echo: Future}
+        self._conn_pending = {}
         self._stop = asyncio.Event()
         self._loop = None
+
+    @property
+    def connected(self):
+        return self._ws is not None
 
     def _set_status(self, text):
         if self.on_status:
@@ -267,8 +248,7 @@ class OneBotBridge:
 
     async def _call_on_ws(self, ws, pending, action, params=None, timeout=15):
         echo = uuid.uuid4().hex
-        loop = asyncio.get_running_loop()
-        fut = loop.create_future()
+        fut = asyncio.get_running_loop().create_future()
         pending[echo] = fut
         try:
             await ws.send(json.dumps({"action": action, "params": params or {}, "echo": echo}))
@@ -276,13 +256,12 @@ class OneBotBridge:
             if isinstance(resp, dict) and resp.get("status") in ("ok", "async"):
                 return resp.get("data")
             retcode = resp.get("retcode") if isinstance(resp, dict) else None
-            msg = resp.get("message") or resp.get("wording") if isinstance(resp, dict) else ""
-            raise RuntimeError(f"OneBot API {action} failed ({retcode}): {msg}")
+            raise RuntimeError(f"OneBot API {action} failed ({retcode})")
         finally:
             pending.pop(echo, None)
 
     async def _call_http(self, action, params=None, timeout=15):
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
             r = await client.post(
                 f"{self.http_url}/{action}",
                 json=params or {},
@@ -292,7 +271,8 @@ class OneBotBridge:
             resp = r.json()
             if isinstance(resp, dict) and resp.get("status") in ("ok", "async"):
                 return resp.get("data")
-            raise RuntimeError(f"OneBot HTTP API {action} failed: {resp}")
+            retcode = resp.get("retcode") if isinstance(resp, dict) else None
+            raise RuntimeError(f"OneBot HTTP API {action} failed ({retcode})")
 
     async def call_api(self, action, params=None, timeout=15):
         params = params or {}
@@ -301,14 +281,12 @@ class OneBotBridge:
             pending = self._conn_pending.get(ws)
             if pending is not None:
                 return await self._call_on_ws(ws, pending, action, params, timeout=timeout)
-
         if self.http_url:
             if self.verify_connection is not None and action != "get_login_info":
                 ok = await self.verify_connection(self._call_http)
                 if not ok:
-                    raise PermissionError("OneBot HTTP fallback QQ 账号校验失败")
+                    raise PermissionError("OneBot HTTP QQ 账号校验失败")
             return await self._call_http(action, params, timeout=timeout)
-
         raise ConnectionError("OneBot WebSocket 尚未连接")
 
     async def _handle_ws(self, ws):
@@ -319,6 +297,7 @@ class OneBotBridge:
 
         async def _run_verify():
             nonlocal verified
+
             async def probe(action, params=None, timeout=10):
                 return await self._call_on_ws(ws, pending, action, params, timeout=timeout)
 
@@ -333,8 +312,6 @@ class OneBotBridge:
                 except Exception:
                     pass
                 return
-            # Retire previous socket BEFORE enabling immediate dispatch so buffered
-            # and newly arriving events preserve strict FIFO ordering.
             prev = self._ws
             self._ws = ws
             if prev is not None and prev is not ws:
@@ -376,9 +353,7 @@ class OneBotBridge:
 
         try:
             async for raw in ws:
-                if self._stop.is_set():
-                    break
-                if verified and self._ws is not ws:
+                if self._stop.is_set() or (verified and self._ws is not ws):
                     break
                 if not isinstance(raw, str):
                     continue
@@ -421,7 +396,8 @@ class OneBotBridge:
         except Exception as exc:
             print("on_connected error:", type(exc).__name__)
 
-    async def _run_client(self):
+    async def run(self):
+        self._loop = asyncio.get_running_loop()
         backoff = 1.5
         while not self._stop.is_set():
             try:
@@ -452,91 +428,19 @@ class OneBotBridge:
                     pass
                 backoff = min(backoff * 1.8, 30.0)
 
-    def _check_reverse_auth(self, ws, require_token):
-        req = getattr(ws, "request", None)
-        headers = getattr(req, "headers", {}) if req else {}
-        # Reject browser-originated WebSocket handshakes to protect loopback/LAN listeners.
-        if headers.get("Origin"):
-            return False
-        if not self.access_token:
-            return not require_token
-        auth = headers.get("Authorization", "")
-        for prefix in ("Bearer ", "Token "):
-            if auth.startswith(prefix) and hmac.compare_digest(
-                auth[len(prefix) :], self.access_token
-            ):
-                return True
-        path = getattr(req, "path", "") if req else ""
-        qs = parse_qs(urlsplit(path).query)
-        for candidate in qs.get("access_token", []):
-            if hmac.compare_digest(candidate, self.access_token):
-                return True
-        return False
-
-    async def _run_server(self):
-        parsed = urlsplit(self.ws_url)
-        if parsed.scheme != "ws":
-            raise ValueError("Reverse WS server only supports ws:// (terminate TLS via reverse proxy)")
-        host = parsed.hostname or "127.0.0.1"
-        port = parsed.port or 18786
-        expected_path = parsed.path.rstrip("/") or ""
-        non_loopback = not is_loopback_host(host)
-        if non_loopback and len(self.access_token) < 8:
-            raise ValueError("Refusing to bind non-loopback reverse WS without >=8-char token")
-
-        async def handler(ws):
-            if self._stop.is_set():
-                await ws.close(1001, "stopping")
-                return
-            req = getattr(ws, "request", None)
-            req_path = urlsplit(getattr(req, "path", "") or "").path.rstrip("/")
-            if expected_path and req_path != expected_path:
-                await ws.close(1008, "invalid path")
-                return
-            if not self._check_reverse_auth(ws, require_token=non_loopback):
-                await ws.close(1008, "unauthorized")
-                return
-            try:
-                await self._handle_ws(ws)
-            except websockets.ConnectionClosed:
-                pass
-            finally:
-                if not self._stop.is_set() and self._ws is None:
-                    self._set_status("等待 NapCat 反向连接")
-
-        self._set_status("等待 NapCat 反向连接")
-        async with websockets.serve(
-            handler, host, port, ping_interval=20, ping_timeout=20, max_size=16 * 1024 * 1024
-        ):
-            await self._stop.wait()
-            ws = self._ws
-            if ws is not None:
-                try:
-                    await ws.close(1000, "stopping")
-                except Exception:
-                    pass
-
-    async def run(self):
-        self._loop = asyncio.get_running_loop()
-        if self.mode == "ws_server":
-            await self._run_server()
-        else:
-            await self._run_client()
-
     def stop(self):
         self._stop.set()
         ws = self._ws
         if ws is not None:
             try:
-                loop = asyncio.get_running_loop()
-                loop.create_task(ws.close(1000, "stopping"))
+                asyncio.get_running_loop().create_task(ws.close(1000, "stopping"))
             except RuntimeError:
                 if self._loop and self._loop.is_running():
                     asyncio.run_coroutine_threadsafe(ws.close(1000, "stopping"), self._loop)
 
 
 class OneBotSender:
-    """High-level QQ actions backed by OneBotBridge + local sticker storage."""
+    """High-level QQ actions backed by OneBotBridge + local sticker files."""
 
     def __init__(self, bridge, stickers_dir):
         self.bridge = bridge
@@ -545,20 +449,6 @@ class OneBotSender:
 
     async def __call__(self, chat_type, chat_id, action, line=None, index=0):
         kind = action["action"]
-        if kind == "react":
-            face_id = QQ_EMOJI[action["emoji"]][0]
-            try:
-                await self.bridge.call_api(
-                    "set_msg_emoji_like",
-                    {"message_id": int(action["target"]), "emoji_id": str(face_id), "set": True},
-                )
-            except ValueError:
-                await self.bridge.call_api(
-                    "set_msg_emoji_like",
-                    {"message_id": str(action["target"]), "emoji_id": str(face_id), "set": True},
-                )
-            return f"react:{action['target']}:{face_id}"
-
         segments = []
         if kind == "sticker":
             ref = self.stickers.get(action["id"], "")
@@ -566,8 +456,7 @@ class OneBotSender:
                 raise ValueError("sticker asset missing")
             local_file = self.stickers_dir / ref
             if local_file.is_file():
-                b64 = base64.b64encode(local_file.read_bytes()).decode("ascii")
-                file_arg = "base64://" + b64
+                file_arg = "base64://" + base64.b64encode(local_file.read_bytes()).decode("ascii")
             else:
                 file_arg = ref
             segments.append({"type": "image", "data": {"file": file_arg, "subType": 1}})
@@ -587,12 +476,6 @@ class OneBotSender:
         mid = data.get("message_id") if isinstance(data, dict) else None
         return str(mid) if mid is not None else f"sent:{uuid.uuid4().hex[:12]}"
 
-    async def get_login_info(self):
-        data = await self.bridge.call_api("get_login_info")
-        if isinstance(data, dict) and data.get("user_id"):
-            return str(data["user_id"]), str(data.get("nickname") or "")
-        return "", ""
-
     async def get_group_list(self):
         data = await self.bridge.call_api("get_group_list")
         if not isinstance(data, list):
@@ -605,15 +488,15 @@ class OneBotSender:
                 rooms.append((gid, name))
         return rooms
 
-    async def lookup(self, chat, mid):
+    async def lookup_message(self, chat, mid, *, self_id="", bot_name="机器人", owner=None):
+        """Fetch a quoted message via NapCat get_msg and verify it belongs to this conversation."""
         try:
             arg = int(mid)
         except (TypeError, ValueError):
             arg = str(mid)
-        data = await self.bridge.call_api("get_msg", {"message_id": arg})
+        data = await self.bridge.call_api("get_msg", {"message_id": arg}, timeout=5)
         if not isinstance(data, dict):
-            return []
-        # Verify the remotely fetched message actually belongs to the requesting conversation.
+            return None
         chat_str = str(chat or "")
         msg_type = data.get("message_type")
         if chat_str.startswith("private:"):
@@ -621,13 +504,40 @@ class OneBotSender:
             uid = str(data.get("user_id") or "")
             tid = str(data.get("target_id") or "")
             if msg_type != "private" or peer not in (uid, tid):
-                return []
+                return None
         else:
             gid = str(data.get("group_id") or "")
             if msg_type != "group" or gid != chat_str:
-                return []
-        parsed = parse_onebot_message(data.get("message") or data.get("raw_message") or "")
-        return parsed.files
+                return None
+        uid = str(data.get("user_id") or "")
+        sender = data.get("sender") if isinstance(data.get("sender"), dict) else {}
+        if self_id and uid == str(self_id):
+            speaker = "机器人"
+        elif owner and uid == str(owner):
+            speaker = "本人"
+        else:
+            nick = str(sender.get("card") or sender.get("nickname") or "").strip()[:16]
+            if not nick or nick in ("机器人", "本人") or nick.startswith(("机器人", "本人")):
+                speaker = ("群友" + uid[-4:]) if uid else "群友"
+            else:
+                speaker = nick
+        parsed = parse_onebot_message(
+            data.get("message") if data.get("message") is not None else data.get("raw_message"),
+            self_id=self_id,
+            bot_name=bot_name,
+        )
+        return {
+            "mid": str(data.get("message_id") or mid),
+            "uid": uid,
+            "speaker": speaker,
+            "text": parsed.text,
+            "files": parsed.files,
+            "ts": int(data.get("time") or 0),
+        }
+
+    async def lookup(self, chat, mid):
+        info = await self.lookup_message(chat, mid)
+        return info["files"] if info else []
 
     async def download(self, mid, kind, resource):
         if not isinstance(resource, str) or not resource:
@@ -664,3 +574,258 @@ class OneBotSender:
                         chunks.append(chunk)
                     return b"".join(chunks)
             raise ValueError("too many media redirects")
+
+
+def render_qr_data_uri(content):
+    """Render a QQ login QR URL into a safe data:image/svg+xml;base64 URI for <img>."""
+    if not isinstance(content, str):
+        return ""
+    text = content.strip()
+    if not text or len(text) > 2048:
+        return ""
+    if text.startswith("data:image/"):
+        return text if SAFE_DATA_IMAGE_RE.fullmatch(text) else ""
+    qr = qrcode.QRCode(border=2, box_size=8)
+    qr.add_data(text)
+    qr.make(fit=True)
+    img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
+    buf = io.BytesIO()
+    img.save(buf)
+    return "data:image/svg+xml;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _safe_error(prefix, exc):
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status:
+        return f"{prefix}: HTTP {status}"
+    if isinstance(exc, RuntimeError):
+        msg = str(exc).strip()[:120]
+        return f"{prefix}: {msg}" if msg else f"{prefix}: RuntimeError"
+    return f"{prefix}: {type(exc).__name__}"
+
+
+def _check_http_url(url):
+    if not isinstance(url, str) or not url.strip():
+        return ""
+    parsed = urlsplit(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("地址格式无效")
+    return url.strip().rstrip("/")
+
+
+class NapCatWebUIClient:
+    """Client for NapCat WebUI (status + QR login + quick login) and OneBot HTTP status probe."""
+
+    def __init__(self):
+        self._creds = {}
+
+    async def _onebot_call(self, http_url, access_token, action, timeout=5.0):
+        base = _check_http_url(http_url)
+        headers = {"Content-Type": "application/json"}
+        if access_token:
+            headers["Authorization"] = f"Bearer {access_token}"
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
+            resp = await client.post(f"{base}/{action.lstrip('/')}", json={}, headers=headers)
+            resp.raise_for_status()
+            payload = resp.json()
+        if not isinstance(payload, dict):
+            raise RuntimeError("返回格式异常")
+        status = payload.get("status")
+        retcode = payload.get("retcode")
+        if status not in ("ok", "async") or (retcode is not None and retcode not in (0, 1)):
+            raise RuntimeError(f"OneBot retcode={retcode}")
+        return payload.get("data") or {}
+
+    async def _webui_auth(self, base, token, *, force=False):
+        if not token:
+            return ""
+        cache_key = (base, hashlib.sha256(token.encode("utf-8")).hexdigest())
+        if not force and cache_key in self._creds:
+            return self._creds[cache_key]
+        hashed = hashlib.sha256(f"{token}.napcat".encode("utf-8")).hexdigest()
+        async with httpx.AsyncClient(timeout=8.0, trust_env=False, follow_redirects=False) as client:
+            resp = await client.post(f"{base}/api/auth/login", json={"hash": hashed})
+            resp.raise_for_status()
+            payload = resp.json()
+        if not isinstance(payload, dict) or payload.get("code") not in (0, None):
+            raise RuntimeError("WebUI Token 校验失败")
+        cred = str((payload.get("data") or {}).get("Credential") or "")
+        if not cred:
+            raise RuntimeError("WebUI 未返回登录凭据")
+        self._creds[cache_key] = cred
+        return cred
+
+    async def _webui_post(self, webui_url, webui_token, path, body=None):
+        base = _check_http_url(webui_url)
+        token = (webui_token or "").strip()
+        cred = await self._webui_auth(base, token, force=False)
+        headers = {"Content-Type": "application/json"}
+        if cred:
+            headers["Authorization"] = f"Bearer {cred}"
+        async with httpx.AsyncClient(timeout=8.0, trust_env=False, follow_redirects=False) as client:
+            resp = await client.post(f"{base}/api/{path.lstrip('/')}", json=body or {}, headers=headers)
+            data = None
+            need_reauth = resp.status_code == 401
+            if not need_reauth and resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict) and data.get("code") == -1:
+                    msg = str(data.get("message", "")).strip().lower()
+                    need_reauth = msg == "unauthorized" or "token" in msg
+            if need_reauth and token:
+                cred = await self._webui_auth(base, token, force=True)
+                headers["Authorization"] = f"Bearer {cred}"
+                resp = await client.post(
+                    f"{base}/api/{path.lstrip('/')}", json=body or {}, headers=headers
+                )
+                data = None
+            resp.raise_for_status()
+            payload = data if data is not None else resp.json()
+        if not isinstance(payload, dict):
+            raise RuntimeError("WebUI 返回格式异常")
+        if payload.get("code") not in (0, None):
+            raise RuntimeError(f"WebUI code={payload.get('code')}")
+        return payload.get("data")
+
+    async def probe_status(
+        self,
+        *,
+        webui_url="",
+        webui_token="",
+        http_url="",
+        access_token="",
+        cached_self_id="",
+    ):
+        has_webui = bool((webui_url or "").strip())
+        has_http = bool((http_url or "").strip())
+        result = {
+            "configured": has_webui or has_http,
+            "has_webui": has_webui,
+            "state": "unconfigured" if not (has_webui or has_http) else "unreachable",
+            "online": False,
+            "uin": str(cached_self_id or ""),
+            "nickname": "",
+            "onebot_ok": False,
+            "webui_ok": False,
+            "qrcode_data_uri": "",
+            "has_qrcode": False,
+            "login_error": "",
+            "quick_accounts": [],
+            "checked_at": time.time(),
+            "errors": [],
+        }
+        if not result["configured"]:
+            return result
+
+        if has_http:
+            try:
+                st = await self._onebot_call(http_url, access_token, "get_status", timeout=4.0)
+                result["onebot_ok"] = True
+                if isinstance(st, dict) and st.get("online"):
+                    result["online"] = True
+                    result["state"] = "online"
+                else:
+                    result["state"] = "offline"
+                try:
+                    info = await self._onebot_call(http_url, access_token, "get_login_info", timeout=4.0)
+                    if isinstance(info, dict):
+                        if info.get("user_id"):
+                            result["uin"] = str(info["user_id"])
+                        if info.get("nickname"):
+                            result["nickname"] = str(info["nickname"])[:40]
+                except Exception:
+                    pass
+            except Exception as exc:
+                result["errors"].append(_safe_error("OneBot", exc))
+
+        if has_webui:
+            try:
+                ws = await self._webui_post(webui_url, webui_token, "QQLogin/CheckLoginStatus") or {}
+                result["webui_ok"] = True
+                is_login = bool(ws.get("isLogin"))
+                is_offline = bool(ws.get("isOffline"))
+                qr_raw = str(ws.get("qrcodeurl") or ws.get("qrcode") or "").strip()
+                result["login_error"] = str(ws.get("loginError") or "")[:160]
+                if is_login and not is_offline:
+                    result["online"] = True
+                    result["state"] = "online"
+                else:
+                    result["online"] = False
+                    result["errors"] = [e for e in result["errors"] if not e.startswith("OneBot:")]
+                    if not qr_raw:
+                        try:
+                            qr_data = (
+                                await self._webui_post(webui_url, webui_token, "QQLogin/GetQQLoginQrcode")
+                                or {}
+                            )
+                            qr_raw = str(qr_data.get("qrcode") or qr_data.get("qrcodeurl") or "").strip()
+                        except Exception:
+                            pass
+                    data_uri = render_qr_data_uri(qr_raw)
+                    if data_uri:
+                        result["qrcode_data_uri"] = data_uri
+                        result["has_qrcode"] = True
+                        result["state"] = "waiting_qr"
+                    else:
+                        result["state"] = "offline"
+                    try:
+                        qlist = await self._webui_post(webui_url, webui_token, "QQLogin/GetQuickLoginListNew")
+                        if isinstance(qlist, list):
+                            result["quick_accounts"] = [
+                                {
+                                    "uin": str(item.get("uin") or "").strip(),
+                                    "nickName": str(item.get("nickName") or "").strip()[:40],
+                                }
+                                for item in qlist[:8]
+                                if isinstance(item, dict)
+                                and QQ_RE.fullmatch(str(item.get("uin") or "").strip())
+                            ]
+                    except Exception:
+                        pass
+            except Exception as exc:
+                result["errors"].append(_safe_error("WebUI", exc))
+
+        return result
+
+    async def refresh_qrcode(self, *, webui_url="", webui_token="", http_url="", access_token="", cached_self_id=""):
+        if not (webui_url or "").strip():
+            raise ValueError("未配置 NapCat WebUI 地址")
+        try:
+            await self._webui_post(webui_url, webui_token, "QQLogin/RefreshQRcode")
+            await asyncio.sleep(0.35)
+        except Exception:
+            pass
+        return await self.probe_status(
+            webui_url=webui_url,
+            webui_token=webui_token,
+            http_url=http_url,
+            access_token=access_token,
+            cached_self_id=cached_self_id,
+        )
+
+    async def quick_login(self, *, webui_url="", webui_token="", uin=""):
+        if not (webui_url or "").strip():
+            raise ValueError("未配置 NapCat WebUI 地址")
+        uin = str(uin or "").strip()
+        if not QQ_RE.fullmatch(uin):
+            raise ValueError("QQ 号格式不正确")
+        await self._webui_post(webui_url, webui_token, "QQLogin/SetQuickLogin", {"uin": uin})
+        return {"ok": True, "uin": uin}
+
+    async def fetch_group_list(self, *, http_url="", access_token="", expected_self_id=""):
+        if not (http_url or "").strip():
+            return []
+        if expected_self_id:
+            info = await self._onebot_call(http_url, access_token, "get_login_info", timeout=5.0)
+            uid = str(info.get("user_id") or "") if isinstance(info, dict) else ""
+            if not uid or uid != str(expected_self_id):
+                raise PermissionError("OneBot HTTP 账号与角色绑定不一致")
+        data = await self._onebot_call(http_url, access_token, "get_group_list", timeout=6.0)
+        if not isinstance(data, list):
+            return []
+        rooms = []
+        for item in data:
+            if isinstance(item, dict) and item.get("group_id") is not None:
+                gid = str(item["group_id"])
+                name = str(item.get("group_name") or gid).strip() or gid
+                rooms.append((gid, name))
+        return rooms

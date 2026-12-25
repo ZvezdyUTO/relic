@@ -1,4 +1,4 @@
-"""Per-bot tuning, quotes, stickers, room overrides, and full-corpus indexed search."""
+"""Per-character settings (whitelist, stickers, auto-collect), persona memory, and full-corpus index."""
 
 import hashlib
 import json
@@ -13,52 +13,27 @@ from importer import retrieve_corpus, tokenize_terms
 
 COOLDOWN = 3 * 3600
 CARD_FIELDS = ("intents", "emotions", "topics", "synthetic_triggers")
-
-
-def card_terms(card):
-    return {term for field in CARD_FIELDS for text in card[field] for term in tokenize_terms(text)}
-
-CATALOG = {
-    "q01": "在，刚接上信号",
-    "q02": "这就有意思了",
-    "q03": "收到，正在消化",
-    "q04": "表我填完了\n负在哪领",
-    "q05": "好耶",
-    "q06": "五分钟是人均的",
-    "q07": "我精神上报名了",
-    "q08": "这弹簧装反了吧",
-    "q04a": "减负这事也得留痕",
-    "q04b": "第一条建议\n把这张表减了",
-    "q06a": "你们来了十个人吧",
-    "q06b": "说好五分钟\n也没说是总价啊",
-    "q07a": "今天先不了",
-    "q07b": "我自愿\n替大家先下班",
-    "q08a": "弹的是下班时间",
-    "q08b": "早上是打卡\n晚上是开盲盒",
-}
-DEFAULT = [1, 1, 1, True]
-DELAYS = [(600, 240), (180, 90), (75, 45)]
-FUN = [
-    "轻松克制，简短自然，不刻意搞笑。",
-    "语气轻松，偶尔开个玩笑。",
-    "喜欢开玩笑，聊到正事也会认真回。",
-]
-MODE = ["更喜欢用精辟短句。", "按语境选文字、贴纸或点表情。", "有贴切的表情包就优先甩图。"]
+GROUP_ID_RE = re.compile(r"^[1-9][0-9]{4,14}$")
 
 
 def digest(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
 
+def card_terms(card):
+    return {term for field in CARD_FIELDS for text in card[field] for term in tokenize_terms(text)}
+
+
 def defaults():
     return {
-        "profiles": {"0": DEFAULT.copy()},
-        "bank": [[dict(id=k, text=v, on=True) for k, v in CATALOG.items()], []],
+        "live_reply": False,
+        "enabled_groups": [],
+        "stickers_enabled": False,
+        "stickers": [],
         "persona": "",
         "quiet_hours": [9, 23],
-        "disabled_groups": [],
+        "proactive_interval": 180,
         "auto_collect": {"enabled": False, "targets": []},
-        "live_reply": True,
     }
 
 
@@ -67,60 +42,55 @@ def require(ok, msg="设置格式有误，请刷新后重试"):
         raise ValueError(msg)
 
 
-def validate(data, groups, assets):
+def validate(data, assets):
     require(type(data) is dict)
     allowed_keys = {
-        "profiles",
-        "bank",
+        "live_reply",
+        "enabled_groups",
+        "stickers_enabled",
+        "stickers",
         "persona",
         "quiet_hours",
-        "disabled_groups",
+        "proactive_interval",
         "auto_collect",
-        "live_reply",
     }
-    require({"profiles", "bank"}.issubset(data.keys()) and set(data.keys()).issubset(allowed_keys))
+    require(set(data.keys()).issubset(allowed_keys))
 
-    profiles = data["profiles"]
-    require(type(profiles) is dict and "0" in profiles)
-    for key, p in profiles.items():
-        require(key == "0" or key in groups)
+    live_reply = data.get("live_reply", False)
+    require(type(live_reply) is bool)
+    data["live_reply"] = live_reply
+
+    enabled = data.get("enabled_groups", [])
+    require(type(enabled) is list and len(enabled) <= 500)
+    cleaned_groups = []
+    for g in enabled:
+        require(isinstance(g, str))
+        s = g.strip()
+        require(bool(GROUP_ID_RE.fullmatch(s)), "白名单群号格式不正确")
+        if s not in cleaned_groups:
+            cleaned_groups.append(s)
+    data["enabled_groups"] = cleaned_groups
+
+    stickers_enabled = data.get("stickers_enabled", False)
+    require(type(stickers_enabled) is bool)
+    data["stickers_enabled"] = stickers_enabled
+
+    stickers = data.get("stickers", [])
+    require(type(stickers) is list and len(stickers) <= 800)
+    ids = set()
+    labels = set()
+    for row in stickers:
         require(
-            type(p) is list
-            and len(p) == 4
-            and type(p[3]) is bool
-            and all(type(x) is int and x in range(3) for x in p[:3])
+            type(row) is dict and set(row) == {"id", "text", "on"} and type(row["on"]) is bool
         )
-
-    banks = data["bank"]
-    require(type(banks) is list and len(banks) == 2)
-    for i, bank in enumerate(banks):
-        require(type(bank) is list and len(bank) <= 800)
-        ids = set()
-        labels = set()
-        for row in bank:
-            require(
-                type(row) is dict and set(row) == {"id", "text", "on"} and type(row["on"]) is bool
-            )
-            key, text = row["id"], row["text"]
-            require(isinstance(key, str) and key not in ids and isinstance(text, str))
-            require(text == text.strip() and bool(text) and text not in labels)
-            require(
-                not re.search(
-                    r"[<>@＠{}\x00-\x09\x0b-\x1f]|https?://", text, re.IGNORECASE
-                )
-            )
-            if i == 0:
-                require(key in CATALOG or re.fullmatch(r"u[a-z0-9]{6,40}", key))
-                if key in CATALOG:
-                    require(text == CATALOG[key])
-                require(
-                    len(text.splitlines()) <= 4
-                    and all(0 < len(x.strip()) <= 180 for x in text.splitlines())
-                )
-            else:
-                require(key in assets and len(text) <= 60 and "\n" not in text)
-            ids.add(key)
-            labels.add(text)
+        key, text = row["id"], row["text"]
+        require(isinstance(key, str) and key in assets and key not in ids)
+        require(isinstance(text, str) and text == text.strip() and 0 < len(text) <= 60)
+        require("\n" not in text and text not in labels)
+        require(not re.search(r"[<>@＠{}\x00-\x09\x0b-\x1f]|https?://", text, re.IGNORECASE))
+        ids.add(key)
+        labels.add(text)
+    data["stickers"] = stickers
 
     persona = data.get("persona", "")
     require(isinstance(persona, str) and len(persona) <= 600)
@@ -134,12 +104,10 @@ def validate(data, groups, assets):
     )
     data["quiet_hours"] = quiet
 
-    disabled = data.get("disabled_groups", [])
-    require(
-        type(disabled) is list
-        and all(isinstance(g, str) and g in groups for g in disabled)
-    )
-    data["disabled_groups"] = sorted(set(disabled))
+    interval = data.get("proactive_interval", 180)
+    require(type(interval) is int and (interval == 0 or 30 <= interval <= 86400),
+            "主动插话间隔需为 0（关闭）或 30–86400 秒")
+    data["proactive_interval"] = interval
 
     ac = data.get("auto_collect", {"enabled": False, "targets": []})
     require(type(ac) is dict and set(ac.keys()) == {"enabled", "targets"})
@@ -150,30 +118,49 @@ def validate(data, groups, assets):
     for t in targets:
         require(isinstance(t, str))
         s = t.strip()
-        require(bool(re.fullmatch(r"[1-9][0-9]{4,14}", s)), "自动收集目标必须为合法 QQ 号")
+        require(bool(GROUP_ID_RE.fullmatch(s)), "自动收集目标必须为合法 QQ 号")
         if s not in cleaned_targets:
             cleaned_targets.append(s)
     data["auto_collect"] = {"enabled": ac["enabled"], "targets": cleaned_targets}
-    live_reply = data.get("live_reply", True)
-    require(type(live_reply) is bool)
-    data["live_reply"] = live_reply
     return data
 
 
 def _normalize_loaded(data):
+    """Normalize current or legacy settings JSON into the slim Relic schema."""
     base = defaults()
-    base["profiles"] = data.get("profiles", base["profiles"])
-    base["bank"] = data.get("bank", base["bank"])
-    base["persona"] = data.get("persona", "")
-    base["quiet_hours"] = data.get("quiet_hours", [9, 23])
-    base["disabled_groups"] = data.get("disabled_groups", [])
+    if not isinstance(data, dict):
+        return base
+    base["live_reply"] = bool(data.get("live_reply", False))
+    raw_groups = data.get("enabled_groups")
+    if isinstance(raw_groups, list):
+        base["enabled_groups"] = [
+            str(g).strip() for g in raw_groups if GROUP_ID_RE.fullmatch(str(g).strip())
+        ]
+    base["stickers_enabled"] = bool(data.get("stickers_enabled", False))
+    if isinstance(data.get("stickers"), list):
+        base["stickers"] = data["stickers"]
+    elif isinstance(data.get("bank"), list) and len(data["bank"]) >= 2 and isinstance(data["bank"][1], list):
+        base["stickers"] = data["bank"][1]
+    base["persona"] = str(data.get("persona") or "").strip()[:600]
+    qh = data.get("quiet_hours")
+    if isinstance(qh, list) and len(qh) == 2 and all(isinstance(h, int) and 0 <= h <= 24 for h in qh):
+        base["quiet_hours"] = qh
+    if isinstance(data.get("proactive_interval"), int):
+        iv = data["proactive_interval"]
+        base["proactive_interval"] = iv if (iv == 0 or 30 <= iv <= 86400) else 180
+    elif isinstance(data.get("profiles"), dict) and isinstance(data["profiles"].get("0"), list):
+        legacy_chatty = data["profiles"]["0"][0]
+        base["proactive_interval"] = {0: 600, 1: 180, 2: 75}.get(legacy_chatty, 180)
     ac = data.get("auto_collect")
     if isinstance(ac, dict):
         base["auto_collect"] = {
             "enabled": bool(ac.get("enabled", False)),
-            "targets": [str(x).strip() for x in (ac.get("targets") or []) if str(x).strip()],
+            "targets": [
+                str(x).strip()
+                for x in (ac.get("targets") or [])
+                if GROUP_ID_RE.fullmatch(str(x).strip())
+            ],
         }
-    base["live_reply"] = bool(data.get("live_reply", True))
     return base
 
 
@@ -184,6 +171,7 @@ class Panel:
         self.path = self.folder / "panel.db"
         self.cache = None
         self._burst_cache = None
+        self._light_cache = None
         with self.db() as db:
             db.executescript(
                 """
@@ -271,7 +259,6 @@ class Panel:
                 (json.dumps(defaults(), ensure_ascii=False),),
             )
             self._known_rooms = dict(db.execute("SELECT chat, name FROM rooms").fetchall())
-            # Backfill inverted index if upgrading an existing database with corpus rows
             has_corpus = db.execute("SELECT 1 FROM corpus LIMIT 1").fetchone()
             has_terms = db.execute("SELECT 1 FROM corpus_terms LIMIT 1").fetchone()
             if has_corpus and not has_terms:
@@ -280,8 +267,10 @@ class Panel:
     @staticmethod
     def _rebuild_terms(db):
         db.execute("DELETE FROM corpus_terms")
-        rows = db.execute("""SELECT id, trigger_text, reply_text, intents, emotions, topics, synthetic_triggers
-                             FROM corpus LEFT JOIN corpus_cards ON corpus_id=id""")
+        rows = db.execute(
+            """SELECT id, trigger_text, reply_text, intents, emotions, topics, synthetic_triggers
+               FROM corpus LEFT JOIN corpus_cards ON corpus_id=id"""
+        )
         term_rows = []
         for cid, trig, rep, *fields in rows:
             terms = set(tokenize_terms(trig)) | set(tokenize_terms(rep))
@@ -328,6 +317,10 @@ class Panel:
         for gid, gname in rooms:
             self._known_rooms[gid] = gname
 
+    def list_rooms(self):
+        with self.db() as db:
+            return dict(db.execute("SELECT chat, name FROM rooms ORDER BY name, chat"))
+
     def add_asset(self, asset_id, resource, mid, ts, file_path=""):
         with self.db() as db:
             db.execute(
@@ -352,9 +345,8 @@ class Panel:
     def save(self, rev, data):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            groups = {x[0] for x in db.execute("SELECT chat FROM rooms")}
             assets = {x[0] for x in db.execute("SELECT id FROM assets")}
-            validate(data, groups, assets)
+            validate(data, assets)
             if (
                 type(rev) is not int
                 or not db.execute(
@@ -363,6 +355,9 @@ class Panel:
                 ).rowcount
             ):
                 raise RuntimeError("其他页面已保存，请刷新再改")
+            for gid in data["enabled_groups"]:
+                db.execute("INSERT OR IGNORE INTO rooms VALUES(?,?)", (gid, gid))
+                self._known_rooms.setdefault(gid, gid)
         self.cache = None
         return rev + 1
 
@@ -390,70 +385,25 @@ class Panel:
             cur.executemany("INSERT OR IGNORE INTO corpus_terms VALUES(?,?)", term_rows)
         return batch_id
 
-    def _add_quotes_in_tx(self, db, phrases):
-        added = 0
-        rev, raw = db.execute("SELECT rev, body FROM settings WHERE id=1").fetchone()
-        data = _normalize_loaded(json.loads(raw))
-        quotes = data["bank"][0]
-        existing = {q["text"] for q in quotes}
-        existing_ids = {q["id"] for q in quotes}
-        for text in phrases:
-            if len(quotes) >= 800:
-                break
-            if text in existing:
-                continue
-            qid = "u" + digest(text)[:14]
-            if qid in existing_ids:
-                qid = "u" + secrets.token_hex(7)
-            quotes.insert(0, {"id": qid, "text": text, "on": True})
-            existing.add(text)
-            existing_ids.add(qid)
-            added += 1
-        if added:
-            groups = {x[0] for x in db.execute("SELECT chat FROM rooms")}
-            assets = {x[0] for x in db.execute("SELECT id FROM assets")}
-            validate(data, groups, assets)
-            db.execute(
-                "UPDATE settings SET rev=rev+1, body=? WHERE id=1 AND rev=?",
-                (json.dumps(data, ensure_ascii=False), rev),
-            )
-        return added
-
-    def apply_import_atomic(self, name, source_format, pairs, quotes, target_speaker=""):
-        """Atomically commit corpus batch + inverted index + optional quotes in one transaction."""
-        batch_id = None
-        pairs_added = 0
-        quotes_added = 0
+    def apply_import_atomic(self, name, source_format, pairs, target_speaker=""):
+        if not pairs:
+            return None, 0
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if quotes:
-                quotes_added = self._add_quotes_in_tx(db, quotes)
-            if pairs:
-                batch_id = self._insert_corpus_in_tx(
-                    db, name, source_format, pairs, target_speaker=target_speaker
-                )
-                pairs_added = len(pairs)
-        self.cache = None
-        return batch_id, pairs_added, quotes_added
-
-    def add_quotes_bulk(self, phrases):
-        with self.db() as db:
-            db.execute("BEGIN IMMEDIATE")
-            added = self._add_quotes_in_tx(db, phrases)
-        self.cache = None
-        return added
-
-    def import_corpus(self, name, source_format, pairs, target_speaker=""):
-        with self.db() as db:
-            db.execute("BEGIN IMMEDIATE")
-            return self._insert_corpus_in_tx(
+            batch_id = self._insert_corpus_in_tx(
                 db, name, source_format, pairs, target_speaker=target_speaker
             )
+        self.cache = None
+        return batch_id, len(pairs)
 
-    def collect_live_utterance(
-        self, group_id, group_name, trigger_text, reply_text, speaker, ts=None
-    ):
-        """Incrementally persist a live group utterance from a watched QQ account into corpus."""
+    def import_corpus(self, name, source_format, pairs, target_speaker=""):
+        batch_id, _ = self.apply_import_atomic(
+            name, source_format, pairs, target_speaker=target_speaker
+        )
+        return batch_id
+
+    def collect_live_utterance(self, group_id, group_name, trigger_text, reply_text, speaker, ts=None):
+        """Incrementally persist a live plain-text group utterance from a watched QQ account."""
         trig = (trigger_text or "").strip()[:220]
         rep = (reply_text or "").strip()
         if not rep:
@@ -535,18 +485,22 @@ class Panel:
             )
 
     def get_usage_map(self, chat=None):
-        """Cooldown and frequency are shared by every chat of this bot."""
         with self.db() as db:
-            return {key: {"use_count": count, "last_used_ts": ts} for key, count, ts in db.execute(
-                "SELECT reply_hash,SUM(use_count),MAX(last_used_ts) FROM corpus_usage GROUP BY reply_hash"
-            )}
+            return {
+                key: {"use_count": count, "last_used_ts": ts}
+                for key, count, ts in db.execute(
+                    "SELECT reply_hash,SUM(use_count),MAX(last_used_ts) FROM corpus_usage GROUP BY reply_hash"
+                )
+            }
 
     def reply_cooling(self, reply_text):
         with self.db() as db:
-            return bool(db.execute(
-                "SELECT 1 FROM corpus_usage WHERE reply_hash=? AND last_used_ts>? LIMIT 1",
-                (digest(reply_text), time.time() - COOLDOWN),
-            ).fetchone())
+            return bool(
+                db.execute(
+                    "SELECT 1 FROM corpus_usage WHERE reply_hash=? AND last_used_ts>? LIMIT 1",
+                    (digest(reply_text), time.time() - COOLDOWN),
+                ).fetchone()
+            )
 
     def has_corpus(self):
         with self.db() as db:
@@ -554,19 +508,21 @@ class Panel:
 
     def has_vectors(self, model):
         with self.db() as db:
-            return bool(db.execute("SELECT 1 FROM corpus_vectors WHERE model=? LIMIT 1", (model,)).fetchone())
+            return bool(
+                db.execute("SELECT 1 FROM corpus_vectors WHERE model=? LIMIT 1", (model,)).fetchone()
+            )
 
     def enrichment_status(self, model=""):
         with self.db() as db:
             vector_count = "SELECT COUNT(*) FROM corpus_vectors" + (" WHERE model=?" if model else "")
             row = db.execute(
                 f"""SELECT (SELECT COUNT(*) FROM corpus), (SELECT COUNT(*) FROM corpus_cards),
-                           ({vector_count})""", (model,) if model else (),
+                           ({vector_count})""",
+                (model,) if model else (),
             ).fetchone()
         return dict(zip(("total", "cards_done", "vectors_done"), row))
 
     def pending_enrichment(self, batch_id, limit, cards, model):
-        """Take a bounded snapshot of the requested work, never hold a lock during an API call."""
         with self.db() as db:
             return db.execute(
                 """SELECT c.id, (? AND k.corpus_id IS NULL), (? != '' AND v.corpus_id IS NULL)
@@ -584,25 +540,28 @@ class Panel:
                 """SELECT c.id FROM corpus c LEFT JOIN corpus_cards k ON k.corpus_id=c.id
                    LEFT JOIN card_retries r ON r.corpus_id=c.id
                    WHERE c.id>? AND k.corpus_id IS NULL AND (r.retry_after IS NULL OR r.retry_after<=?)
-                   ORDER BY c.id LIMIT 1""", (after, int(time.time()))
+                   ORDER BY c.id LIMIT 1""",
+                (after, int(time.time())),
             ).fetchone()
         return row[0] if row else None
 
     def defer_card(self, cid):
-        """Back off an individual failed row, so it cannot starve subsequent messages."""
         with self.db() as db:
+            now = int(time.time())
             db.execute(
                 """INSERT INTO card_retries
                    SELECT id,1,?+60 FROM corpus WHERE id=? AND NOT EXISTS
                      (SELECT 1 FROM corpus_cards WHERE corpus_id=?)
                    ON CONFLICT(corpus_id) DO UPDATE SET attempts=attempts+1,
                    retry_after=?+MIN(21600,60*(1 << MIN(attempts,9)))""",
-                (int(time.time()), cid, cid, int(time.time())),
+                (now, cid, cid, now),
             )
 
-    def save_card(self, cid, card):
+    def save_card(self, cid, card, *, should_save=None):
         with self.db() as db:
-            # A batch can be deleted while an enrichment call is in flight.
+            db.execute("BEGIN IMMEDIATE")
+            if should_save is not None and not should_save():
+                return False
             inserted = db.execute(
                 """INSERT OR IGNORE INTO corpus_cards
                    SELECT id,?,?,?,?,? FROM corpus WHERE id=?""",
@@ -610,18 +569,24 @@ class Panel:
             ).rowcount
             if inserted:
                 db.execute("DELETE FROM card_retries WHERE corpus_id=?", (cid,))
-                db.executemany("INSERT OR IGNORE INTO corpus_terms VALUES(?,?)",
-                               ((term, cid) for term in card_terms(card)))
+                db.executemany(
+                    "INSERT OR IGNORE INTO corpus_terms VALUES(?,?)",
+                    ((term, cid) for term in card_terms(card)),
+                )
+            return bool(inserted)
 
-    def save_vector(self, cid, model, vector):
+    def save_vector(self, cid, model, vector, *, should_save=None):
         with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if should_save is not None and not should_save():
+                return False
             db.execute(
                 "INSERT OR REPLACE INTO corpus_vectors SELECT id,?,?,? FROM corpus WHERE id=?",
                 (model, len(vector), vector.tobytes(), cid),
             )
+            return True
 
     def _get_burst_map(self, db):
-        """Build cached map of corpus_id -> authentic consecutive multi-bubble burst (<=25s, 2-5 lines)."""
         sig = db.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM corpus").fetchone()
         if self._burst_cache and self._burst_cache[0] == sig:
             return self._burst_cache[1]
@@ -638,8 +603,6 @@ class Panel:
                 texts = [x[1].strip() for x in g if x[1] and x[1].strip()]
                 if not (2 <= len(texts) <= 5):
                     return
-                # Require distinct, self-contained, non-fragment burst boundaries so native bursts
-                # never introduce broken half-clauses or orphan media references.
                 if len(set(texts)) != len(texts) or sum(len(t) for t in texts) > 220:
                     return
                 if any(
@@ -673,10 +636,9 @@ class Panel:
         return burst_map
 
     def get_all_corpus_light(self):
-        """Return cached (id, trigger_text, reply_text, has_burst) tuples for fast local act indexing."""
         with self.db() as db:
             sig = db.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM corpus").fetchone()
-            if getattr(self, "_light_cache", None) and self._light_cache[0] == sig:
+            if self._light_cache and self._light_cache[0] == sig:
                 return self._light_cache[1]
             burst_map = self._get_burst_map(db)
             rows = [
@@ -712,7 +674,6 @@ class Panel:
             }
 
     def search_corpus(self, query, top_k=5):
-        """Full-corpus indexed candidate recall (prioritizing exact trigger matches) + BM25 ranking."""
         q_clean = (query or "").strip()
         q_terms = list(dict.fromkeys(tokenize_terms(q_clean)))[:64]
         if not q_terms and not q_clean:
@@ -722,8 +683,6 @@ class Panel:
             if not total_docs:
                 return []
             ids = {}
-            # Always include exact matches first (both paired triggers and solo standalone replies)
-            # so recency never evicts them.
             if q_clean:
                 exact_rows = db.execute(
                     "SELECT id FROM corpus "
@@ -745,17 +704,15 @@ class Panel:
                 if df_map:
                     indexed_rows = db.execute(
                         f"""SELECT corpus_id
-                                FROM corpus_terms
-                                WHERE term IN ({placeholders})
-                                GROUP BY corpus_id
-                                ORDER BY COUNT(*) DESC, corpus_id DESC
-                                LIMIT 400""",
+                            FROM corpus_terms
+                            WHERE term IN ({placeholders})
+                            GROUP BY corpus_id
+                            ORDER BY COUNT(*) DESC, corpus_id DESC
+                            LIMIT 400""",
                         q_terms,
                     ).fetchall()
                     ids.update(dict.fromkeys(cid for cid, in indexed_rows))
         items = self.corpus_items(ids)
-        # Score card fields independently so a short synthetic trigger isn't diluted by all
-        # the other tags. The original trigger and speaker always come from the corpus.
         docs = []
         for cid in ids:
             if cid not in items:
@@ -816,6 +773,7 @@ class Panel:
         sample_count=0,
         corpus_total=0,
         model="",
+        should_save=None,
     ):
         clean_summary = str(summary or "").strip()[:1600]
         clean_style = str(style or "").strip()[:600]
@@ -824,6 +782,9 @@ class Panel:
         clean_catch = [str(x).strip()[:60] for x in (catchphrases or ()) if str(x).strip()][:20]
         now = int(time.time())
         with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if should_save is not None and not should_save():
+                return self.get_persona_memory()
             db.execute(
                 """INSERT INTO persona_memory(
                      id, summary, traits, style, interests, catchphrases,
@@ -852,9 +813,8 @@ class Panel:
                 ),
             )
         self.cache = None
-        # Persist a readable local markdown mirror alongside panel.db.
         md_lines = [
-            "# 本地人物记忆档案",
+            "# Relic 人物记忆档案",
             "",
             f"- 抽样样本：{int(sample_count)} / {int(corpus_total)}",
             f"- 生成模型：{model or '-'}",
@@ -903,7 +863,6 @@ class Panel:
         return "\n".join(parts)
 
     def sample_corpus_for_profile(self, limit=480):
-        """Return evenly stratified informative corpus rows across all batches for persona profiling."""
         with self.db() as db:
             total = db.execute("SELECT COUNT(*) FROM corpus").fetchone()[0]
             if not total:
@@ -911,105 +870,76 @@ class Panel:
             rows = db.execute(
                 "SELECT id, trigger_text, reply_text FROM corpus ORDER BY id ASC"
             ).fetchall()
-        informative = [
-            (cid, trig, rep)
-            for cid, trig, rep in rows
-            if 5 <= len(rep.strip()) <= 160
-        ]
+        informative = [(cid, trig, rep) for cid, trig, rep in rows if 5 <= len(rep.strip()) <= 160]
         pool = informative if len(informative) >= min(limit, total) else rows
         if len(pool) <= limit:
             return pool, total
         step = len(pool) / limit
-        picked = [pool[min(int(i * step), len(pool) - 1)] for i in range(limit)]
-        return picked, total
+        return [pool[min(int(i * step), len(pool) - 1)] for i in range(limit)], total
 
     def snapshot(self, chat):
         with self.db() as db:
             rev = db.execute("SELECT rev FROM settings WHERE id=1").fetchone()[0]
-            mem_row = db.execute(
-                "SELECT updated_at FROM persona_memory WHERE id=1"
-            ).fetchone()
+            mem_row = db.execute("SELECT updated_at FROM persona_memory WHERE id=1").fetchone()
             mem_ts = int(mem_row[0]) if mem_row else 0
-            if not self.cache or self.cache[0] != (rev, mem_ts):
+            cached = self.cache
+            if not cached or cached[0] != (rev, mem_ts):
                 rev, raw = db.execute("SELECT rev, body FROM settings WHERE id=1").fetchone()
                 data = _normalize_loaded(json.loads(raw))
                 asset_rows = db.execute("SELECT id, resource, file_path FROM assets").fetchall()
                 keys = {r[0]: (r[2] or r[1]) for r in asset_rows}
-                quotes, stickers = data["bank"]
-                quotes_map = {q["id"]: tuple(q["text"].splitlines()) for q in quotes if q["on"]}
-                labels_map = {s["id"]: s["text"] for s in stickers if s["on"] and s["id"] in keys}
-                ac = data.get("auto_collect") or {"enabled": False, "targets": []}
+                stickers_enabled = bool(data["stickers_enabled"])
+                labels_map = (
+                    {s["id"]: s["text"] for s in data["stickers"] if s["on"] and s["id"] in keys}
+                    if stickers_enabled
+                    else {}
+                )
+                ac = data["auto_collect"]
                 mem_text = self._format_persona_memory(self.get_persona_memory())
-                self.cache = (
+                cached = (
                     (rev, mem_ts),
-                    data["profiles"],
-                    quotes_map,
+                    bool(data["live_reply"]),
+                    frozenset(data["enabled_groups"]),
+                    stickers_enabled,
                     labels_map,
                     {k: keys[k] for k in labels_map},
                     data["persona"],
                     tuple(data["quiet_hours"]),
-                    frozenset(data["disabled_groups"]),
+                    int(data["proactive_interval"]),
                     bool(ac.get("enabled", False)),
                     frozenset(ac.get("targets") or ()),
-                    bool(data.get("live_reply", True)),
                     mem_text,
                 )
+                self.cache = cached
         (
             (rev, _mem_ts),
-            profiles,
-            quotes_map,
+            live_reply,
+            enabled_groups,
+            stickers_enabled,
             labels_map,
             keys,
             persona,
             quiet_hours,
-            disabled_groups,
+            proactive_interval,
             auto_collect_enabled,
             auto_collect_targets,
-            live_reply,
             persona_memory,
-        ) = self.cache
-        chatty, fun, mode, creative = profiles.get(chat, profiles["0"])
-        tone = (
-            FUN[fun]
-            + MODE[mode]
-            + ["平时话少，被问到就自然回应。", "", "有意思的话题可以主动接。"][chatty]
-        )
+        ) = cached
+        tone = "语气自然轻松，短句连发像真人在群里聊天。"
         if persona:
-            tone = tone + " 额外人设：" + persona
+            tone = tone + " 补充设定：" + persona
         return dict(
-            fun=fun,
-            mode=mode,
             rev=rev,
-            quotes=quotes_map,
+            enabled=str(chat) in enabled_groups,
+            live_reply=live_reply,
+            stickers_enabled=stickers_enabled,
             labels=labels_map,
             keys=keys,
-            creative=False,
             persona=persona,
             persona_memory=persona_memory,
             quiet_hours=quiet_hours,
-            disabled=chat in disabled_groups,
-            live_reply=live_reply,
+            proactive_interval=proactive_interval,
             auto_collect_enabled=auto_collect_enabled,
             auto_collect_targets=auto_collect_targets,
-            intervals=dict(zip(("reply", "react"), DELAYS[chatty])),
             tone=tone,
         )
-
-    def recent(self):
-        path = self.folder / "state.db"
-        if not path.exists():
-            return []
-        cutoff = int(time.time()) - 14 * 86400
-        try:
-            with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as db:
-                texts = [
-                    t
-                    for (t,) in db.execute(
-                        """SELECT text FROM messages WHERE speaker='机器人' AND reaction_to IS NULL
-                           AND text NOT LIKE '[表情包：%' AND ts >= ? ORDER BY rowid DESC LIMIT 40""",
-                        (cutoff,),
-                    )
-                ]
-        except sqlite3.Error:
-            return []
-        return list(dict.fromkeys(texts))[:18]

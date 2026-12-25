@@ -1,26 +1,45 @@
 #!/usr/bin/env python3
-"""Prepare an isolated NapCat runtime directory and pre-provision the primary bot in registry.db."""
+"""Prepare an isolated per-character NapCat runtime directory and optional bot provisioning."""
 
 import json
 import os
+import re
 import secrets
-import shutil
 import sqlite3
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
-INSTANCE_DIR = DATA_DIR / "napcat-instance"
-NAPCAT_HOME = INSTANCE_DIR / "home"
-NAPCAT_WORKDIR = INSTANCE_DIR / "workdir"
-CONFIG_DIR = NAPCAT_WORKDIR / "config"
+BOT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
 
-WEBUI_PORT = int(os.getenv("TUNER_NAPCAT_WEBUI_PORT", "6199"))
-WS_PORT = int(os.getenv("TUNER_NAPCAT_WS_PORT", "18786"))
-HTTP_PORT = int(os.getenv("TUNER_NAPCAT_HTTP_PORT", "18787"))
-DEFAULT_BOT_ID = os.getenv("TUNER_NAPCAT_BOT_ID", "qq_main").strip().lower()
-DEFAULT_BOT_NAME = os.getenv("TUNER_NAPCAT_BOT_NAME", "QQ 模仿机器人").strip()
+
+def _env(relic_key, legacy_key, default):
+    val = os.getenv(relic_key)
+    if val is not None and val.strip():
+        return val.strip()
+    val = os.getenv(legacy_key)
+    if val is not None and val.strip():
+        return val.strip()
+    return default
+
+
+def instance_paths(bot_id: str, data_dir: Path = DATA_DIR):
+    """Isolate NapCat runtime dirs per character (preserving data/napcat-instance for qq_main)."""
+    clean_id = (bot_id or "qq_main").strip().lower()
+    if not BOT_ID_RE.fullmatch(clean_id):
+        raise ValueError("无效的角色 ID")
+    inst = (data_dir / "napcat-instance") if clean_id == "qq_main" else (data_dir / "napcat-instances" / clean_id)
+    home = inst / "home"
+    workdir = inst / "workdir"
+    return inst, home, workdir, workdir / "config"
+
+
+WEBUI_PORT = int(_env("RELIC_NAPCAT_WEBUI_PORT", "TUNER_NAPCAT_WEBUI_PORT", "6199"))
+WS_PORT = int(_env("RELIC_NAPCAT_WS_PORT", "TUNER_NAPCAT_WS_PORT", "18786"))
+HTTP_PORT = int(_env("RELIC_NAPCAT_HTTP_PORT", "TUNER_NAPCAT_HTTP_PORT", "18787"))
+DEFAULT_BOT_ID = _env("RELIC_NAPCAT_BOT_ID", "TUNER_NAPCAT_BOT_ID", "qq_main").lower()
+DEFAULT_BOT_NAME = _env("RELIC_NAPCAT_BOT_NAME", "TUNER_NAPCAT_BOT_NAME", "Relic 角色")
 
 
 def _write_json_0600(path: Path, data: dict):
@@ -31,26 +50,34 @@ def _write_json_0600(path: Path, data: dict):
     tmp.replace(path)
 
 
-def ensure_napcat_instance():
+def ensure_napcat_instance(
+    *,
+    bot_id: str = DEFAULT_BOT_ID,
+    webui_port: int = WEBUI_PORT,
+    ws_port: int = WS_PORT,
+    http_port: int = HTTP_PORT,
+    data_dir: Path = DATA_DIR,
+):
     os.umask(0o077)
-    (NAPCAT_HOME / ".config" / "QQ").mkdir(mode=0o700, parents=True, exist_ok=True)
-    CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-    (NAPCAT_WORKDIR / "logs").mkdir(mode=0o700, parents=True, exist_ok=True)
-    (NAPCAT_WORKDIR / "cache").mkdir(mode=0o700, parents=True, exist_ok=True)
+    inst_dir, napcat_home, napcat_workdir, config_dir = instance_paths(bot_id, data_dir=data_dir)
+    (napcat_home / ".config" / "QQ").mkdir(mode=0o700, parents=True, exist_ok=True)
+    config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (napcat_workdir / "logs").mkdir(mode=0o700, parents=True, exist_ok=True)
+    (napcat_workdir / "cache").mkdir(mode=0o700, parents=True, exist_ok=True)
 
-    webui_path = CONFIG_DIR / "webui.json"
+    webui_path = config_dir / "webui.json"
     if webui_path.exists():
         webui = json.loads(webui_path.read_text(encoding="utf-8"))
         webui_token = str(webui.get("token") or "") or secrets.token_urlsafe(24)
         webui["host"] = "127.0.0.1"
-        webui["port"] = WEBUI_PORT
+        webui["port"] = webui_port
         webui["token"] = webui_token
         webui["disableWebUI"] = False
     else:
         webui_token = secrets.token_urlsafe(24)
         webui = {
             "host": "127.0.0.1",
-            "port": WEBUI_PORT,
+            "port": webui_port,
             "token": webui_token,
             "autoLoginAccount": "",
             "disableWebUI": False,
@@ -64,7 +91,7 @@ def ensure_napcat_instance():
         }
     _write_json_0600(webui_path, webui)
 
-    onebot_path = CONFIG_DIR / "onebot11.json"
+    onebot_path = config_dir / "onebot11.json"
     onebot_token = ""
     if onebot_path.exists():
         try:
@@ -82,10 +109,10 @@ def ensure_napcat_instance():
         "network": {
             "httpServers": [
                 {
-                    "name": "qq-bot-tuner-http",
+                    "name": f"relic-{bot_id}-http",
                     "enable": True,
                     "host": "127.0.0.1",
-                    "port": HTTP_PORT,
+                    "port": http_port,
                     "enableCors": False,
                     "enableWebsocket": False,
                     "messagePostFormat": "array",
@@ -98,10 +125,10 @@ def ensure_napcat_instance():
             "websocketClients": [],
             "websocketServers": [
                 {
-                    "name": "qq-bot-tuner-ws",
+                    "name": f"relic-{bot_id}-ws",
                     "enable": True,
                     "host": "127.0.0.1",
-                    "port": WS_PORT,
+                    "port": ws_port,
                     "messagePostFormat": "array",
                     "reportSelfMessage": False,
                     "token": onebot_token,
@@ -119,7 +146,7 @@ def ensure_napcat_instance():
     }
     _write_json_0600(onebot_path, onebot)
 
-    napcat_cfg = CONFIG_DIR / "napcat.json"
+    napcat_cfg = config_dir / "napcat.json"
     if not napcat_cfg.exists():
         _write_json_0600(
             napcat_cfg,
@@ -144,47 +171,90 @@ def ensure_napcat_instance():
         )
 
     return {
-        "webui_url": f"http://127.0.0.1:{WEBUI_PORT}",
+        "bot_id": bot_id,
+        "instance_dir": str(inst_dir),
+        "workdir": str(napcat_workdir),
+        "webui_url": f"http://127.0.0.1:{webui_port}",
         "webui_token": webui_token,
-        "ws_url": f"ws://127.0.0.1:{WS_PORT}",
-        "http_url": f"http://127.0.0.1:{HTTP_PORT}",
+        "ws_url": f"ws://127.0.0.1:{ws_port}",
+        "http_url": f"http://127.0.0.1:{http_port}",
         "access_token": onebot_token,
     }
 
 
-def provision_bot(conn_info: dict, *, mount_offline_corpus: str = "", default_live_reply: bool = False):
+def _copy_corpus_tables_only(src_path: Path, dst_panel):
+    """Copy only corpus/cards/vectors/persona_memory from an offline DB without touching settings/rooms."""
+    with sqlite3.connect(f"file:{src_path}?mode=ro", uri=True) as src_db:
+        batches = src_db.execute(
+            "SELECT id, name, source_format, target_speaker, pair_count, created_at FROM corpus_batches"
+        ).fetchall()
+        rows = src_db.execute(
+            "SELECT id, batch_id, trigger_text, reply_text, speaker, ts FROM corpus ORDER BY id"
+        ).fetchall()
+        cards = src_db.execute(
+            "SELECT corpus_id, intents, emotions, topics, synthetic_triggers, enriched_at FROM corpus_cards"
+        ).fetchall()
+        vectors = src_db.execute(
+            "SELECT corpus_id, model, dim, vec FROM corpus_vectors"
+        ).fetchall()
+        mem = src_db.execute(
+            """SELECT summary, traits, style, interests, catchphrases,
+                      sample_count, corpus_total, model, updated_at
+               FROM persona_memory WHERE id=1"""
+        ).fetchone()
+
+    with dst_panel.db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT COUNT(*) FROM corpus").fetchone()[0] > 0:
+            return False
+        if batches:
+            db.executemany(
+                "INSERT OR IGNORE INTO corpus_batches VALUES(?,?,?,?,?,?)", batches
+            )
+        if rows:
+            db.executemany(
+                "INSERT OR IGNORE INTO corpus(id, batch_id, trigger_text, reply_text, speaker, ts) VALUES(?,?,?,?,?,?)",
+                rows,
+            )
+        if cards:
+            db.executemany(
+                "INSERT OR IGNORE INTO corpus_cards VALUES(?,?,?,?,?,?)", cards
+            )
+        if vectors:
+            db.executemany(
+                "INSERT OR IGNORE INTO corpus_vectors VALUES(?,?,?,?)", vectors
+            )
+        if mem:
+            db.execute(
+                """INSERT OR REPLACE INTO persona_memory(
+                     id, summary, traits, style, interests, catchphrases,
+                     sample_count, corpus_total, model, updated_at
+                   ) VALUES(1,?,?,?,?,?,?,?,?,?)""",
+                mem,
+            )
+        dst_panel._rebuild_terms(db)
+    dst_panel.cache = None
+    return True
+
+
+def provision_bot(
+    conn_info: dict,
+    *,
+    bot_id: str = DEFAULT_BOT_ID,
+    bot_name: str = DEFAULT_BOT_NAME,
+    data_dir: Path = DATA_DIR,
+    mount_offline_corpus: str = "",
+    default_live_reply: bool | None = None,
+):
     sys.path.insert(0, str(ROOT))
     from panel_store import Panel
     from registry import Registry
 
-    reg = Registry(DATA_DIR)
-    bot_dir = DATA_DIR / DEFAULT_BOT_ID
-    bot_panel_db = bot_dir / "panel.db"
-
-    # Optionally copy an isolated offline corpus database BEFORE Panel() initializes if bot has no corpus yet.
-    if mount_offline_corpus:
-        src = Path(mount_offline_corpus)
-        if src.is_file():
-            bot_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            need_copy = not bot_panel_db.exists()
-            if not need_copy:
-                try:
-                    with sqlite3.connect(bot_panel_db) as check_db:
-                        cnt = check_db.execute("SELECT COUNT(*) FROM corpus").fetchone()[0]
-                        need_copy = cnt == 0
-                except Exception:
-                    need_copy = False
-            if need_copy:
-                # Copy safely via sqlite backup API so WAL state is clean and source file is never touched.
-                with sqlite3.connect(f"file:{src}?mode=ro", uri=True) as src_db:
-                    with sqlite3.connect(bot_panel_db) as dst_db:
-                        src_db.backup(dst_db)
-                os.chmod(bot_panel_db, 0o600)
-
+    existed_before = (data_dir / bot_id / "panel.db").exists()
+    reg = Registry(data_dir)
     reg.register(
-        DEFAULT_BOT_ID,
-        DEFAULT_BOT_NAME,
-        "ws_client",
+        bot_id,
+        bot_name,
         conn_info["ws_url"],
         http_url=conn_info["http_url"],
         access_token=conn_info["access_token"],
@@ -192,19 +262,26 @@ def provision_bot(conn_info: dict, *, mount_offline_corpus: str = "", default_li
         webui_token=conn_info["webui_token"],
     )
 
-    store = Panel(bot_dir)
+    store = Panel(data_dir / bot_id)
+    if mount_offline_corpus:
+        src = Path(mount_offline_corpus)
+        if src.is_file():
+            _copy_corpus_tables_only(src, store)
+
     rev, state = store.state()
-    if state.get("live_reply") != default_live_reply:
-        state["live_reply"] = bool(default_live_reply)
-        store.save(rev, state)
+    if default_live_reply is not None and not existed_before:
+        if state.get("live_reply") != bool(default_live_reply):
+            state["live_reply"] = bool(default_live_reply)
+            store.save(rev, state)
 
     corpus_info = store.list_batches()
     return {
-        "bot_id": DEFAULT_BOT_ID,
-        "name": DEFAULT_BOT_NAME,
-        "live_reply": bool(default_live_reply),
+        "bot_id": bot_id,
+        "name": bot_name,
+        "live_reply": bool(state.get("live_reply", False)),
         "corpus_total": corpus_info.get("total_pairs", 0),
         "batches": len(corpus_info["batches"]),
+        "instance_dir": conn_info["instance_dir"],
         "webui_url": conn_info["webui_url"],
         "ws_url": conn_info["ws_url"],
         "http_url": conn_info["http_url"],
@@ -213,7 +290,9 @@ def provision_bot(conn_info: dict, *, mount_offline_corpus: str = "", default_li
 
 if __name__ == "__main__":
     info = ensure_napcat_instance()
-    if "--provision" in sys.argv:
+    if "--print-dir" in sys.argv:
+        print(info["instance_dir"])
+    elif "--provision" in sys.argv:
         src_arg = ""
         for idx, arg in enumerate(sys.argv):
             if arg == "--mount-corpus" and idx + 1 < len(sys.argv):
@@ -224,10 +303,12 @@ if __name__ == "__main__":
         print(
             json.dumps(
                 {
+                    "bot_id": info["bot_id"],
+                    "instance_dir": info["instance_dir"],
                     "webui_url": info["webui_url"],
                     "ws_url": info["ws_url"],
                     "http_url": info["http_url"],
-                    "workdir": str(NAPCAT_WORKDIR),
+                    "workdir": info["workdir"],
                 },
                 ensure_ascii=False,
                 indent=2,

@@ -1,359 +1,621 @@
-"""Local QQ Bot Tuner console: NapCat/OneBot v11 worker manager, API config, and chat-log importer."""
+"""Relic: single-process FastAPI multi-character QQ bot server, NapCat bridge, and console API."""
 
 import argparse
 import asyncio
 import base64
 import fcntl
+import hmac
+import json
 import os
 import re
-import signal
-import subprocess
 import sys
-import threading
 import time
 import webbrowser
-import engine
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
-from io import BytesIO
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import uvicorn
 from dotenv import load_dotenv
-from flask import Flask, abort, jsonify, request, send_file
-from waitress import create_server
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 
-from bot import Store, search_corpus_for_rows
+import engine as engine_mod
+from bot import Bot, Store, search_corpus_for_rows
 from engine import OWNER_SPEAKER, Engine, test_api_connection
 from importer import (
     extract_pairs,
-    extract_quote_candidates,
     extract_solo_entries,
     extract_solo_entries_with_stats,
     is_solo_speaker_records,
     parse_chat_log,
 )
-from media import poster, save_sticker_bytes
-from napcat_webui import NapCatWebUIClient
+from media import Vision, poster, save_sticker_bytes
+from napcat import NapCatWebUIClient, OneBotBridge, OneBotSender
 from panel_store import Panel
-from registry import ROOT, Registry, digest, url_origin
+from registry import ROOT, Registry, env_first, url_origin
 from retrieval import build_persona_memory, enrich_corpus, vector_model_key
 
 MAX_API_JSON_BYTES = 524_288
 MAX_IMPORT_TEXT_BYTES = 10 * 1024 * 1024
 MAX_IMPORT_BYTES = 24 * 1024 * 1024
 WEB_IMPORT_MAX_PAIRS = 20_000
-
-WORKER_ENV_ALLOWLIST = (
-    "PATH",
-    "HOME",
-    "USER",
-    "LANG",
-    "LC_ALL",
-    "TZ",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "TUNER_BASE_URL",
-    "TUNER_API_KEY",
-    "TUNER_MODEL",
-    "TUNER_VISION_MODEL",
-    "TUNER_EMBEDDING_MODEL",
-    "TUNER_MEDIA_HOSTS",
-)
+APP_VERSION = "2.0"
 
 
-def _worker_env():
-    """Build an explicit allowlisted environment for worker subprocesses (no inherited host secrets)."""
-    return {k: os.environ[k] for k in WORKER_ENV_ALLOWLIST if k in os.environ}
-
-
-def _run_coro(coro):
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
-
-
-class Workers:
-    def __init__(self, registry):
-        self.registry = registry
-        self.jobs = {}
-        self.lock = threading.RLock()
-        self.closing = False
-
-    def _stop(self, bot_id):
-        job = self.jobs.pop(bot_id, None)
-        if job:
-            if job.stdin:
-                try:
-                    job.stdin.close()
-                except Exception:
-                    pass
-            if job.poll() is None:
-                job.terminate()
-                try:
-                    job.wait(5)
-                except subprocess.TimeoutExpired:
-                    job.kill()
-                    job.wait()
-
-    def switch(self, bot_id, enabled):
-        with self.lock:
-            if self.closing:
-                return
-            self._stop(bot_id)
-            with self.registry.db() as db:
-                db.execute(
-                    "UPDATE bots SET active=?, status=?, code=NULL WHERE bot_id=?",
-                    (int(bool(enabled)), "连接中" if enabled else "已暂停", bot_id),
-                )
-            if enabled:
-                job = subprocess.Popen(
-                    [sys.executable, "-u", str(ROOT / "worker.py"), str(self.registry.folder), bot_id],
-                    stdin=subprocess.PIPE,
-                    env=_worker_env(),
-                )
-                self.jobs[bot_id] = job
-                threading.Thread(target=self._watch, args=(bot_id, job), daemon=True).start()
-
-    def remove(self, bot_id):
-        with self.lock:
-            self._stop(bot_id)
-
-    def _watch(self, bot_id, job):
-        job.wait()
-        with self.lock:
-            if self.jobs.get(bot_id) is job:
-                self.registry.status(bot_id, "已断开，请重连")
-
-    def stop(self):
-        with self.lock:
-            self.closing = True
-            for bot_id in list(self.jobs):
-                self._stop(bot_id)
+@dataclass
+class BotRuntime:
+    bot_id: str
+    panel: Panel
+    store: Store
+    eng: Engine
+    bridge: OneBotBridge
+    sender: OneBotSender
+    bot: Bot
+    task: asyncio.Task
 
 
 class EnrichmentJob:
-    """One manual batch or one automatic card, using a fixed API configuration."""
+    """In-process asyncio corpus enrichment job (manual batch or background auto-card)."""
 
     def __init__(self, auto_id=None):
         self.auto_id = auto_id
-        self.stop = threading.Event()
-        self.done = threading.Event()
+        self.stop_event = asyncio.Event()
+        self.done = False
         self.last_error = ""
         self.task = None
 
-    def cancel(self):
-        self.stop.set()
-        task = self.task
-        if task is not None:
-            try:
-                task.get_loop().call_soon_threadsafe(task.cancel)
-            except RuntimeError:
-                pass  # Loop already closed.
+    @property
+    def running(self):
+        return (not self.done) and (self.task is not None) and (not self.task.done())
 
-    def run(self, store, cfg, options):
-        async def process():
-            self.task = asyncio.current_task()
-            if self.stop.is_set():
-                return
-            client = engine.make_openai_client(cfg["api_key"], cfg["base_url"])
-            try:
-                await enrich_corpus(store, client, cfg, stop=self.stop, auto_id=self.auto_id, **options)
-            finally:
-                self.task = None
-                await client.close()
+    def cancel(self):
+        self.stop_event.set()
+        if self.task and not self.task.done():
+            self.task.cancel()
+
+    def start(self, store, cfg, options, *, should_save=None):
+        self.task = asyncio.create_task(self._run(store, cfg, options, should_save=should_save))
+
+    async def _run(self, store, cfg, options, *, should_save=None):
+        client = None
         try:
-            asyncio.run(process())
+            if self.stop_event.is_set() or (should_save is not None and not should_save()):
+                return
+            client = engine_mod.make_openai_client(cfg["api_key"], cfg["base_url"])
+            await enrich_corpus(
+                store,
+                client,
+                cfg,
+                stop=self.stop_event,
+                auto_id=self.auto_id,
+                should_save=should_save,
+                **options,
+            )
         except asyncio.CancelledError:
             pass
         except Exception as exc:
-            # SDK response bodies can contain private corpus text or request credentials.
             self.last_error = type(exc).__name__
             if self.auto_id is not None:
-                store.defer_card(self.auto_id)
+                try:
+                    await asyncio.to_thread(store.defer_card, self.auto_id)
+                except Exception:
+                    pass
         finally:
+            if client is not None:
+                try:
+                    await client.close()
+                except Exception:
+                    pass
             if self.auto_id is not None:
-                print("auto card", self.auto_id, self.last_error or ("cancelled" if self.stop.is_set() else "done"))
-            self.done.set()
+                print(
+                    "auto card",
+                    self.auto_id,
+                    self.last_error or ("cancelled" if self.stop_event.is_set() else "done"),
+                )
+            self.done = True
 
 
-def create_app(reg, workers, origin, api_tester=test_api_connection, napcat_client=None):
-    web = Flask(__name__, static_folder=None)
-    web.config["MAX_CONTENT_LENGTH"] = MAX_IMPORT_BYTES
-    secure = origin.startswith("https://")
-    cookie = "qqtuner_" + digest(origin)[:12]
-    enrichment_jobs = {}
-    enrichment_lock = threading.Lock()
-    napcat = napcat_client or NapCatWebUIClient()
+class BotManager:
+    """Runs multiple isolated Relic characters concurrently inside one asyncio event loop."""
 
-    def auto_card_tick():
-        # Share the manual job slot. Never run model requests on the QQ receive loop.
-        for bot_id, after in reg.auto_card_bots():
+    def __init__(self, reg: Registry, napcat: NapCatWebUIClient, *, auto_connect=True):
+        self.reg = reg
+        self.napcat = napcat
+        self.auto_connect = auto_connect
+        self.runtimes: dict[str, BotRuntime] = {}
+        self.enrichment_jobs: dict[str, EnrichmentJob] = {}
+        self.persona_tasks: dict[str, set[asyncio.Task]] = {}
+        self._panels: dict[str, Panel] = {}
+        self._bot_locks: dict[str, asyncio.Lock] = {}
+        self._bot_epochs: dict[str, int] = {}
+        self._auto_card_task: asyncio.Task | None = None
+        self._stopping = False
+
+    def epoch_for(self, bot_id: str) -> int:
+        return self._bot_epochs.get(bot_id, 1)
+
+    def bump_epoch(self, bot_id: str) -> int:
+        nxt = self._bot_epochs.get(bot_id, 1) + 1
+        self._bot_epochs[bot_id] = nxt
+        return nxt
+
+    def lock_for(self, bot_id: str) -> asyncio.Lock:
+        lock = self._bot_locks.get(bot_id)
+        if lock is None:
+            lock = self._bot_locks[bot_id] = asyncio.Lock()
+        return lock
+
+    def get_panel_cached(self, bot_id: str) -> Panel:
+        rt = self.runtimes.get(bot_id)
+        if rt:
+            self._panels[bot_id] = rt.panel
+            return rt.panel
+        panel = self._panels.get(bot_id)
+        if panel is not None:
+            if not self.reg.get(bot_id):
+                self._panels.pop(bot_id, None)
+                raise KeyError(bot_id)
+            return panel
+        panel = self.reg.panel(bot_id)
+        self._panels[bot_id] = panel
+        return panel
+
+    def register_persona_task(self, bot_id: str, task: asyncio.Task):
+        bucket = self.persona_tasks.setdefault(bot_id, set())
+        bucket.add(task)
+        task.add_done_callback(lambda t: bucket.discard(t))
+
+    async def start_background(self):
+        if self.auto_connect:
+            for card in self.reg.cards():
+                if card["active"]:
+                    await self.start_bot(card["bot_id"])
+            if self._auto_card_task is None or self._auto_card_task.done():
+                self._auto_card_task = asyncio.create_task(self._auto_card_loop())
+
+    async def start_bot(self, bot_id: str):
+        async with self.lock_for(bot_id):
+            await self._start_bot_unlocked(bot_id)
+
+    async def _start_bot_unlocked(self, bot_id: str):
+        if self._stopping:
+            return
+        entry = self.reg.get(bot_id)
+        if not entry:
+            return
+        await self._stop_bot_unlocked(bot_id, update_db=False)
+        self.reg.set_active(bot_id, True, "连接中")
+        if not self.auto_connect or self._stopping:
+            return
+        entry = self.reg.get(bot_id)
+        if entry and entry["active"]:
+            self._spawn_runtime(entry)
+
+    def _spawn_runtime(self, entry):
+        bot_id = entry["bot_id"]
+        panel = self.get_panel_cached(bot_id)
+        store = Store(panel.folder / "state.db")
+        eng = Engine(entry["name"], self.reg.get_api_config)
+
+        holder = {}
+
+        async def verify_connection(probe):
             try:
-                store = reg.panel(bot_id)
-                cid = store.next_auto_card(after)
-                if cid is None:
-                    continue
-                with enrichment_lock:
-                    entry = reg.get(bot_id)
+                info = await probe("get_login_info", timeout=10)
+            except Exception as exc:
+                print(f"[{bot_id}] get_login_info failed:", type(exc).__name__)
+                self.reg.status(bot_id, "登录校验失败，重试中")
+                return False
+            uid = str(info.get("user_id") or "") if isinstance(info, dict) else ""
+            if not uid:
+                self.reg.status(bot_id, "未获取到 QQ 账号，重试中")
+                return False
+            async with self.lock_for(bot_id):
+                cur_rt = self.runtimes.get(bot_id)
+                if not cur_rt or cur_rt.bridge is not holder.get("bridge"):
+                    return False
+                ok, bound = await asyncio.to_thread(self.reg.bind_identity, bot_id, uid)
+                if not ok:
+                    if bound:
+                        self.reg.status(bot_id, f"QQ 账号不匹配（期望 {bound}，实际 {uid}）")
+                    return False
+                bot_obj = holder.get("bot")
+                if bot_obj:
+                    bot_obj.self_id = uid
+                return True
+
+        async def on_connected():
+            sender_obj = holder.get("sender")
+            if not sender_obj:
+                return
+            try:
+                rooms = await sender_obj.get_group_list()
+                if rooms:
+                    await asyncio.to_thread(panel.sync_rooms, rooms)
+            except Exception as exc:
+                print(f"[{bot_id}] sync group list skipped:", type(exc).__name__)
+
+        def on_event(ev):
+            bot_obj = holder.get("bot")
+            if bot_obj:
+                bot_obj.receive(ev)
+
+        bridge = OneBotBridge(
+            entry["ws_url"],
+            http_url=entry["http_url"] or "",
+            access_token=entry["access_token"] or "",
+            on_event=on_event,
+            on_status=lambda st: self.reg.status(bot_id, st),
+            on_connected=on_connected,
+            verify_connection=verify_connection,
+        )
+        sender = OneBotSender(bridge, panel.folder / "stickers")
+        bot = Bot(
+            store,
+            eng,
+            sender,
+            owner=entry["owner"],
+            self_id=entry["self_id"] or "",
+            name=entry["name"],
+        )
+        bot.panel = panel
+        bot.vision = Vision(sender.download, sender.lookup, eng.describe)
+        holder["bridge"] = bridge
+        holder["sender"] = sender
+        holder["bot"] = bot
+
+        task = asyncio.create_task(self._run_bridge(bot_id, bridge))
+        self.runtimes[bot_id] = BotRuntime(
+            bot_id=bot_id,
+            panel=panel,
+            store=store,
+            eng=eng,
+            bridge=bridge,
+            sender=sender,
+            bot=bot,
+            task=task,
+        )
+
+    async def _run_bridge(self, bot_id: str, bridge: OneBotBridge):
+        try:
+            await bridge.run()
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            print(f"[{bot_id}] bridge crashed:", type(exc).__name__)
+            self.reg.status(bot_id, "已断开，请重连")
+
+    async def _stop_bot_unlocked(self, bot_id: str, *, update_db=True, cancel_all_jobs=False):
+        if update_db and self.reg.get(bot_id):
+            self.reg.set_active(bot_id, False, "已暂停")
+        job = self.enrichment_jobs.get(bot_id)
+        if job and (cancel_all_jobs or job.auto_id is not None) and job.running:
+            job.cancel()
+            if job.task:
+                await asyncio.gather(job.task, return_exceptions=True)
+        if cancel_all_jobs:
+            self.enrichment_jobs.pop(bot_id, None)
+            ptasks = list(self.persona_tasks.pop(bot_id, ()))
+            for pt in ptasks:
+                pt.cancel()
+            if ptasks:
+                await asyncio.gather(*ptasks, return_exceptions=True)
+
+        rt = self.runtimes.pop(bot_id, None)
+        if not rt:
+            return
+        rt.bridge.stop()
+        if not rt.task.done():
+            rt.task.cancel()
+            try:
+                await rt.task
+            except asyncio.CancelledError:
+                pass
+        for t in list(rt.bot.jobs | rt.bot.bg_jobs):
+            t.cancel()
+        await asyncio.gather(*(rt.bot.jobs | rt.bot.bg_jobs), return_exceptions=True)
+        await rt.eng.close()
+        try:
+            rt.store.db.close()
+        except Exception:
+            pass
+
+    async def stop_bot(self, bot_id: str, *, update_db=True):
+        async with self.lock_for(bot_id):
+            await self._stop_bot_unlocked(bot_id, update_db=update_db)
+
+    async def delete_bot(self, bot_id: str):
+        async with self.lock_for(bot_id):
+            if not self.reg.get(bot_id):
+                return False
+            # Bump epoch & delete registry row first so any in-flight background DB write aborts even if re-registered.
+            self.bump_epoch(bot_id)
+            deleted = self.reg.delete_bot(bot_id)
+            await self._stop_bot_unlocked(bot_id, update_db=False, cancel_all_jobs=True)
+            self._panels.pop(bot_id, None)
+            return deleted
+
+    async def sync_groups(self, bot_id: str):
+        entry = self.reg.get(bot_id)
+        if not entry:
+            raise KeyError(bot_id)
+        panel = self.get_panel_cached(bot_id)
+        rooms = []
+        rt = self.runtimes.get(bot_id)
+        if rt and rt.bridge.connected:
+            rooms = await rt.sender.get_group_list()
+        elif entry["http_url"]:
+            expected_sid = self.reg.get_bound_account(bot_id) or entry["self_id"] or ""
+            rooms = await self.napcat.fetch_group_list(
+                http_url=entry["http_url"],
+                access_token=entry["access_token"],
+                expected_self_id=expected_sid,
+            )
+        else:
+            raise ConnectionError("尚未连接 NapCat")
+        if rooms:
+            await asyncio.to_thread(panel.sync_rooms, rooms)
+        return await asyncio.to_thread(panel.list_rooms), len(rooms)
+
+    async def auto_card_tick(self):
+        bots = await asyncio.to_thread(self.reg.auto_card_bots)
+        for bot_id, after in bots:
+            try:
+                async with self.lock_for(bot_id):
+                    entry = self.reg.get(bot_id)
                     if not entry or not entry["active"] or entry["auto_cards_after"] != after:
                         continue
-                    job = enrichment_jobs.get(bot_id)
-                    if job and not job.done.is_set():
+                    job = self.enrichment_jobs.get(bot_id)
+                    if job and job.running:
                         continue
-                    cfg = reg.get_api_config()
+                    store = self.get_panel_cached(bot_id)
+                    cid = await asyncio.to_thread(store.next_auto_card, after)
+                    if cid is None:
+                        continue
+                    cfg = self.reg.get_api_config()
                     if not (cfg["api_key"] and cfg["base_url"] and cfg["chat_model"]):
                         continue
-                    job = enrichment_jobs[bot_id] = EnrichmentJob(auto_id=cid)
-                    opts = dict(do_cards=True, do_vectors=False)
-                    threading.Thread(target=job.run, args=(store, cfg, opts), daemon=True).start()
+                    job = self.enrichment_jobs[bot_id] = EnrichmentJob(auto_id=cid)
+                    epoch = self.epoch_for(bot_id)
+                    job.start(
+                        store,
+                        cfg,
+                        dict(do_cards=True, do_vectors=False),
+                        should_save=lambda ep=epoch, bid=bot_id: self.epoch_for(bid) == ep and bool(self.reg.get(bid)),
+                    )
             except Exception as exc:
-                print("auto card scan failed", type(exc).__name__)
+                print("auto card scan failed:", type(exc).__name__)
 
-    def run_auto_cards(stop):
-        while not stop.is_set():
+    async def _auto_card_loop(self):
+        while not self._stopping:
             try:
-                auto_card_tick()
+                await self.auto_card_tick()
             except Exception as exc:
-                print("auto card scheduler failed", type(exc).__name__)
-            stop.wait(10)
+                print("auto card loop error:", type(exc).__name__)
+            await asyncio.sleep(10)
 
-    web.extensions["auto_card_tick"] = auto_card_tick
-    web.extensions["run_auto_cards"] = run_auto_cards
+    def runtime_summary(self, bot_id: str):
+        rt = self.runtimes.get(bot_id)
+        return {"connected": bool(rt and rt.bridge.connected)}
 
-    @web.before_request
-    def gate():
-        if request.host != urlsplit(origin).netloc:
-            abort(403)
-        is_large_endpoint = request.endpoint in ("import_preview", "import_apply", "upload_sticker")
-        if (
-            request.method == "POST"
-            and not is_large_endpoint
-            and (request.content_length or 0) > MAX_API_JSON_BYTES
-        ):
-            abort(413)
-        if request.method == "POST":
-            if request.headers.get("Origin") != origin or request.headers.get("X-Tuner") != "1":
-                abort(403)
-            if not request.is_json or not isinstance(request.get_json(silent=True), dict):
-                abort(403)
-        if request.endpoint not in ("index", "script", "login") and not reg.authorized(
-            request.cookies.get(cookie, "")
-        ):
-            abort(401)
+    async def stop_all(self):
+        self._stopping = True
+        if self._auto_card_task and not self._auto_card_task.done():
+            self._auto_card_task.cancel()
+            try:
+                await self._auto_card_task
+            except asyncio.CancelledError:
+                pass
+        all_ids = set(self.runtimes) | set(self.enrichment_jobs) | set(self.persona_tasks)
+        for bot_id in list(all_ids):
+            async with self.lock_for(bot_id):
+                await self._stop_bot_unlocked(bot_id, update_db=False, cancel_all_jobs=True)
 
-    @web.after_request
-    def protect(r):
-        r.headers["Cache-Control"] = "no-store"
-        r.headers["Content-Security-Policy"] = (
+
+def create_app(
+    reg: Registry,
+    origin: str,
+    *,
+    api_tester=test_api_connection,
+    napcat_client=None,
+    auto_connect=True,
+    admin_token="",
+) -> FastAPI:
+    napcat = napcat_client or NapCatWebUIClient()
+    manager = BotManager(reg, napcat, auto_connect=auto_connect)
+    expected_host = urlsplit(origin).netloc
+    token_required = (admin_token or env_first("RELIC_ADMIN_TOKEN", "TUNER_ADMIN_TOKEN")).strip()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await manager.start_background()
+        try:
+            yield
+        finally:
+            await manager.stop_all()
+
+    app = FastAPI(title="Relic Console", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.registry = reg
+    app.state.manager = manager
+    app.state.napcat = napcat
+
+    @app.middleware("http")
+    async def security_gate(request: Request, call_next):
+        host = request.headers.get("host", "")
+        if host != expected_host:
+            return JSONResponse({"error": "Host 不匹配"}, status_code=403)
+        path = request.url.path
+        is_large = path.endswith(("/import/preview", "/import/apply", "/sticker/upload"))
+        cl = request.headers.get("content-length")
+        if cl and cl.isdigit():
+            limit = MAX_IMPORT_BYTES if is_large else MAX_API_JSON_BYTES
+            if int(cl) > limit:
+                return JSONResponse({"error": "请求体积超出限制"}, status_code=413)
+        if request.method in ("POST", "PUT", "DELETE"):
+            req_origin = request.headers.get("origin")
+            if req_origin is not None and req_origin != origin:
+                return JSONResponse({"error": "Origin 不匹配"}, status_code=403)
+            if request.headers.get("x-relic") != "1":
+                return JSONResponse({"error": "缺少安全请求头"}, status_code=403)
+        if token_required and path.startswith("/api/"):
+            supplied = request.headers.get("x-admin-token", "").strip()
+            if not hmac.compare_digest(supplied, token_required):
+                return JSONResponse({"error": "未授权，请提供 X-Admin-Token"}, status_code=401)
+        resp = await call_next(request)
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
             "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
             "base-uri 'none'; form-action 'none'"
         )
-        r.headers["X-Content-Type-Options"] = "nosniff"
-        r.headers["Referrer-Policy"] = "no-referrer"
-        return r
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        return resp
 
-    @web.get("/")
-    def index():
-        return send_file(ROOT / "panel.html")
-
-    @web.get("/ui.js")
-    def script():
-        return send_file(ROOT / "panel.js", mimetype="text/javascript")
-
-    @web.post("/login")
-    def login():
-        key = request.json.get("key")
-        token = reg.exchange(key) if isinstance(key, str) else None
-        if not token:
-            abort(401)
-        r = jsonify(ok=True)
-        r.set_cookie(
-            cookie, token, secure=secure, httponly=True, samesite="Strict", max_age=30 * 86400
-        )
-        return r
-
-    @web.post("/logout")
-    def logout():
-        sid = request.cookies.get(cookie, "")
-        if sid:
-            with reg.db() as db:
-                db.execute("DELETE FROM sessions WHERE token=?", (digest(sid),))
-        r = jsonify(ok=True)
-        r.delete_cookie(cookie, secure=secure, httponly=True, samesite="Strict")
-        return r
-
-    @web.get("/bots")
-    def bots():
-        api_pub = reg.api_config_public()
-        return jsonify(
-            bots=reg.cards(),
-            model=api_pub["ready"],
-            vision=api_pub["vision_ready"],
-            api=api_pub,
-        )
-
-    @web.get("/api-config")
-    def get_api_config():
-        return jsonify(reg.api_config_public())
-
-    @web.post("/api-config")
-    def save_api_config():
-        body = request.json
+    async def read_json(request: Request, *, max_bytes=MAX_API_JSON_BYTES):
+        """Stream-read request body with hard peak-memory cap (handles chunked transfer encoding)."""
+        buf = bytearray()
+        async for chunk in request.stream():
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise HTTPException(status_code=413, detail="请求体积超出限制")
+        if not buf:
+            return {}
         try:
-            pub = reg.save_api_config(
+            body = json.loads(buf.decode("utf-8"))
+        except Exception:
+            raise HTTPException(status_code=400, detail="请求必须是 JSON 对象")
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="请求必须是 JSON 对象")
+        return body
+
+    def get_panel(bot_id: str) -> Panel:
+        try:
+            return manager.get_panel_cached(bot_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="角色不存在")
+
+    def enrichment_payload(bot_id: str, store: Panel):
+        cfg = reg.get_api_config()
+        vkey = vector_model_key(cfg.get("base_url", ""), cfg.get("embedding_model", ""))
+        entry = reg.get(bot_id)
+        job = manager.enrichment_jobs.get(bot_id)
+        return dict(
+            store.enrichment_status(vkey),
+            auto_cards=bool(entry and entry["auto_cards_after"] is not None),
+            auto_running=bool(job and job.auto_id is not None and job.running),
+            running=bool(job and job.running),
+            last_error=job.last_error if job else "",
+        )
+
+    @app.exception_handler(HTTPException)
+    async def http_err_handler(_request: Request, exc: HTTPException):
+        return JSONResponse({"error": str(exc.detail)}, status_code=exc.status_code)
+
+    # ---- Static UI ----
+    @app.get("/")
+    async def index():
+        return FileResponse(ROOT / "panel.html")
+
+    @app.get("/ui.js")
+    async def script():
+        return FileResponse(ROOT / "panel.js", media_type="text/javascript")
+
+    # ---- Overview & Shared API Config ----
+    @app.get("/api/overview")
+    async def overview():
+        def _collect():
+            api_pub = reg.api_config_public()
+            bots = []
+            for card in reg.cards():
+                rt = manager.runtime_summary(card["bot_id"])
+                try:
+                    p = manager.get_panel_cached(card["bot_id"])
+                    _, st = p.state()
+                    batch_info = p.list_batches()
+                    mem = p.get_persona_memory()
+                    extra = {
+                        "connected": rt["connected"],
+                        "live_reply": st["live_reply"],
+                        "enabled_group_count": len(st["enabled_groups"]),
+                        "corpus_total": batch_info["total_pairs"],
+                        "has_persona_memory": bool(mem.get("summary")),
+                    }
+                except Exception:
+                    extra = {
+                        "connected": rt["connected"],
+                        "live_reply": False,
+                        "enabled_group_count": 0,
+                        "corpus_total": 0,
+                        "has_persona_memory": False,
+                    }
+                bots.append({**card, **extra})
+            return {"version": APP_VERSION, "bots": bots, "api": api_pub}
+
+        return await asyncio.to_thread(_collect)
+
+    @app.get("/api/api-config")
+    async def get_api_config():
+        return await asyncio.to_thread(reg.api_config_public)
+
+    @app.post("/api/api-config")
+    async def save_api_config(request: Request):
+        body = await read_json(request)
+        try:
+            pub = await asyncio.to_thread(
+                reg.save_api_config,
                 body.get("base_url", ""),
                 body.get("api_key"),
                 body.get("chat_model", ""),
                 body.get("vision_model", ""),
-                embedding_model=body.get("embedding_model"),
+                body.get("embedding_model"),
                 clear_key=bool(body.get("clear_key")),
             )
         except ValueError as exc:
-            return jsonify(error=str(exc)), 400
-        return jsonify(api=pub)
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return {"api": pub}
 
-    @web.post("/api-config/test")
-    def test_api_config():
-        body = request.json
-        current = reg.get_api_config()
+    @app.post("/api/api-config/test")
+    async def test_api_config(request: Request):
+        body = await read_json(request)
+        current = await asyncio.to_thread(reg.get_api_config)
         provided_key = (body.get("api_key") or "").strip()
         provided_base = str(body.get("base_url") or "").strip()
         model = (body.get("chat_model") or current["chat_model"]).strip()
         if provided_key:
             if not provided_base:
-                return jsonify(error="测试新 API Key 时必须明确填写 API Base URL"), 400
-            base_url = provided_base
-            api_key = provided_key
+                return JSONResponse({"error": "测试新 API Key 时必须明确填写 API Base URL"}, status_code=400)
+            base_url, api_key = provided_base, provided_key
         else:
             base_url = provided_base if "base_url" in body else current["base_url"]
             if current["api_key"] and base_url and (
                 not current["base_url"] or url_origin(base_url) != url_origin(current["base_url"])
             ):
-                return jsonify(error="更换或首次指定 API 域名/端口时不能复用旧 Key，请先填写新的 API Key"), 400
+                return JSONResponse(
+                    {"error": "更换或首次指定 API 域名/端口时不能复用旧 Key，请先填写新的 API Key"},
+                    status_code=400,
+                )
             api_key = current["api_key"]
         if not (base_url and api_key and model):
-            return jsonify(error="请先填写 Base URL、API Key 和对话模型名称"), 400
+            return JSONResponse({"error": "请先填写 Base URL、API Key 和对话模型名称"}, status_code=400)
         if not re.match(r"^https?://", base_url, re.IGNORECASE):
-            return jsonify(error="Base URL 需以 http:// 或 https:// 开头"), 400
+            return JSONResponse({"error": "Base URL 需以 http:// 或 https:// 开头"}, status_code=400)
         try:
-            res = _run_coro(api_tester(base_url, api_key, model))
-            return jsonify(res)
+            return await api_tester(base_url, api_key, model)
         except Exception as exc:
             status = getattr(exc, "status_code", None)
             detail = f"{type(exc).__name__} (HTTP {status})" if status else type(exc).__name__
-            return jsonify(error=f"接口测试失败：{detail}"), 502
+            return JSONResponse({"error": f"接口测试失败：{detail}"}, status_code=502)
 
-    @web.post("/connect")
-    def connect():
-        body = request.json
+    # ---- Multi-Character Management ----
+    @app.post("/api/bots")
+    async def create_or_update_bot(request: Request):
+        body = await read_json(request)
         bot_id = (body.get("bot_id") or "").strip()
         name = (body.get("name") or "").strip()
-        mode = (body.get("mode") or "ws_client").strip()
         ws_url = (body.get("ws_url") or "").strip()
         http_url = (body.get("http_url") or "").strip()
         access_token = body.get("access_token") or ""
@@ -361,254 +623,288 @@ def create_app(reg, workers, origin, api_tester=test_api_connection, napcat_clie
         webui_token = body.get("webui_token") or ""
         self_id = (body.get("self_id") or "").strip()
         owner = (body.get("owner") or "").strip() or None
+        clear_owner = "owner" in body and owner is None
         if not isinstance(access_token, str) or len(access_token) > 256:
-            return jsonify(error="Access Token 长度超出限制"), 400
+            return JSONResponse({"error": "Access Token 长度超出限制"}, status_code=400)
         if not isinstance(webui_token, str) or len(webui_token) > 256:
-            return jsonify(error="WebUI Token 长度超出限制"), 400
+            return JSONResponse({"error": "WebUI Token 长度超出限制"}, status_code=400)
         if not bot_id:
             if self_id and re.fullmatch(r"[1-9][0-9]{4,14}", self_id):
                 bot_id = "qq_" + self_id
             else:
-                return jsonify(error="请填写机器人 ID 或机器人 QQ 号"), 400
-        try:
-            bot_id = reg.register(
-                bot_id,
-                name or bot_id,
-                mode,
-                ws_url,
-                http_url=http_url,
-                access_token=access_token,
-                webui_url=webui_url,
-                webui_token=webui_token,
-                self_id=self_id,
-                owner=owner,
-            )
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
-        workers.switch(bot_id, True)
-        return jsonify(bot_id=bot_id)
+                return JSONResponse({"error": "请填写角色 ID 或机器人 QQ 号"}, status_code=400)
+        bot_id_norm = bot_id.strip().lower()
+        async with manager.lock_for(bot_id_norm):
+            try:
+                bot_id = await asyncio.to_thread(
+                    reg.register,
+                    bot_id_norm,
+                    name or bot_id_norm,
+                    ws_url,
+                    http_url=http_url,
+                    access_token=access_token,
+                    webui_url=webui_url,
+                    webui_token=webui_token,
+                    self_id=self_id,
+                    owner=owner,
+                    clear_owner=clear_owner,
+                )
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            await manager._start_bot_unlocked(bot_id)
+        return {"bot_id": bot_id}
 
-    @web.post("/b/<bot_id>/switch")
-    def switch(bot_id):
-        enabled = request.json.get("enabled")
+    @app.post("/api/bots/{bot_id}/switch")
+    async def switch_bot(bot_id: str, request: Request):
+        body = await read_json(request)
+        enabled = body.get("enabled")
         if not reg.get(bot_id) or type(enabled) is not bool:
-            abort(400)
-        with enrichment_lock:
-            workers.switch(bot_id, enabled)
-            job = enrichment_jobs.get(bot_id)
-            if not enabled and job and job.auto_id is not None:
-                job.cancel()
-        return jsonify(ok=True)
+            raise HTTPException(status_code=400, detail="参数无效")
+        if enabled:
+            await manager.start_bot(bot_id)
+        else:
+            await manager.stop_bot(bot_id, update_db=True)
+        return {"ok": True}
 
-    @web.post("/b/<bot_id>/delete")
-    def delete_bot(bot_id):
-        with enrichment_lock:
-            if not reg.get(bot_id):
-                abort(404)
-            workers.remove(bot_id)
-            if job := enrichment_jobs.get(bot_id):
-                job.cancel()
-            reg.delete_bot(bot_id)
-        return jsonify(ok=True)
+    @app.delete("/api/bots/{bot_id}")
+    async def delete_bot(bot_id: str):
+        if not await manager.delete_bot(bot_id):
+            raise HTTPException(status_code=404, detail="角色不存在")
+        return {"ok": True}
 
-    @web.post("/b/<bot_id>/pair")
-    def pair(bot_id):
+    # ---- Per-Character State, Whitelist & Settings ----
+    @app.get("/api/bots/{bot_id}/state")
+    async def bot_state(bot_id: str):
+        def _read():
+            store = get_panel(bot_id)
+            entry = reg.get(bot_id)
+            if not entry:
+                raise HTTPException(status_code=404, detail="角色不存在")
+            rev, data = store.state()
+            with store.db() as db:
+                groups = dict(db.execute("SELECT chat, name FROM rooms ORDER BY name, chat"))
+                assets = [
+                    {"id": k, "time": ts}
+                    for k, ts in db.execute("SELECT id, ts FROM assets ORDER BY ts DESC")
+                ]
+            bot_info = {
+                "bot_id": entry["bot_id"],
+                "name": entry["name"],
+                "self_id": entry["self_id"],
+                "ws_url": entry["ws_url"],
+                "http_url": entry["http_url"],
+                "webui_url": entry["webui_url"],
+                "owner": entry["owner"] or "",
+                "active": bool(entry["active"]),
+                "status": entry["status"],
+                "has_token": bool(entry["access_token"]),
+                "has_webui_token": bool(entry["webui_token"]),
+                **manager.runtime_summary(bot_id),
+            }
+            return {
+                "bot": bot_info,
+                "rev": rev,
+                "state": data,
+                "groups": groups,
+                "assets": assets,
+                "corpus": store.list_batches(),
+                "persona_memory": store.get_persona_memory(),
+                "enrichment": enrichment_payload(bot_id, store),
+            }
+
+        return await asyncio.to_thread(_read)
+
+    @app.post("/api/bots/{bot_id}/save")
+    async def save_state(bot_id: str, request: Request):
+        body = await read_json(request)
+        store = get_panel(bot_id)
         try:
-            return jsonify(code=reg.issue(bot_id))
+            rev = await asyncio.to_thread(store.save, body.get("rev"), body.get("state"))
         except ValueError as exc:
-            return jsonify(error=str(exc)), 400
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except RuntimeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        return {"rev": rev, "groups": await asyncio.to_thread(store.list_rooms)}
 
-    @web.get("/b/<bot_id>/napcat/status")
-    def napcat_status(bot_id):
-        if bot_id == "demo":
-            return jsonify(configured=False, has_webui=False, state="unconfigured", online=False)
+    @app.post("/api/bots/{bot_id}/groups/sync")
+    async def sync_groups(bot_id: str):
+        get_panel(bot_id)
+        try:
+            groups, synced = await manager.sync_groups(bot_id)
+            return {"ok": True, "synced": synced, "groups": groups}
+        except Exception as exc:
+            return JSONResponse({"error": f"同步群列表失败：{type(exc).__name__}"}, status_code=502)
+
+    # ---- NapCat WebUI Status & QR Login ----
+    @app.get("/api/bots/{bot_id}/napcat/status")
+    async def napcat_status(bot_id: str):
         entry = reg.get(bot_id)
         if not entry:
-            abort(404)
-        res = _run_coro(
-            napcat.probe_status(
+            raise HTTPException(status_code=404, detail="角色不存在")
+        return await napcat.probe_status(
+            webui_url=entry["webui_url"],
+            webui_token=entry["webui_token"],
+            http_url=entry["http_url"],
+            access_token=entry["access_token"],
+            cached_self_id=entry["self_id"],
+        )
+
+    @app.post("/api/bots/{bot_id}/napcat/refresh-qr")
+    async def napcat_refresh_qr(bot_id: str):
+        entry = reg.get(bot_id)
+        if not entry:
+            raise HTTPException(status_code=404, detail="角色不存在")
+        try:
+            return await napcat.refresh_qrcode(
                 webui_url=entry["webui_url"],
                 webui_token=entry["webui_token"],
                 http_url=entry["http_url"],
                 access_token=entry["access_token"],
                 cached_self_id=entry["self_id"],
             )
-        )
-        return jsonify(res)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
 
-    @web.post("/b/<bot_id>/napcat/refresh-qr")
-    def napcat_refresh_qr(bot_id):
+    @app.post("/api/bots/{bot_id}/napcat/quick-login")
+    async def napcat_quick_login(bot_id: str, request: Request):
+        body = await read_json(request)
         entry = reg.get(bot_id)
         if not entry:
-            abort(404)
+            raise HTTPException(status_code=404, detail="角色不存在")
         try:
-            res = _run_coro(
-                napcat.refresh_qrcode(
-                    webui_url=entry["webui_url"],
-                    webui_token=entry["webui_token"],
-                    http_url=entry["http_url"],
-                    access_token=entry["access_token"],
-                    cached_self_id=entry["self_id"],
-                )
+            return await napcat.quick_login(
+                webui_url=entry["webui_url"],
+                webui_token=entry["webui_token"],
+                uin=body.get("uin", ""),
             )
-            return jsonify(res)
         except ValueError as exc:
-            return jsonify(error=str(exc)), 400
-
-    @web.post("/b/<bot_id>/napcat/quick-login")
-    def napcat_quick_login(bot_id):
-        entry = reg.get(bot_id)
-        if not entry:
-            abort(404)
-        try:
-            res = _run_coro(
-                napcat.quick_login(
-                    webui_url=entry["webui_url"],
-                    webui_token=entry["webui_token"],
-                    uin=request.json.get("uin", ""),
-                )
-            )
-            return jsonify(res)
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
+            return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
-            return jsonify(error=f"快速登录失败：{type(exc).__name__}"), 502
+            return JSONResponse({"error": f"快速登录失败：{type(exc).__name__}"}, status_code=502)
 
-    @web.post("/b/<bot_id>/napcat/config")
-    def napcat_config(bot_id):
-        body = request.json
+    @app.post("/api/bots/{bot_id}/napcat/config")
+    async def napcat_config(bot_id: str, request: Request):
+        body = await read_json(request)
         try:
-            res = reg.update_webui(
+            res = await asyncio.to_thread(
+                reg.update_webui,
                 bot_id,
                 body.get("webui_url", ""),
                 body.get("webui_token"),
                 clear_token=bool(body.get("clear_token")),
             )
-            return jsonify(ok=True, **res)
+            return {"ok": True, **res}
         except KeyError:
-            abort(404)
+            raise HTTPException(status_code=404, detail="角色不存在")
         except ValueError as exc:
-            return jsonify(error=str(exc)), 400
+            return JSONResponse({"error": str(exc)}, status_code=400)
 
-    def panel(bot_id):
+    # ---- Persona Memory ----
+    @app.get("/api/bots/{bot_id}/persona-memory")
+    async def get_persona_memory(bot_id: str):
+        store = get_panel(bot_id)
+        return await asyncio.to_thread(store.get_persona_memory)
+
+    @app.post("/api/bots/{bot_id}/persona-memory/build")
+    async def build_persona_memory_api(bot_id: str, request: Request):
+        body = await read_json(request)
         try:
-            return reg.panel(bot_id)
-        except KeyError:
-            abort(404)
+            sample_limit = min(max(int(body.get("sample_limit") or 480), 40), 800)
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "抽样条数无效"}, status_code=400)
 
-    @web.get("/b/<bot_id>/state")
-    def state(bot_id):
-        store = panel(bot_id)
-        recent = store.recent()
-        rev, data = store.state()
-        with store.db() as db:
-            groups = dict(db.execute("SELECT chat, name FROM rooms ORDER BY name"))
-            assets = [
-                dict(id=k, time=ts)
-                for k, ts in db.execute("SELECT id, ts FROM assets ORDER BY ts DESC")
-            ]
-        return jsonify(
-            rev=rev,
-            state=data,
-            groups=groups,
-            recent=recent,
-            assets=assets,
-            corpus=store.list_batches(),
-            persona_memory=store.get_persona_memory(),
-        )
+        async with manager.lock_for(bot_id):
+            if not reg.get(bot_id):
+                raise HTTPException(status_code=404, detail="角色不存在")
+            store = get_panel(bot_id)
+            cfg = reg.get_api_config()
+            if not (cfg["base_url"] and cfg["api_key"] and cfg["chat_model"]):
+                return JSONResponse({"error": "请先配置 API 地址、密钥和对话模型"}, status_code=400)
 
-    @web.get("/b/<bot_id>/persona-memory")
-    def get_persona_memory(bot_id):
-        return jsonify(panel(bot_id).get_persona_memory())
+            epoch = manager.epoch_for(bot_id)
 
-    @web.post("/b/<bot_id>/persona-memory/build")
-    def build_persona_memory_api(bot_id):
-        body = request.json
-        if bot_id == "demo" and body.get("allow_external_for_demo") is not True:
-            return jsonify(error="离线示例需要明确同意将抽样语料发送到模型接口"), 403
-        store = panel(bot_id)
-        cfg = reg.get_api_config()
-        if not (cfg["base_url"] and cfg["api_key"] and cfg["chat_model"]):
-            return jsonify(error="请先配置 API 地址、密钥和对话模型"), 400
-        sample_limit = min(max(int(body.get("sample_limit") or 480), 40), 800)
+            async def _build():
+                client = engine_mod.make_openai_client(cfg["api_key"], cfg["base_url"], timeout=45)
+                try:
+                    return await build_persona_memory(
+                        store,
+                        client,
+                        cfg["chat_model"],
+                        sample_limit=sample_limit,
+                        should_save=lambda: manager.epoch_for(bot_id) == epoch and bool(reg.get(bot_id)),
+                    )
+                finally:
+                    await client.close()
 
-        async def _build():
-            client = engine.make_openai_client(cfg["api_key"], cfg["base_url"], timeout=45)
-            try:
-                return await build_persona_memory(
-                    store, client, cfg["chat_model"], sample_limit=sample_limit
-                )
-            finally:
-                await client.close()
+            task = asyncio.create_task(_build())
+            manager.register_persona_task(bot_id, task)
 
         try:
-            mem = _run_coro(_build())
-            return jsonify(ok=True, persona_memory=mem)
+            mem = await task
+            return {"ok": True, "persona_memory": mem}
+        except asyncio.CancelledError:
+            return JSONResponse({"error": "角色已删除或任务已取消"}, status_code=409)
         except ValueError as exc:
-            return jsonify(error=str(exc)), 400
+            return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
-            return jsonify(error=f"生成人物记忆失败：{type(exc).__name__}"), 502
+            return JSONResponse({"error": f"生成人物记忆失败：{type(exc).__name__}"}, status_code=502)
 
-    @web.get("/b/<bot_id>/asset/<key>")
-    def asset(bot_id, key):
-        store = panel(bot_id)
-        rec = store.get_asset(key)
-        if not rec:
-            abort(404)
-        file_path = rec[4] or ""
-        if not file_path:
-            abort(404)
+    # ---- Stickers (Opt-in) ----
+    @app.get("/api/bots/{bot_id}/asset/{key}")
+    async def get_asset(bot_id: str, key: str):
+        store = get_panel(bot_id)
+        rec = await asyncio.to_thread(store.get_asset, key)
+        if not rec or not rec[4]:
+            raise HTTPException(status_code=404, detail="资源不存在")
         stickers_root = (store.folder / "stickers").resolve()
-        full_path = (stickers_root / file_path).resolve()
+        full_path = (stickers_root / rec[4]).resolve()
         if stickers_root not in full_path.parents or not full_path.is_file():
-            abort(404)
+            raise HTTPException(status_code=404, detail="资源不存在")
         try:
-            jpeg = poster(full_path.read_bytes())
+            jpeg = await asyncio.to_thread(poster, full_path.read_bytes())
         except Exception:
-            abort(404)
-        return send_file(BytesIO(jpeg), mimetype="image/jpeg")
+            raise HTTPException(status_code=404, detail="图片无法解析")
+        return Response(content=jpeg, media_type="image/jpeg")
 
-    @web.post("/b/<bot_id>/sticker/upload")
-    def upload_sticker(bot_id):
-        store = panel(bot_id)
-        data_b64 = request.json.get("data_base64")
+    @app.post("/api/bots/{bot_id}/sticker/upload")
+    async def upload_sticker(bot_id: str, request: Request):
+        body = await read_json(request, max_bytes=MAX_IMPORT_BYTES)
+        store = get_panel(bot_id)
+        data_b64 = body.get("data_base64")
         if not isinstance(data_b64, str) or not data_b64:
-            return jsonify(error="缺少图片数据"), 400
+            return JSONResponse({"error": "缺少图片数据"}, status_code=400)
         if "," in data_b64 and data_b64.startswith("data:"):
             data_b64 = data_b64.split(",", 1)[1]
         try:
             raw = base64.b64decode(data_b64, validate=True)
-            asset_id, filename = save_sticker_bytes(store.folder, raw)
+            asset_id, filename = await asyncio.to_thread(save_sticker_bytes, store.folder, raw)
         except Exception:
-            return jsonify(error="图片格式无效或体积超过限制"), 400
-        store.add_asset(asset_id, filename, "upload", int(time.time()), filename)
-        return jsonify(id=asset_id)
+            return JSONResponse({"error": "图片格式无效或体积超过限制"}, status_code=400)
+        await asyncio.to_thread(store.add_asset, asset_id, filename, "upload", int(time.time()), filename)
+        return {"id": asset_id}
 
-    @web.post("/b/<bot_id>/save")
-    def save(bot_id):
-        try:
-            rev = panel(bot_id).save(request.json.get("rev"), request.json.get("state"))
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
-        except RuntimeError as exc:
-            return jsonify(error=str(exc)), 409
-        return jsonify(rev=rev)
-
-    @web.post("/b/<bot_id>/import/preview")
-    def import_preview(bot_id):
-        panel(bot_id)
-        body = request.json
+    # ---- Corpus Import & Semantic Enrichment ----
+    @app.post("/api/bots/{bot_id}/import/preview")
+    async def import_preview(bot_id: str, request: Request):
+        body = await read_json(request, max_bytes=MAX_IMPORT_BYTES)
+        get_panel(bot_id)
         content = body.get("content", "")
         fmt = body.get("format", "auto")
         filename = str(body.get("filename") or "")
         target_speaker = str(body.get("target_speaker") or "")
         if not isinstance(content, str) or not content.strip():
-            return jsonify(error="请先粘贴聊天记录或选择文件"), 400
+            return JSONResponse({"error": "请先粘贴聊天记录或选择文件"}, status_code=400)
         if len(content.encode("utf-8")) > MAX_IMPORT_TEXT_BYTES:
-            return jsonify(error="网页单次导入文本上限 10MB，更大文件请使用 ./start import"), 413
-        detected, records = parse_chat_log(content, fmt=fmt, filename=filename)
+            return JSONResponse(
+                {"error": "网页单次导入文本上限 10MB，更大文件请使用 ./start import"},
+                status_code=413,
+            )
+        detected, records = await asyncio.to_thread(parse_chat_log, content, fmt, filename)
         if not records:
-            return jsonify(error="未能识别到有效聊天记录，请确认格式为 QQ 导出 TXT / JSON / JSONL / CSV"), 400
+            return JSONResponse(
+                {"error": "未能识别到有效聊天记录，请确认格式为 QQ 导出 TXT / JSON / JSONL / CSV"},
+                status_code=400,
+            )
         speaker_counts = Counter((r.speaker, r.user_id) for r in records)
         top_speakers = [
             {
@@ -628,261 +924,203 @@ def create_app(reg, workers, origin, api_tester=test_api_connection, napcat_clie
             corpus_mode = "solo"
         truncated = len(pairs_all) > WEB_IMPORT_MAX_PAIRS
         pairs = pairs_all[:WEB_IMPORT_MAX_PAIRS]
-        quotes = extract_quote_candidates(records, target_speakers=target_speaker, limit=30)
-        return jsonify(
-            format=detected,
-            corpus_mode=corpus_mode,
-            record_count=len(records),
-            pair_count=len(pairs),
-            truncated=truncated,
-            max_web_pairs=WEB_IMPORT_MAX_PAIRS,
-            quote_count=len(quotes),
-            speakers=top_speakers,
-            sample_pairs=[
-                {"trigger": t, "reply": r, "speaker": sp} for t, r, sp, _ in pairs[:12]
-            ],
-            sample_quotes=quotes[:12],
-        )
+        return {
+            "format": detected,
+            "corpus_mode": corpus_mode,
+            "record_count": len(records),
+            "pair_count": len(pairs),
+            "truncated": truncated,
+            "max_web_pairs": WEB_IMPORT_MAX_PAIRS,
+            "speakers": top_speakers,
+            "sample_pairs": [{"trigger": t, "reply": r, "speaker": sp} for t, r, sp, _ in pairs[:12]],
+        }
 
-    @web.post("/b/<bot_id>/import/apply")
-    def import_apply(bot_id):
-        store = panel(bot_id)
-        body = request.json
+    @app.post("/api/bots/{bot_id}/import/apply")
+    async def import_apply(bot_id: str, request: Request):
+        body = await read_json(request, max_bytes=MAX_IMPORT_BYTES)
+        store = get_panel(bot_id)
         content = body.get("content", "")
         fmt = body.get("format", "auto")
         filename = str(body.get("filename") or "聊天记录")
         target_speaker = str(body.get("target_speaker") or "").strip()
-        import_corpus = bool(body.get("import_corpus", True))
-        import_quotes = bool(body.get("import_quotes", False))
-        seed_group = str(body.get("seed_group") or "").strip()
-        quote_limit = min(max(int(body.get("quote_limit") or 30), 1), 200)
-
         if not isinstance(content, str) or not content.strip():
-            return jsonify(error="请先粘贴聊天记录或选择文件"), 400
+            return JSONResponse({"error": "请先粘贴聊天记录或选择文件"}, status_code=400)
         if len(content.encode("utf-8")) > MAX_IMPORT_TEXT_BYTES:
-            return jsonify(error="网页单次导入文本上限 10MB，更大文件请使用 ./start import"), 413
-        detected, records = parse_chat_log(content, fmt=fmt, filename=filename)
+            return JSONResponse(
+                {"error": "网页单次导入文本上限 10MB，更大文件请使用 ./start import"},
+                status_code=413,
+            )
+        detected, records = await asyncio.to_thread(parse_chat_log, content, fmt, filename)
         if not records:
-            return jsonify(error="未解析出有效聊天记录"), 400
-
-        # Validate all optional targets before committing any data.
-        if seed_group:
-            with store.db() as db:
-                known_group = db.execute(
-                    "SELECT 1 FROM rooms WHERE chat=?", (seed_group,)
-                ).fetchone()
-            if not known_group:
-                return jsonify(error="指定的目标群不存在"), 400
-
-        pairs_all = (
-            extract_pairs(records, target_speakers=target_speaker, max_pairs=WEB_IMPORT_MAX_PAIRS + 1)
-            if import_corpus
-            else []
-        )
+            return JSONResponse({"error": "未解析出有效聊天记录"}, status_code=400)
+        pairs_all = extract_pairs(records, target_speakers=target_speaker, max_pairs=WEB_IMPORT_MAX_PAIRS + 1)
         corpus_mode = "pairs"
-        if import_corpus and not pairs_all and is_solo_speaker_records(records):
+        if not pairs_all and is_solo_speaker_records(records):
             pairs_all = extract_solo_entries(
                 records, target_speakers=target_speaker, max_entries=WEB_IMPORT_MAX_PAIRS + 1
             )
             corpus_mode = "solo"
         truncated = len(pairs_all) > WEB_IMPORT_MAX_PAIRS
         pairs = pairs_all[:WEB_IMPORT_MAX_PAIRS]
-        quotes = (
-            extract_quote_candidates(records, target_speakers=target_speaker, limit=quote_limit)
-            if import_quotes
-            else []
-        )
-
-        if not (pairs or quotes or seed_group):
-            return jsonify(error="筛选后没有可导入的有效内容（可清空模仿对象过滤或检查内容）"), 400
-
-        batch_name = Path(filename).name[:60] if filename else "手动粘贴"
-        try:
-            batch_id, pairs_added, quotes_added = store.apply_import_atomic(
-                batch_name, detected, pairs, quotes, target_speaker=target_speaker
+        if not pairs:
+            return JSONResponse(
+                {"error": "筛选后没有可导入的有效原话（可清空目标发言人或检查内容）"},
+                status_code=400,
             )
-        except ValueError as exc:
-            return jsonify(error=str(exc)), 400
-
-        seeded = 0
-        if seed_group:
-            msg_store = Store(store.folder / "state.db")
-            try:
-                now = int(time.time())
-                recent_slice = records[-16:]
-                for idx, rec in enumerate(recent_slice):
-                    mid = f"imp_{digest(f'{seed_group}:{idx}:{rec.speaker}:{rec.text}')[:16]}"
-                    seeded += msg_store.add(
-                        mid,
-                        seed_group,
-                        rec.speaker[:16] or "群友",
-                        rec.text[:500],
-                        ts=now - (len(recent_slice) - idx) * 5,
-                        uid=rec.user_id,
-                    )
-            finally:
-                msg_store.db.close()
-
-        if not (pairs_added or quotes_added or seeded):
-            return jsonify(error="筛选后没有可导入的有效内容（可能已全部存在）"), 400
-
-        return jsonify(
-            ok=True,
-            format=detected,
-            batch_id=batch_id,
-            pairs_added=pairs_added,
-            truncated=truncated,
-            max_web_pairs=WEB_IMPORT_MAX_PAIRS,
-            quotes_added=quotes_added,
-            seeded=seeded,
-            corpus=store.list_batches(),
+        batch_name = Path(filename).name[:60] if filename else "手动粘贴"
+        batch_id, pairs_added = await asyncio.to_thread(
+            store.apply_import_atomic, batch_name, detected, pairs, target_speaker
         )
+        return {
+            "ok": True,
+            "format": detected,
+            "corpus_mode": corpus_mode,
+            "batch_id": batch_id,
+            "pairs_added": pairs_added,
+            "truncated": truncated,
+            "max_web_pairs": WEB_IMPORT_MAX_PAIRS,
+            "corpus": await asyncio.to_thread(store.list_batches),
+        }
 
-    @web.post("/b/<bot_id>/corpus/delete")
-    def delete_corpus_batch(bot_id):
-        store = panel(bot_id)
-        batch_id = request.json.get("batch_id")
+    @app.post("/api/bots/{bot_id}/corpus/delete")
+    async def delete_corpus_batch(bot_id: str, request: Request):
+        body = await read_json(request)
+        store = get_panel(bot_id)
+        batch_id = body.get("batch_id")
         if not isinstance(batch_id, str) or not batch_id:
-            return jsonify(error="缺少批次 ID"), 400
-        if not store.delete_batch(batch_id):
-            return jsonify(error="未找到该导入批次"), 404
-        return jsonify(ok=True, corpus=store.list_batches())
+            return JSONResponse({"error": "缺少批次 ID"}, status_code=400)
+        if not await asyncio.to_thread(store.delete_batch, batch_id):
+            return JSONResponse({"error": "未找到该导入批次"}, status_code=404)
+        return {"ok": True, "corpus": await asyncio.to_thread(store.list_batches)}
 
-    def enrichment_status(store, cfg, job):
-        vkey = vector_model_key(cfg.get("base_url", ""), cfg.get("embedding_model", ""))
-        entry = reg.get(store.folder.name)
-        return dict(
-            store.enrichment_status(vkey),
-            auto_cards=bool(entry and entry["auto_cards_after"] is not None),
-            auto_running=bool(job and job.auto_id is not None and not job.done.is_set()),
-            running=bool(job and not job.done.is_set()),
-            last_error=job.last_error if job else "",
-        )
+    @app.get("/api/bots/{bot_id}/corpus/enrich")
+    async def get_enrichment(bot_id: str):
+        store = get_panel(bot_id)
+        return await asyncio.to_thread(enrichment_payload, bot_id, store)
 
-    @web.get("/b/<bot_id>/corpus/enrich")
-    def get_enrichment(bot_id):
-        store = panel(bot_id)
-        with enrichment_lock:
-            return jsonify(enrichment_status(store, reg.get_api_config(), enrichment_jobs.get(bot_id)))
-
-    @web.post("/b/<bot_id>/corpus/enrich/auto")
-    def set_auto_cards(bot_id):
-        enabled = request.json.get("enabled")
-        if bot_id == "demo":
-            return jsonify(error="离线示例不支持自动调用模型"), 403
+    @app.post("/api/bots/{bot_id}/corpus/enrich/auto")
+    async def set_auto_cards(bot_id: str, request: Request):
+        body = await read_json(request)
+        enabled = body.get("enabled")
         if type(enabled) is not bool:
-            return jsonify(error="自动标注设置无效"), 400
-        with enrichment_lock:
-            store = panel(bot_id)
-            reg.set_auto_cards(bot_id, enabled)
-            job = enrichment_jobs.get(bot_id)
-            if not enabled and job and job.auto_id is not None:
+            return JSONResponse({"error": "自动标注设置无效"}, status_code=400)
+        async with manager.lock_for(bot_id):
+            if not reg.get(bot_id):
+                raise HTTPException(status_code=404, detail="角色不存在")
+            store = get_panel(bot_id)
+            await asyncio.to_thread(reg.set_auto_cards, bot_id, enabled)
+            job = manager.enrichment_jobs.get(bot_id)
+            if not enabled and job and job.auto_id is not None and job.running:
                 job.cancel()
-            return jsonify(ok=True, **enrichment_status(store, reg.get_api_config(), job))
+            return {"ok": True, **(await asyncio.to_thread(enrichment_payload, bot_id, store))}
 
-    @web.post("/b/<bot_id>/corpus/enrich")
-    def start_enrichment(bot_id):
-        body = request.json
-        if bot_id == "demo" and body.get("allow_external_for_demo") is not True:
-            return jsonify(error="离线示例需要明确同意将所选语料发送到模型接口"), 403
+    @app.post("/api/bots/{bot_id}/corpus/enrich")
+    async def start_enrichment(bot_id: str, request: Request):
+        body = await read_json(request)
         cards, vectors = body.get("do_cards", False), body.get("do_vectors", False)
         batch_id, limit = body.get("batch_id", ""), body.get("limit", 200)
         if type(cards) is not bool or type(vectors) is not bool or not (cards or vectors):
-            return jsonify(error="请选择语义卡片或向量增强"), 400
+            return JSONResponse({"error": "请选择语义卡片或向量增强"}, status_code=400)
         if type(limit) is not int or not 1 <= limit <= WEB_IMPORT_MAX_PAIRS:
-            return jsonify(error="单次增强条数需为 1–20000 的整数"), 400
+            return JSONResponse({"error": "单次增强条数需为 1–20000 的整数"}, status_code=400)
         if not isinstance(batch_id, str):
-            return jsonify(error="批次 ID 格式有误"), 400
-        cfg = reg.get_api_config()
-        if not (cfg["base_url"] and cfg["api_key"]) or (cards and not cfg["chat_model"]) or (
-            vectors and not cfg["embedding_model"]
-        ):
-            return jsonify(error="请先配置 API 地址、密钥和所需的对话或向量模型"), 400
-        options = dict(do_cards=cards, do_vectors=vectors, batch_id=batch_id, limit=limit)
-        with enrichment_lock:
-            store = panel(bot_id)
-            if batch_id and not any(b["id"] == batch_id for b in store.list_batches()["batches"]):
-                return jsonify(error="未找到该导入批次"), 404
-            job = enrichment_jobs.get(bot_id)
-            if job and not job.done.is_set():
-                return jsonify(error="该机器人正在增强语料"), 409
-            job = enrichment_jobs[bot_id] = EnrichmentJob()
-            threading.Thread(target=job.run, args=(store, cfg, options), daemon=True).start()
-            return jsonify(ok=True, **enrichment_status(store, cfg, job))
+            return JSONResponse({"error": "批次 ID 格式有误"}, status_code=400)
 
-    @web.post("/b/<bot_id>/corpus/enrich/stop")
-    def stop_enrichment(bot_id):
-        # Always cancel the in-memory job first without requiring a SQLite write lock.
-        with enrichment_lock:
-            job = enrichment_jobs.get(bot_id)
-            if job and not job.done.is_set():
+        async with manager.lock_for(bot_id):
+            if not reg.get(bot_id):
+                raise HTTPException(status_code=404, detail="角色不存在")
+            store = get_panel(bot_id)
+            cfg = reg.get_api_config()
+            if (
+                not (cfg["base_url"] and cfg["api_key"])
+                or (cards and not cfg["chat_model"])
+                or (vectors and not cfg["embedding_model"])
+            ):
+                return JSONResponse({"error": "请先配置 API 地址、密钥和所需的对话或向量模型"}, status_code=400)
+            if batch_id:
+                batches = (await asyncio.to_thread(store.list_batches))["batches"]
+                if not any(b["id"] == batch_id for b in batches):
+                    return JSONResponse({"error": "未找到该导入批次"}, status_code=404)
+            existing = manager.enrichment_jobs.get(bot_id)
+            if existing and existing.running:
+                return JSONResponse({"error": "该角色正在增强语料"}, status_code=409)
+            job = manager.enrichment_jobs[bot_id] = EnrichmentJob()
+            epoch = manager.epoch_for(bot_id)
+            job.start(
+                store,
+                cfg,
+                dict(do_cards=cards, do_vectors=vectors, batch_id=batch_id, limit=limit),
+                should_save=lambda ep=epoch, bid=bot_id: manager.epoch_for(bid) == ep and bool(reg.get(bid)),
+            )
+            return {"ok": True, **(await asyncio.to_thread(enrichment_payload, bot_id, store))}
+
+    @app.post("/api/bots/{bot_id}/corpus/enrich/stop")
+    async def stop_enrichment(bot_id: str):
+        async with manager.lock_for(bot_id):
+            job = manager.enrichment_jobs.get(bot_id)
+            if job and job.running:
                 job.cancel()
-        if bot_id != "demo" and not reg.get(bot_id):
-            return jsonify(ok=True, running=False, total=0, cards_done=0, vectors_done=0, last_error="")
-        try:
-            store = panel(bot_id)
-            return jsonify(ok=True, **enrichment_status(store, reg.get_api_config(), job))
-        except Exception:
-            return jsonify(ok=True, running=False, last_error=job.last_error if job else "")
+            if not reg.get(bot_id):
+                return {"ok": True, "running": False, "total": 0, "cards_done": 0, "vectors_done": 0, "last_error": ""}
+            return {"ok": True, **(await asyncio.to_thread(enrichment_payload, bot_id, get_panel(bot_id)))}
 
-    @web.post("/b/<bot_id>/simulate")
-    def simulate(bot_id):
-        store = panel(bot_id)
-        body = request.json
+    # ---- Live Simulator ----
+    @app.post("/api/bots/{bot_id}/simulate")
+    async def simulate(bot_id: str, request: Request):
+        body = await read_json(request)
+        store = get_panel(bot_id)
         message = str(body.get("message") or "").strip()
         if not message or len(message) > 500:
-            return jsonify(error="请输入 1-500 字的模拟消息"), 400
-        chat = str(body.get("scope") or "0")
+            return JSONResponse({"error": "请输入 1-500 字的模拟消息"}, status_code=400)
         direct = bool(body.get("direct", True))
-        # Offline demo stays strictly local unless the user explicitly opts in to external model calls.
-        if bot_id == "demo":
-            use_model = body.get("allow_external_for_demo") is True and body.get("use_model") is True
-        else:
-            use_model = body.get("use_model", True) is True
+        use_model = body.get("use_model", True) is True
         history = body.get("history")
+        quoted = body.get("quoted_message")
+        quoted_message = None
         rows = []
+        if isinstance(quoted, list) and len(quoted) == 2 and str(quoted[1]).strip():
+            quoted_message = (str(quoted[0])[:20] or "群友", str(quoted[1]).strip()[:1200])
         if isinstance(history, list):
-            for idx, item in enumerate(history[-12:]):
+            for idx, item in enumerate(history[-24:]):
                 if isinstance(item, list) and len(item) == 2:
                     rows.append((f"sim_h{idx}", str(item[0])[:20], str(item[1])[:300]))
         rows.append(("sim_cur", OWNER_SPEAKER, message))
 
-        cfg = store.snapshot(chat)
+        cfg = await asyncio.to_thread(store.snapshot, "sim")
         bot_card = reg.get(bot_id)
-        bot_name = bot_card["name"] if bot_card else "离线示例"
+        bot_name = bot_card["name"] if bot_card else "Relic"
         provider = reg.get_api_config if use_model else (lambda: {})
         eng = Engine(bot_name, provider)
-
-        async def _sim_decide():
+        try:
             attempted = bool(eng.model)
-            try:
-                corpus_hits, meta = await search_corpus_for_rows(store, rows, eng, direct, cfg, chat)
-                act = await eng.decide(
-                    rows,
-                    direct,
-                    config=cfg,
-                    corpus_hits=corpus_hits,
-                    options={"reply"},
-                )
-                return act, attempted, corpus_hits, meta
-            finally:
-                await eng.close()
-
-        action, attempted_model, corpus_hits, meta = _run_coro(_sim_decide())
+            corpus_hits, meta = await search_corpus_for_rows(
+                store, rows, eng, direct, cfg, "sim", quoted_message=quoted_message
+            )
+            action = await eng.decide(
+                rows,
+                direct,
+                config=cfg,
+                corpus_hits=corpus_hits,
+                options={"reply"},
+                quoted_message=quoted_message,
+            )
+        finally:
+            await eng.close()
         via = action.get("via", "local")
         used_model = via == "model"
-        return jsonify(
-            action=action,
-            used_model=used_model,
-            fallback=bool(attempted_model and not used_model),
-            corpus_hits=corpus_hits[:5],
-            retrieval_meta=meta,
-        )
+        return {
+            "action": action,
+            "used_model": used_model,
+            "unavailable": bool(attempted and via == "unavailable"),
+            "fallback": bool(attempted and via == "local"),
+            "corpus_hits": corpus_hits[:5],
+            "retrieval_meta": meta,
+        }
 
-    return web
+    return app
 
 
-def cli_import(reg, bot_id, file_path, speaker="", also_quotes=False, mode="auto", offline_dir=""):
+def cli_import(reg, bot_id, file_path, speaker="", mode="auto", offline_dir=""):
     path = Path(file_path)
     if not path.is_file():
         sys.exit(f"找不到文件：{path}")
@@ -898,59 +1136,40 @@ def cli_import(reg, bot_id, file_path, speaker="", also_quotes=False, mode="auto
         pairs = extract_pairs(records, target_speakers=speaker, max_pairs=None)
         stats = None
         used_mode = "pairs"
-    quotes = extract_quote_candidates(records, target_speakers=speaker, limit=80) if also_quotes else []
-    batch_id, pairs_added, quotes_added = store.apply_import_atomic(
-        path.name, detected, pairs, quotes, target_speaker=speaker
-    )
+    batch_id, pairs_added = store.apply_import_atomic(path.name, detected, pairs, target_speaker=speaker)
     extra = (
         f"，过滤={stats['filtered_total']}({stats['filtered_reasons']})，批内去重={stats['duplicate_count']}"
         if stats
         else ""
     )
     print(
-        f"导入完成（模式={used_mode}，全量无截断）：格式={detected}，原始消息={len(records)}，入库样本={pairs_added}"
-        f"{extra}，新增语录={quotes_added}，批次={batch_id or '-'}"
+        f"导入完成（模式={used_mode}，全量无截断）：格式={detected}，原始消息={len(records)}，"
+        f"入库样本={pairs_added}{extra}，批次={batch_id or '-'}"
     )
-
-
-def prune_all_message_stores(data_folder):
-    """Enforce 14-day message retention across all bots, including paused or idle ones."""
-    root = Path(data_folder)
-    if not root.is_dir():
-        return
-    for state_db in root.glob("*/state.db"):
-        try:
-            store = Store(state_db)
-            store.db.close()
-        except Exception:
-            pass
 
 
 def main():
     os.umask(0o077)
     load_dotenv(ROOT / ".env", interpolate=False)
-    parser = argparse.ArgumentParser(description="QQ Bot Tuner · NapCat 机器人调教台")
+    parser = argparse.ArgumentParser(description="Relic · 纯原话多角色 QQ 记忆体控制台")
     sub = parser.add_subparsers(dest="command")
 
-    p_run = sub.add_parser("run", help="启动管理台与已启用的 QQ 机器人")
+    p_run = sub.add_parser("run", help="启动 Relic 管理台与所有已启用的 QQ 角色")
     p_run.add_argument("--no-open", action="store_true", help="只打印地址，不自动打开浏览器")
 
-    sub.add_parser("login", help="生成一次性管理台登录链接")
     sub.add_parser("test", help="运行离线单元测试")
 
     p_imp = sub.add_parser("import", help="命令行导入大体积 QQ 聊天记录文件")
-    p_imp.add_argument("bot_id", help="目标机器人 ID（可用 demo 体验，配合 --offline-dir 可写独立离线目录）")
+    p_imp.add_argument("bot_id", help="目标角色 ID（配合 --offline-dir 可写独立离线目录）")
     p_imp.add_argument("file", help="聊天记录文件路径（TXT/JSON/JSONL/CSV）")
     p_imp.add_argument("--speaker", default="", help="重点模仿的昵称或 QQ 号（逗号分隔，可留空）")
-    p_imp.add_argument("--also-quotes", action="store_true", help="同时提取精选短句进语录库")
-    p_imp.add_argument("--mode", choices=["auto", "pairs", "solo"], default="auto", help="导入模式：auto/pairs/solo")
-    p_imp.add_argument("--offline-dir", default="", help="独立未联网本地语料库目录（不写入 registry.db）")
+    p_imp.add_argument("--mode", choices=["auto", "pairs", "solo"], default="auto", help="导入模式")
+    p_imp.add_argument("--offline-dir", default="", help="独立未联网本地语料库目录")
 
     p_prof = sub.add_parser("profile", help="根据语料库提炼并写入本地人物记忆档案")
-    p_prof.add_argument("bot_id", help="目标机器人 ID（例如 qq_main）")
+    p_prof.add_argument("bot_id", help="目标角色 ID（例如 qq_main）")
     p_prof.add_argument("--samples", type=int, default=480, help="抽样发言条数（默认 480）")
 
-    # Allow `./start --no-open` shorthand without explicit `run`
     argv = sys.argv[1:]
     if not argv or argv[0].startswith("-"):
         argv = ["run", *argv]
@@ -959,55 +1178,38 @@ def main():
     if args.command == "test":
         os.execv(sys.executable, [sys.executable, "-m", "unittest", "discover", "-v"])
 
-    port = int(os.getenv("TUNER_PORT", "18785"))
-    origin = os.getenv("TUNER_ORIGIN", f"http://127.0.0.1:{port}").rstrip("/")
+    port = int(env_first("RELIC_PORT", "TUNER_PORT", default="18785"))
+    origin = env_first("RELIC_ORIGIN", "TUNER_ORIGIN", default=f"http://127.0.0.1:{port}").rstrip("/")
     if not (
         origin == f"http://127.0.0.1:{port}"
         or re.fullmatch(r"https://[a-zA-Z0-9.-]+(:\d+)?", origin)
     ):
-        sys.exit("TUNER_ORIGIN 应为不含路径的独立 HTTPS 域名")
+        sys.exit("RELIC_ORIGIN 应为不含路径的独立 HTTPS 域名")
 
     if args.command == "import" and args.offline_dir:
-        cli_import(
-            None,
-            args.bot_id,
-            args.file,
-            args.speaker,
-            args.also_quotes,
-            mode=args.mode,
-            offline_dir=args.offline_dir,
-        )
+        cli_import(None, args.bot_id, args.file, args.speaker, mode=args.mode, offline_dir=args.offline_dir)
         return
 
     reg = Registry(ROOT / "data")
-    if args.command == "login":
-        print(origin + "/#" + reg.login_link())
-        return
     if args.command == "import":
-        cli_import(
-            reg,
-            args.bot_id,
-            args.file,
-            args.speaker,
-            args.also_quotes,
-            mode=args.mode,
-            offline_dir=args.offline_dir,
-        )
+        cli_import(reg, args.bot_id, args.file, args.speaker, mode=args.mode)
         return
     if args.command == "profile":
         cfg = reg.get_api_config()
         if not (cfg["base_url"] and cfg["api_key"] and cfg["chat_model"]):
             sys.exit("请先在面板或 .env 中配置 API Base URL、API Key 和对话模型")
         store = reg.panel(args.bot_id)
+
         async def _cli_profile():
-            client = engine.make_openai_client(cfg["api_key"], cfg["base_url"], timeout=60)
+            client = engine_mod.make_openai_client(cfg["api_key"], cfg["base_url"], timeout=60)
             try:
                 return await build_persona_memory(
                     store, client, cfg["chat_model"], sample_limit=args.samples
                 )
             finally:
                 await client.close()
-        mem = _run_coro(_cli_profile())
+
+        mem = asyncio.run(_cli_profile())
         print(
             f"人物记忆已写入 {store.folder / 'persona_memory.md'} 与 panel.db "
             f"（抽样 {mem['sample_count']}/{mem['corpus_total']} 条，特征 {len(mem['traits'])} 个，"
@@ -1019,49 +1221,15 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        sys.exit("服务已启动，运行 ./start login 重新获取入口")
+        sys.exit(f"Relic 服务已在运行，直接打开 {origin}")
 
-    workers = Workers(reg)
-    stop_pruner = threading.Event()
-
-    def _prune_loop():
-        while not stop_pruner.is_set():
-            prune_all_message_stores(reg.folder)
-            stop_pruner.wait(6 * 3600)
-
-    threading.Thread(target=_prune_loop, daemon=True).start()
-    try:
-        web = create_app(reg, workers, origin)
-        server = create_server(
-            web,
-            host="127.0.0.1",
-            port=port,
-            threads=6,
-            max_request_body_size=MAX_IMPORT_BYTES,
-        )
-    except OSError:
-        sys.exit(f"监听端口 {port} 不可用，请在 .env 中调整 TUNER_PORT")
-
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    try:
-        for card in reg.cards():
-            if card["active"]:
-                workers.switch(card["bot_id"], True)
-        if sys.stdout.isatty():
-            url = origin + "/#" + reg.login_link()
-            print("QQ Bot Tuner 已启动，以下管理链接仅供本人使用，10 分钟内有效一次。\n" + url)
-            if not getattr(args, "no_open", False) and (
-                sys.platform == "darwin" or os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")
-            ):
-                webbrowser.open(url)
-        else:
-            print("QQ Bot Tuner 已启动，运行 ./start login 获取管理链接")
-        threading.Thread(target=web.extensions["run_auto_cards"], args=(stop_pruner,), daemon=True).start()
-        server.run()
-    finally:
-        stop_pruner.set()
-        workers.stop()
-        server.close()
+    app = create_app(reg, origin)
+    print(f"Relic 已启动：{origin}")
+    if sys.stdout.isatty() and not getattr(args, "no_open", False) and (
+        sys.platform == "darwin" or os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")
+    ):
+        webbrowser.open(origin)
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 
 if __name__ == "__main__":

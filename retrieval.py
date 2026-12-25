@@ -190,8 +190,8 @@ def vector_top(panel, model, query, limit=320):
     return [(cid, score) for score, cid in sorted(best, reverse=True)]
 
 
-def _lexical_routes(panel, query, queries, previous):
-    """Run HyDE reply-direction queries and raw/trigger query as separate ranked routes."""
+def _lexical_routes(panel, query, queries, previous, quoted_text=""):
+    """Run HyDE reply-direction queries and raw/trigger/quote queries as separate ranked routes."""
     hyde = {}
     for q in queries:
         for item in panel.search_corpus(q, top_k=320):
@@ -200,7 +200,12 @@ def _lexical_routes(panel, query, queries, previous):
             if cid not in hyde or sc > hyde[cid]:
                 hyde[cid] = sc
     raw = {}
-    for text, weight in [(query, 1.0)] + ([(previous, 0.45)] if (previous and len(query) < 6) else []):
+    raw_inputs = [(query, 1.0)]
+    if quoted_text:
+        raw_inputs.append((quoted_text, 0.40))
+    if previous and previous != quoted_text and len(query) < 6:
+        raw_inputs.append((previous, 0.45))
+    for text, weight in raw_inputs:
         for item in panel.search_corpus(text, top_k=320):
             cid = item["id"]
             sc = item["score"] * weight
@@ -304,6 +309,7 @@ async def hybrid_recall(
     mood="",
     response_act=(),
     previous="",
+    quoted_text="",
     usage=None,
     client=None,
     embedding_model="",
@@ -312,21 +318,21 @@ async def hybrid_recall(
     **_,
 ):
     """Return an RRF-sorted candidate pool across HyDE, Act-Bucket, Vector, Raw & Exploration routes."""
-    usage = usage if usage is not None else panel.get_usage_map()
+    usage = usage if usage is not None else await asyncio.to_thread(panel.get_usage_map)
     meta = meta if meta is not None else {}
     vkey = vector_key or embedding_model
     target_acts = tuple(response_act or ())
     vectors = []
-    if client and embedding_model and vkey and panel.has_vectors(vkey):
+    if client and embedding_model and vkey and await asyncio.to_thread(panel.has_vectors, vkey):
         try:
-            context = "\n".join(filter(None, (previous[:220], query)))
-            vector = await embed(client, embedding_model, context)
+            ctx_parts = list(dict.fromkeys(filter(None, (quoted_text[:220], previous[:220], query))))
+            vector = await embed(client, embedding_model, "\n".join(ctx_parts))
             vectors = await asyncio.to_thread(vector_top, panel, vkey, vector)
         except Exception as exc:
             meta["vector_error"] = type(exc).__name__
-    terms = set(tokenize_terms(" ".join([mood, query, *queries])))
+    terms = set(tokenize_terms(" ".join([mood, query, quoted_text, *queries])))
     (hyde_ranked, raw_ranked), act_ranked, explore = await asyncio.gather(
-        asyncio.to_thread(_lexical_routes, panel, query, queries, previous),
+        asyncio.to_thread(_lexical_routes, panel, query, queries, previous, quoted_text),
         asyncio.to_thread(_act_bucket_recall, panel, target_acts, usage, 288),
         asyncio.to_thread(_explore, panel, terms, usage, 12, target_acts),
     )
@@ -342,15 +348,19 @@ async def hybrid_recall(
         (raw_weight, raw),
         (0.10, explore),
     ])
-    items = panel.corpus_items(fused)
+    items = await asyncio.to_thread(panel.corpus_items, fused)
     lex_count = len(set(hyde) | set(raw))
     meta["routes"] = dict(
-        lexical=lex_count,
+        hyde=len(hyde),
         act=len(act),
         vector=len(cosine),
+        raw=len(raw),
         exploration=len(explore),
+        lexical=lex_count,
     )
-    meta["route_count"] = sum(n > 0 for n in meta["routes"].values())
+    meta["route_count"] = sum(
+        meta["routes"][k] > 0 for k in ("hyde", "act", "vector", "raw", "exploration")
+    )
     meta["recalled"] = len(items)
     pool = []
     for cid, score in fused.items():
@@ -543,31 +553,40 @@ async def generate_card(client, model, item):
 
 
 async def enrich_corpus(panel, client, cfg, *, do_cards, do_vectors, batch_id="", limit=200,
-                        stop=None, auto_id=None):
+                        stop=None, auto_id=None, should_save=None):
     """Commit each successful step to support resuming manual and automatic work."""
     model = cfg["embedding_model"] if do_vectors else ""
     vkey = vector_model_key(cfg.get("base_url", ""), model) if model else ""
-    pending = ([(auto_id, True, False)] if auto_id is not None
-               else panel.pending_enrichment(batch_id, limit, do_cards, vkey))
+    pending = (
+        [(auto_id, True, False)]
+        if auto_id is not None
+        else await asyncio.to_thread(panel.pending_enrichment, batch_id, limit, do_cards, vkey)
+    )
     for cid, need_card, need_vector in pending:
-        if stop and stop.is_set():
+        if (stop and stop.is_set()) or (should_save is not None and not should_save()):
             return
-        item = panel.corpus_items([cid]).get(cid)
+        item = (await asyncio.to_thread(panel.corpus_items, [cid])).get(cid)
         if not item:
             continue
         if need_card and not item["synthetic_triggers"]:
             card = await generate_card(client, cfg["chat_model"], item)
             if auto_id is not None and (not all(card.values()) or len(card["synthetic_triggers"]) < 2):
                 raise ValueError("Incomplete semantic card")
-            panel.save_card(cid, card)
+            if should_save is not None and not should_save():
+                return
+            await asyncio.to_thread(panel.save_card, cid, card, should_save=should_save)
         if need_vector and not (stop and stop.is_set()):
-            if need_card and not panel.corpus_items([cid]):
+            if should_save is not None and not should_save():
+                return
+            if need_card and not await asyncio.to_thread(panel.corpus_items, [cid]):
                 continue
             vector = await embed(client, model, "\n".join(filter(None, (item["trigger"], item["reply"]))))
-            panel.save_vector(cid, vkey, vector)
+            await asyncio.to_thread(panel.save_vector, cid, vkey, vector, should_save=should_save)
 
 
-async def build_persona_memory(panel, client, chat_model, *, sample_limit=480, batch_size=100):
+async def build_persona_memory(
+    panel, client, chat_model, *, sample_limit=480, batch_size=100, should_save=None
+):
     """Distill a persistent local persona memory profile from stratified corpus utterances."""
     from engine import extract_json_object
 
@@ -633,6 +652,9 @@ async def build_persona_memory(panel, client, chat_model, *, sample_limit=480, b
     if not isinstance(obj, dict) or not obj.get("summary"):
         raise RuntimeError("人物记忆综合输出格式异常")
 
+    if should_save is not None and not should_save():
+        raise asyncio.CancelledError("character deleted before saving persona memory")
+
     return await asyncio.to_thread(
         panel.save_persona_memory,
         summary=obj.get("summary", ""),
@@ -643,4 +665,5 @@ async def build_persona_memory(panel, client, chat_model, *, sample_limit=480, b
         sample_count=len(samples),
         corpus_total=total,
         model=chat_model,
+        should_save=should_save,
     )

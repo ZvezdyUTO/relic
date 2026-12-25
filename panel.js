@@ -1,1803 +1,1271 @@
+"use strict";
+
 const $ = (id) => document.getElementById(id);
+const qq = /^[1-9][0-9]{4,14}$/;
+const format = (value) => Number(value || 0).toLocaleString("zh-CN");
+const date = (seconds) => new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false });
+const first = (text) => [...text][0] || "R";
+const workspaceTemplate = $("botView").cloneNode(true);
+let session = null, panelLoadSeq = 0, overviewSeq = 0, overviewTimer, toastTimer;
+let bots = [], config = {}, apiDirty = false, apiBusy = false, creating = false;
 
-const scenes = [
-  [
-    "这个会只占大家五分钟，怎么开了五十分钟？",
-    ["你们来了十个人吧", "五分钟是人均的", "说好五分钟|也没说是总价啊"],
-    "q06",
-  ],
-  [
-    "为了给大家减负，以后每天填一张减负进度表。",
-    ["减负这事也得留痕", "表我填完了|负在哪领", "第一条建议|把这张表减了"],
-    "q04",
-  ],
-  [
-    "今晚谁自愿加个班？",
-    ["我精神上报名了", "我自愿|替大家先下班", "自愿这俩字挺好|我选自"],
-    "q07",
-  ],
-  [
-    "说是弹性上班，怎么只有下班时间在变？",
-    ["弹的是下班时间", "这弹簧装反了吧", "早上是打卡|晚上是开盲盒"],
-    "q08",
-  ],
-];
-
-const base = [1, 1, 1, true];
-const choices = [
-  [
-    "话多话少",
-    ["安静点", "适中", "爱接话"],
-    [
-      "主动文字与贴纸至少隔 10 分钟，贴表情隔 4 分钟",
-      "主动文字与贴纸至少隔 3 分钟，贴表情隔 90 秒",
-      "主动文字与贴纸至少隔 75 秒，贴表情隔 45 秒",
-    ],
-  ],
-  [
-    "整活程度",
-    ["收着点", "会接梗", "放飞"],
-    [
-      "轻松接话，不刻意找反转",
-      "抓住对方话里最有趣的细节",
-      "顺着话头铺垫，最后一句再拐弯",
-    ],
-  ],
-  [
-    "偏好形式",
-    ["短句", "看情况", "表情包"],
-    [
-      "连发几条短句，每条尽量简短",
-      "文字、贴纸、贴表情都可以",
-      "能用一张图表达就少打字",
-    ],
-  ],
-];
-
-let active = "", panelLoadSeq = 0, tab = 0, model = false, embeddingReady = false;
-let state, rev, baseline, assets = [], recent = [], corpus, historyStack = [];
-let savedLiveReply, savedCollection;
-let dirty = false, busy = false, apiDirty = false, timer, poll;
-let hubRequest = 0, cardsSnapshot = "", apiBusy = false, hubBusy = false;
-let scene = 0, simHistory = [], simSeq = 0, simPending = false, showingScene = false;
-let impFilename = "", previewSeq = 0, fileSeq = 0, importing = false, drawerSeq = 0;
-let corpusSeq = 0, previewReady = false, filePending = false, uploading = false;
-let enrichTimer, enrichSeq = 0, enrichStatus = null, enrichAction = "", enrichStopping = false;
-let personaMemory = null, memoryAction = "", memoryTotal = 0;
-const memoryBuilds = new Map();
-const stickerNames = new Map();
-const scope = () => $("scope").value;
-const prefs = () => state.profiles[scope()] || state.profiles["0"];
-
-function node(type, text, cls) {
-  const el = document.createElement(type);
-  if (text != null) el.textContent = text;
-  if (cls) el.className = cls;
-  return el;
+function node(tag, text, cls) {
+  const item = document.createElement(tag);
+  if (text != null) item.textContent = text;
+  if (cls) item.className = cls;
+  return item;
 }
-
-function button(label, handler, cls) {
+function button(label, fn, cls) {
   const el = node("button", label, cls);
   el.type = "button";
-  el.addEventListener("click", handler);
+  el.onclick = fn;
   return el;
 }
-
-function avatar(index = 0) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", "avatar " + ["", "sage", "blue"][index % 3]);
-  svg.setAttribute("aria-hidden", "true");
-  const use = document.createElementNS(ns, "use");
-  use.setAttribute("href", "#cat");
-  svg.append(use);
-  return svg;
+function toggle(label, checked, fn) {
+  const el = node("input", null, "toggle");
+  el.type = "checkbox";
+  el.setAttribute("aria-label", label);
+  el.checked = checked;
+  el.onchange = () => fn(el.checked);
+  return el;
 }
-
-function note(message) {
-  $("toast").textContent = message;
-  clearTimeout(timer);
-  timer = setTimeout(() => ($("toast").textContent = ""), 3500);
+function dot(tone) { return node("i", null, "dot " + tone); }
+function badge(id, text, tone = "") {
+  $(id).textContent = text;
+  $(id).className = "tag " + tone;
 }
-
-function feedback(id, message, tone = "") {
-  $(id).className = "feedback " + tone;
+function feedback(id, message = "", tone = "") {
   $(id).textContent = message;
+  $(id).className = "notice " + tone;
+}
+function toast(message) {
+  clearTimeout(toastTimer);
+  $("toast").textContent = message;
+  toastTimer = setTimeout(() => { $("toast").textContent = ""; }, 3600);
+}
+function onSubmit(id, handler) {
+  $(id).onsubmit = (e) => { e.preventDefault(); handler(); };
+}
+function formData(id) {
+  const values = {};
+  for (const [name, value] of new FormData($(id))) values[name] = value.trim();
+  return values;
+}
+function dataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(Error("读取文件失败"));
+    reader.readAsDataURL(blob);
+  });
 }
 
-function display(id) {
-  for (const name of ["hub", "app", "login"]) $(name).hidden = id !== name;
-  $("home").hidden = id !== "app";
-  $("hubActions").hidden = id !== "hub";
-}
-
-async function request(path, body) {
-  const options = { cache: "no-store" };
-  if (body !== undefined) {
-    options.method = "POST";
-    options.headers = { "Content-Type": "application/json", "X-Tuner": "1" };
-    options.body = JSON.stringify(body);
-  }
-  const r = await fetch("./" + path, options);
-  const d = await r.json().catch(() => null);
-  if (!r.ok || !d) {
-    const errors = {
-      401: "登录已失效，请运行 ./start login 获取新的管理链接",
-      403: "请求被拒绝，请检查管理台地址并重新加载",
-      409: "配置已更新，请重新进入工作台后再编辑",
-      413: "提交内容过大，请减少内容后重试",
+// All pages, including authenticated asset thumbnails, share a single 401 challenge.
+const tokenKey = "relic.admin";
+let authPending = null, authCancelled = false;
+function authenticate() {
+  if (authPending) return authPending;
+  authPending = new Promise((resolve) => {
+    const dialog = $("auth");
+    $("adminToken").value = "";
+    feedback("authError");
+    dialog.onclose = () => {
+      const ok = dialog.returnValue === "verified";
+      authCancelled = !ok;
+      $("adminToken").value = "";
+      authPending = null;
+      resolve(ok);
     };
-    throw Error(d?.error || errors[r.status] || "请求失败，请稍后再试");
-  }
-  return d;
-}
-
-function api(path, body, id = active) {
-  return request("b/" + encodeURIComponent(id) + "/" + path, body);
-}
-
-function installState(data) {
-  ({ rev, state } = data);
-  state.auto_collect ??= { enabled: false, targets: [] };
-  state.live_reply ??= true;
-  markSaved();
-  historyStack = [];
-  dirty = false;
-}
-
-function markSaved() {
-  baseline = JSON.stringify(state);
-  savedLiveReply = state.live_reply;
-  savedCollection = JSON.stringify(state.auto_collect);
-}
-
-function change(fn, repaint = true) {
-  if (busy) return;
-  const previous = JSON.stringify(state);
-  fn();
-  if (previous !== JSON.stringify(state)) historyStack.push(previous);
-  if (repaint) paint();
-  else paintSaveBar();
-}
-
-function setPref(i, value) {
-  change(() => {
-    const p = prefs().slice();
-    p[i] = value;
-    state.profiles[scope()] = p;
+    dialog.returnValue = "";
+    dialog.showModal();
   });
+  return authPending;
 }
-
-function lockApp(locked) {
-  busy = locked;
-  $("app").inert = locked;
-  $("home").disabled = locked;
-}
-
-function paintSaveBar() {
-  dirty = JSON.stringify(state) !== baseline;
-  const invalid = targetError();
-  paintBotSummary(invalid);
-  $("version").textContent = dirty ? "未保存" : "已保存 · v" + rev;
-  $("tip").textContent = invalid ? "请修正目标 QQ 号" : dirty ? "有未保存的更改" : "已同步 · 配置 v" + rev;
-  $("status").textContent = dirty
-    ? "有未保存的更改，发送消息仍使用上次保存的配置。"
-    : "试聊使用已保存的配置，不会发送到 QQ 群。";
-  for (const id of ["tip", "version", "status"]) $(id).classList.toggle("dirty", dirty);
-  $("undo").disabled = busy || !historyStack.length;
-  $("apply").disabled = busy || !dirty || !!invalid;
-}
-
-function paintBotSummary(invalid) {
-  const live = state.live_reply;
-  $("observeMode").setAttribute("aria-pressed", !live);
-  $("liveMode").setAttribute("aria-pressed", live);
-  $("liveCard").classList.toggle("observing", !live || !savedLiveReply);
-  const pending = live !== savedLiveReply;
-  $("liveHint").textContent = active === "demo"
-    ? "离线示例不连接 QQ，两种模式都不会向真实群聊发消息。"
-    : pending
-      ? live ? "当前仍在观察。保存更改后，允许机器人在已启用群中回复。"
-        : "当前仍允许群聊回复。请保存更改以进入观察模式，暂停真实群聊发言。"
-      : live ? "正式开口 · 允许机器人按设定节奏在已启用群中回复。"
-        : "观察模式 · 暂不在真实群聊发言。仍会记录已启用群的消息，按设置自动收集，也可试聊。";
-
-  const { enabled, targets } = state.auto_collect;
-  const collecting = enabled && targets.length && !invalid && active !== "demo";
-  const changed = savedCollection !== JSON.stringify(state.auto_collect);
-  const label = invalid ? "格式有误" : !enabled ? "已关闭" : !targets.length ? "待添加" : active === "demo" ? "离线示例" : "已开启";
-  $("collectBadge").textContent = label + (changed ? " · 未保存" : "");
-  $("collectBadge").className = invalid || changed ? "tag warm" : collecting ? "tag" : "tag neutral";
-  $("collectSummary").textContent = invalid || (!targets.length
-    ? "添加要收集的 QQ 号，对所有已启用群生效，不含图片和媒体。"
-    : targets.slice(0, 3).join("、") + (targets.length > 3 ? " 等 " + targets.length + " 个账号" : "") +
-      (active === "demo" ? " · 离线示例不收集消息" : " · 对所有已启用群生效"));
-}
-
-$("observeMode").onclick = () => change(() => { state.live_reply = false; }, false);
-$("liveMode").onclick = () => change(() => { state.live_reply = true; }, false);
-$("editTargets").onclick = () => {
-  if (busy) return;
-  if (tab !== 0) document.querySelector('[data-tab="0"]').click();
-  $("collectEditor").scrollIntoView({ block: "center" });
-  $("collectTargets").focus({ preventScroll: true });
-};
-
-function paint() {
-  paintSaveBar();
-  $("qn").textContent = state.bank[0].length;
-  $("sn").textContent = state.bank[1].length;
-  $("cn").textContent = corpus.total_pairs;
-  $("modeBadge").textContent = !prefs()[3] ? "严格原话模式" : model ? "AI 造梗模式" : embeddingReady ? "混合检索模式" : "本地检索模式";
-  $("modeBadge").className = prefs()[3] && model ? "tag warm" : "tag";
-  $("tab0").hidden = tab !== 0;
-  $("tab1").hidden = tab !== 1;
-  $("catalog").hidden = tab < 2;
-  for (const b of document.querySelectorAll("[data-tab]")) {
-    b.setAttribute("aria-current", Number(b.dataset.tab) === tab);
-  }
-  if (tab === 0) paintTuning();
-  else if (tab === 1) renderBatches();
-  else renderLibrary();
-}
-
-function paintTuning() {
-  const sc = scope();
-  $("inherit").textContent = sc === "0" ? "全局设置" : state.profiles[sc] ? "独立设置" : "继承全局";
-  $("reset").textContent = sc === "0" ? "恢复默认" : "恢复默认 · 跟随全局";
-  $("groupEnableWrap").hidden = sc === "0";
-  $("groupEnabled").checked = !(state.disabled_groups || []).includes(sc);
-  choices.forEach(([, , tips], i) => {
-    const control = $("controls").children[i];
-    const selected = prefs()[i];
-    control.querySelectorAll("button").forEach((b, j) => b.setAttribute("aria-pressed", j === selected));
-    control.lastChild.textContent = tips[selected];
-  });
-  $("modeCard").classList.remove("creative");
-  $("modeTitle").textContent = "严格原话模式";
-  $("hint").textContent = "已关闭自由生成：所有文字回复只从导入的历史原话或已启用语录中挑选，绝不现编。";
-  if (document.activeElement !== $("persona")) $("persona").value = state.persona || "";
-  [$("qStart").value, $("qEnd").value] = state.quiet_hours || [9, 23];
-  paintCollection();
-  if (showingScene) previewStatic();
-  syncCollections();
-}
-
-function targetError() {
-  const { targets } = state.auto_collect;
-  if (targets.length > 20) return "最多添加 20 个不同的 QQ 号";
-  const bad = targets.findIndex((id) => !/^[1-9][0-9]{4,14}$/.test(id));
-  return bad < 0 ? "" : `第 ${bad + 1} 个 QQ 号有误，请输入 5–15 位数字，首位不能为 0`;
-}
-
-function paintCollection() {
-  const { enabled, targets } = state.auto_collect;
-  $("autoCollect").checked = enabled;
-  $("collectDemo").hidden = active !== "demo";
-  const field = $("collectTargets");
-  if (document.activeElement !== field) field.value = targets.join(", ");
-  const error = targetError();
-  field.setAttribute("aria-invalid", !!error);
-  $("collectStatus").className = error ? "feedback err" : "meta";
-  $("collectStatus").textContent = error || (enabled && !targets.length
-    ? "尚未填写目标 QQ 号，不会收集任何发言。"
-    : `已添加 ${targets.length} / 20 · 保存更改后生效`);
-  $("targetChips").replaceChildren(...targets.slice(0, 20).map((id) => {
-    const chip = button(id + " ×", () => change(() => {
-      state.auto_collect.targets = targets.filter((value) => value !== id);
-    }), "chip");
-    chip.setAttribute("aria-label", "移除目标 " + id);
-    return chip;
-  }));
-}
-
-$("autoCollect").onchange = (e) => change(() => { state.auto_collect.enabled = e.target.checked; });
-let targetsBefore;
-$("collectTargets").onfocus = () => { targetsBefore = JSON.stringify(state); };
-$("collectTargets").oninput = (e) => {
-  if (busy) return;
-  const targets = [...new Set(e.target.value.split(/[,，\r\n]+/).map((s) => s.trim()).filter(Boolean))];
-  if (JSON.stringify(targets) === JSON.stringify(state.auto_collect.targets)) return;
-  if (targetsBefore) historyStack.push(targetsBefore);
-  targetsBefore = null;
-  state.auto_collect.targets = targets;
-  paintCollection();
-  paintSaveBar();
-};
-
-choices.forEach(([name, options], i) => {
-  const control = node("div", null, "control");
-  const group = node("div", null, "segments");
-  group.setAttribute("role", "group");
-  group.setAttribute("aria-label", name);
-  options.forEach((label, j) => group.append(button(label, () => setPref(i, j))));
-  control.append(node("b", name), group, node("small"));
-  $("controls").append(control);
-});
-
-document.querySelectorAll("[data-tab]").forEach((b) => {
-  b.addEventListener("click", () => {
-    if (busy || tab === Number(b.dataset.tab)) return;
-    tab = Number(b.dataset.tab);
-    $("drawer").open = false;
-    paint();
-  });
-});
-
-$("groupEnabled").onchange = (e) => {
-  const sc = scope();
-  if (sc === "0") return;
-  change(() => {
-    const disabled = new Set(state.disabled_groups || []);
-    if (e.target.checked) disabled.delete(sc);
-    else disabled.add(sc);
-    state.disabled_groups = Array.from(disabled).sort();
-  });
-};
-
-// Keep a single undo step per editing session while marking the first keystroke dirty.
-let personaBefore;
-$("persona").onfocus = () => { personaBefore = JSON.stringify(state); };
-$("persona").oninput = (e) => {
-  if (busy) return;
-  if (personaBefore) historyStack.push(personaBefore);
-  personaBefore = null;
-  state.persona = e.target.value.trim();
-  paintSaveBar();
-};
-function updateQuiet() {
-  const hour = (id, fallback) => Math.max(0, Math.min(24, Math.trunc(Number($(id).value || fallback))));
-  change(() => { state.quiet_hours = [hour("qStart", 9), hour("qEnd", 23)]; });
-}
-$("qStart").onchange = $("qEnd").onchange = updateQuiet;
-$("scope").onchange = () => {
-  clearConversation(true);
-  paint();
-};
-$("reset").onclick = () => change(() => {
-  if (scope() === "0") state.profiles["0"] = base.slice();
-  else delete state.profiles[scope()];
-});
-$("undo").onclick = () => {
-  if (busy || !historyStack.length) return;
-  state = JSON.parse(historyStack.pop());
-  paint();
-  note("已撤销");
-};
-$("apply").onclick = async () => {
-  if (busy || !dirty || targetError()) return;
-  const seq = panelLoadSeq;
-  lockApp(true);
-  $("apply").textContent = "保存中…";
+$("cancelAuth").onclick = () => $("auth").close();
+$("auth").oncancel = (e) => { if ($("authForm").inert) e.preventDefault(); };
+onSubmit("authForm", async () => {
+  const token = $("adminToken").value.trim();
+  if (!token) return;
+  $("authForm").inert = true;
   try {
-    const result = await api("save", { rev, state });
-    if (seq !== panelLoadSeq) return;
-    rev = result.rev;
-    markSaved();
-    note("已保存，下一轮生效");
+    const res = await fetch("/api/overview", {
+      headers: { "X-Admin-Token": token }, cache: "no-store", redirect: "error",
+    });
+    if (!res.ok) throw Error(res.status === 401 ? "令牌不正确，请重试。" : "验证失败，请检查服务状态。");
+    sessionStorage.setItem(tokenKey, token);
+    $("auth").close("verified");
   } catch (e) {
-    if (seq === panelLoadSeq) note(e.message);
+    feedback("authError", e.message, "err");
   } finally {
-    if (seq === panelLoadSeq) {
-      lockApp(false);
-      $("apply").textContent = "保存更改";
-      paintSaveBar();
-    }
+    $("authForm").inert = false;
   }
-};
+});
 
-window.onbeforeunload = (e) => {
-  if (dirty || apiDirty || importing || busy) {
+const current = (s) => s === session && s.seq === panelLoadSeq;
+function check(s) {
+  if (s && !current(s)) throw new DOMException("视图已切换", "AbortError");
+}
+async function request(path, { body, method, scope, image = false } = {}) {
+  check(scope);
+  const headers = {};
+  const token = sessionStorage.getItem(tokenKey);
+  if (token) headers["X-Admin-Token"] = token;
+  const options = { method: method || (body === undefined ? "GET" : "POST"), headers,
+    cache: "no-store", redirect: "error", signal: scope?.controller.signal };
+  if (options.method !== "GET") {
+    headers["X-Relic"] = "1";
+    headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(body ?? {});
+  }
+  let res = await fetch("/api/" + path, options);
+  if (res.status === 401) {
+    check(scope);
+    if (sessionStorage.getItem(tokenKey) === token && !(await authenticate())) throw Error("需要管理令牌才能访问控制台");
+    check(scope);
+    headers["X-Admin-Token"] = sessionStorage.getItem(tokenKey) || "";
+    res = await fetch("/api/" + path, options);
+  }
+  const data = image && res.ok ? await dataUrl(await res.blob()) : await res.json().catch(() => null);
+  check(scope);
+  if (!res.ok || !data) throw Error(data?.error || data?.detail || "请求失败 · HTTP " + res.status);
+  return data;
+}
+function botApi(s, endpoint, body, method) {
+  return request(s.path + endpoint, { scope: s, body, method });
+}
+
+// An operation may finish after navigation. Only its originating workspace can consume it.
+async function run(s, control, output, fn) {
+  if (!current(s) || control?.inert) return;
+  if (control) control.inert = true;
+  if (output) feedback(output);
+  try {
+    await fn();
+  } catch (e) {
+    if (current(s)) output ? feedback(output, e.message, "err") : toast(e.message);
+  } finally {
+    if (control) control.inert = false;
+  }
+}
+
+function menu(open) {
+  document.body.classList.toggle("menu", open);
+  $("menu").setAttribute("aria-expanded", open);
+}
+$("menu").onclick = () => menu(true);
+$("closeMenu").onclick = $("shade").onclick = () => menu(false);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") menu(false); });
+function canLeave() {
+  if (session?.saving || apiBusy || creating) { toast("请等待保存完成"); return false; }
+  return !(session?.dirty || session?.connectionDirty || session?.webDirty || apiDirty) ||
+    confirm("有未保存的更改。放弃这些更改并离开吗？");
+}
+window.addEventListener("beforeunload", (e) => {
+  if (session?.dirty || session?.saving || session?.connectionDirty || session?.webDirty || apiDirty || creating) {
     e.preventDefault();
     e.returnValue = "";
   }
-};
-
-// A scene is a local preview of the draft. Only actual messages enter /simulate history.
-function clearConversation(withScene = false) {
-  simSeq++;
-  simHistory = [];
-  simPending = false;
-  showingScene = withScene;
-  $("simInput").value = "";
-  $("simBtn").disabled = false;
-  $("chat").replaceChildren(node("p", "对话已清空，发送一句消息开始试聊", "chat-info"));
+});
+function clearTimers(s) {
+  clearTimeout(s?.napTimer);
+  clearTimeout(s?.jobTimer);
 }
-
-function message(text, mine = false) {
-  const row = node("div", null, mine ? "message me" : "message");
-  const content = node("div", null, "content");
-  row.append(mine ? node("span", "我", "person") : avatar(), content);
-  if (text) content.append(node("div", text, "bubble"));
-  $("chat").append(row);
-  return content;
-}
-
-const collectionTexts = new WeakMap();
-function syncCollections() {
-  const saved = new Set(state.bank[0].map((x) => x.text));
-  for (const btn of $("chat").querySelectorAll(".collect")) {
-    btn.disabled = saved.has(collectionTexts.get(btn));
-    btn.textContent = btn.disabled ? "已收藏" : "＋ 收藏回复";
-  }
-}
-
-function retrievalSummary(meta) {
-  const summary = node("div", null, "retrieval");
-  const routes = meta.routes || {};
-  summary.append(node("div", `词法 ${routes.lexical ?? 0} · 向量 ${routes.vector ?? 0} · 探索 ${routes.exploration ?? 0} · 合并召回 ${meta.recalled ?? 0} 条`));
-  const skipped = node("div", `冷却跳过 ${meta.cooldown_filtered ?? 0} 条 · 去重后可用 ${meta.fresh_count ?? 0} 条`);
-  skipped.title = "跳过本机器人跨群 3 小时内使用过的原话，以及本轮上下文中近期回复过的内容。";
-  summary.append(skipped);
-  summary.append(node("div", `本轮对话 ${meta.context_count ?? 0} 条 · 历史原话候选 ${meta.candidate_count ?? 0} 条`));
-  if (meta.reply_intent) summary.append(node("div", "想表达的意思 · " + meta.reply_intent));
-  if (meta.mood) summary.append(node("div", "期望氛围 · " + meta.mood));
-  if (Array.isArray(meta.queries) && meta.queries.length) {
-    const queries = node("div", null, "tags");
-    queries.append(node("span", "扩展查询"));
-    for (const query of meta.queries) queries.append(node("span", query, "tag sky"));
-    summary.append(queries);
-  }
-  if (meta.vector_error) summary.append(node("div", "向量检索未完成 · " + meta.vector_error, "err"));
-  return summary;
-}
-
-function showReply(action, engine, source, hits = [], meta) {
-  const content = message();
-  let lines = [];
-  if (action.action === "reply") {
-    lines = action.bubbles || [];
-    for (const line of lines) content.append(node("div", line, "bubble"));
-  } else if (action.action === "react") {
-    content.append(node("div", "贴了 QQ 表情 · " + action.emoji, "bubble"));
-  } else if (action.action !== "sticker") {
-    content.append(node("div", "这次没有接话", "bubble"));
-  }
-  if (action.id) {
-    const label = state.bank[1].find((x) => x.id === action.id)?.text || "表情包";
-    content.append(thumbnail(action.id, label), node("div", label, "meta"));
-  }
-  const tags = node("div", null, "tags");
-  tags.append(node("span", engine, engine === "回退本地" ? "tag warm" : "tag"),
-    node("span", "来源 · " + source, "tag sky"));
-  if (lines.length) {
-    const text = lines.join("\n");
-    const collect = button("＋ 收藏回复", () => addBankItem(text), "bare collect");
-    collectionTexts.set(collect, text);
-    tags.append(collect);
-  }
-  content.append(tags);
-  if (action.meta?.speaker) {
-    const context = action.meta.trigger ? " · 前文「" + action.meta.trigger + "」" : " · 独立原话";
-    content.append(node("small", action.meta.speaker + context));
-  }
-  if (meta) content.append(retrievalSummary(meta));
-  if (hits.length) {
-    const details = node("details", null, "hits");
-    details.append(node("summary", "历史候选预览 · Top " + Math.min(5, hits.length)));
-    const box = node("div");
-    hits.slice(0, 5).forEach((hit, i) => {
-      const row = node("div", null, "hit");
-      row.append(node("b", `#${i + 1}  相关分 ${Number(hit.score).toFixed(3)} · ${hit.speaker}`),
-        node("div", hit.trigger ? "前文 · " + hit.trigger : "独立原话（无他人触发语）", "meta"),
-        node("div", hit.reply));
-      box.append(row);
-    });
-    details.append(box);
-    content.append(details);
-  }
-  syncCollections();
-  return lines;
-}
-
-function previewStatic() {
-  const [, fun, how] = prefs();
-  const [question, _replies, key] = scenes[scene];
-  const quotes = state.bank[0].filter((item) => item.on);
-  const variant = key + ["a", "", "b"][fun];
-  const quote = quotes.find((item) => item.id === variant) || quotes.find((item) => item.id === key) || quotes[0];
-  const sticker = state.bank[1].find((item) => item.on);
-  const lines = quote?.text.split("\n") || [];
-  $("chat").replaceChildren(node("p", `内置场景 ${scene + 1} / ${scenes.length} · 随调参预览，不计入试聊`, "chat-info"));
-  message(question, true);
-  if (sticker && (how === 2 || !lines.length)) {
-    showReply({ action: "sticker", id: sticker.id }, "内置示例", "表情包库");
-  } else if (lines.length) {
-    showReply({ action: "reply", bubbles: lines }, "内置示例", "语录库");
-  } else {
-    showReply({ action: "react", emoji: "赞" }, "内置示例", "QQ 表情");
-  }
-}
-
-async function runSim() {
-  const text = $("simInput").value.trim();
-  if (!text) return note("先输入一句试聊消息");
-  if (busy || simPending) return;
-  const seq = panelLoadSeq, turn = ++simSeq;
-  const current = () => seq === panelLoadSeq && turn === simSeq;
-  const useExt = (model || embeddingReady) && $("simUseModel").checked;
-  const chat = $("chat");
-  if (!simHistory.length) chat.replaceChildren();
-  showingScene = false;
-  simPending = true;
-  $("simBtn").disabled = true;
-  $("simInput").value = "";
-  message(text, true);
-  const pending = node("p", "正在思考…", "chat-info");
-  chat.append(pending);
-  chat.scrollTop = chat.scrollHeight;
-  try {
-    const res = await api("simulate", {
-      message: text, scope: scope(), direct: true, history: simHistory.slice(-12),
-      use_model: useExt, allow_external_for_demo: active === "demo" && useExt,
-    });
-    if (!current()) return;
-    pending.remove();
-    const act = res.action || {};
-    const sources = { corpus: "历史原话", corpus_local: "历史原话", quote: "语录库", riff: "临场造梗",
-      sticker: "表情包库", react: "QQ 表情", silent: "保持沉默" };
-    const engine = res.used_model ? "大模型 API" : res.fallback ? "模型未给出有效回复"
-      : res.retrieval_meta?.routes?.vector ? "混合检索 · 本地选句" : "本地检索";
-    const lines = showReply(act, engine, sources[act.source] || sources[act.action] || "其他", res.corpus_hits, res.retrieval_meta);
-    simHistory.push(["本人", text], ...lines.map((line) => ["机器人", line]));
-    simHistory = simHistory.slice(-12);
-    chat.scrollTop = chat.scrollHeight;
-  } catch (e) {
-    if (!current()) return;
-    pending.textContent = "试聊失败 · " + e.message;
-    pending.classList.add("err");
-    if (!$("simInput").value) $("simInput").value = text;
-    chat.scrollTop = chat.scrollHeight;
-  } finally {
-    if (current()) {
-      simPending = false;
-      $("simBtn").disabled = false;
-    }
-  }
-}
-$("simForm").onsubmit = (e) => { e.preventDefault(); runSim(); };
-$("clearSim").onclick = () => clearConversation();
-$("next").onclick = () => {
-  if ((simHistory.length || simPending) && !confirm("切换到内置场景会清空当前试聊，继续吗？")) return;
-  clearConversation(true);
-  scene = (scene + 1) % scenes.length;
-  previewStatic();
-};
-$("simUseModel").onchange = () => {
-  paintPrivacy();
-  // Never forward previously local turns when opting in.
-  if (showingScene) previewStatic();
-  else {
-    clearConversation();
-    note("已切换试聊方式，之前的对话不会作为上下文发送");
-  }
-};
-
-function paintPrivacy() {
-  const available = model || embeddingReady;
-  const external = available && $("simUseModel").checked;
-  $("simModelWrap").hidden = !available;
-  $("simModelLabel").textContent = active === "demo" ? "允许离线示例调用外部模型" : "本次试聊使用外部模型";
-  $("simPrivacy").classList.toggle("external", external);
-  $("simPrivacy").textContent = external
-    ? "使用外部 API 时，对话模型会收到当前消息和最近 12 条试聊上下文（含角色）、最多 200 条候选原话、启用的语录和表情包标签及编号、机器人名称、人物记忆、人设与回复偏好、点名状态、可用动作和表情键。向量检索会提交当前及上一条消息文本。不会发送图片。"
-    : (active === "demo" ? "离线示例默认不外发。" : "") + "试聊仅使用本地检索。" + (available ? "" : "尚未配置对话或向量模型。");
-}
-
-// Each navigation invalidates all work started in the previous view, even for the same ID.
-function resetBotDrafts() {
-  clearInterval(poll);
-  clearNapcat();
-  if ($("webuiDialog").open) $("webuiDialog").close();
-  resetEnrichment();
-  resetMemory();
-  clearTimeout(timer);
-  $("toast").textContent = "";
-  $("code").textContent = "";
-  $("join").hidden = $("retry").hidden = true;
-  active = "";
-  tab = scene = 0;
-  state = baseline = rev = corpus = personaBefore = targetsBefore = undefined;
-  savedLiveReply = savedCollection = undefined;
-  $("collectSummary").textContent = $("collectBadge").textContent = $("liveHint").textContent = "";
-  historyStack = [];
-  recent = [];
-  assets = [];
-  stickerNames.clear();
-  dirty = importing = uploading = filePending = false;
-  lockApp(false);
-  clearConversation();
-  $("simUseModel").checked = false;
-  $("drawer").open = false;
-  $("collectDemo").hidden = true;
-  $("autoCollect").checked = false;
-  $("collectTargets").value = $("add").value = $("persona").value = $("search").value = "";
-  $("stickerFile").value = "";
-  $("stickerUploadBtn").textContent = "上传本地图片";
-  $("apply").textContent = "保存更改";
-  $("refreshGroups").disabled = $("refreshBatches").disabled = $("stickerUploadBtn").disabled = false;
-  for (const id of ["list", "choices", "targetChips", "batchList", "scope"]) $(id).replaceChildren();
-  clearImport();
-}
-
-function navigate(view) {
-  ++panelLoadSeq;
-  hubBusy = $("hub").inert = $("hubActions").inert = false;
-  apiBusy = $("apiForm").inert = false;
-  resetBotDrafts();
-  display(view);
-  window.scrollTo(0, 0);
-  return panelLoadSeq;
-}
-
-function setGroups(groups) {
-  const current = scope();
-  const options = [new Option("全局默认", "0")];
-  for (const [id, name] of Object.entries(groups)) {
-    options.push(new Option(name && name !== id ? name + " · " + id : id, id));
-  }
-  $("scope").replaceChildren(...options);
-  if (Object.hasOwn(groups, current)) $("scope").value = current;
-}
-
-$("refreshGroups").onclick = async () => {
-  const seq = panelLoadSeq;
-  $("refreshGroups").disabled = true;
-  try {
-    const data = await api("state");
-    if (seq !== panelLoadSeq) return;
-    const sc = scope();
-    setGroups(data.groups);
-    if (sc !== scope()) clearConversation(true);
-    paint();
-    note("已刷新群列表，共 " + Object.keys(data.groups).length + " 个群");
-  } catch (e) {
-    if (seq === panelLoadSeq) note(e.message);
-  } finally {
-    if (seq === panelLoadSeq) $("refreshGroups").disabled = false;
-  }
-};
-
-async function openBot(id, name, bot) {
-  if (apiBusy || hubBusy) return note("请等待当前操作完成");
-  const seq = navigate("login");
-  active = id;
-  $("welcome").textContent = "正在打开工作台…";
-  $("explain").textContent = name;
-  try {
-    const data = await api("state");
-    if (seq !== panelLoadSeq) return;
-    installState(data);
-    ({ assets, recent, corpus } = data);
-    memoryTotal = corpus.total_pairs;
-    showMemory(data.persona_memory);
-    if (memoryBuilds.has(id)) updateMemory(true);
-    setGroups(data.groups);
-    $("botnameTitle").textContent = name;
-    $("engine").textContent = (id === "demo" ? "离线示例" : id) + (model ? " · 对话模型已配置" : embeddingReady ? " · 向量模型已配置" : " · 本地检索");
-    $("simUseModel").checked = (model || embeddingReady) && id !== "demo";
-    $("enrichConsentWrap").hidden = id !== "demo";
-    $("doCards").checked = model || !embeddingReady;
-    $("doVectors").checked = !model && embeddingReady;
-    clearConversation(true);
-    paintPrivacy();
-    display("app");
-    if (bot && id !== "demo") syncNapcat([bot], $("botNapcat"));
-    paint();
-  } catch (e) {
-    if (seq === panelLoadSeq) {
-      showHub();
-      note(e.message);
-    }
-  }
-}
-
-$("home").onclick = () => {
-  if (busy || importing || (dirty && !confirm("有未保存的更改，确定放弃并返回控制台吗？"))) return;
-  showHub();
-};
-$("demo").onclick = () => openBot("demo", "离线沙盒");
-
-// Hub and connection setup.
-let wsMode = "ws_client";
-const addresses = { ws_client: "ws://127.0.0.1:3001", ws_server: "ws://127.0.0.1:3002/onebot" };
-function chooseMode(mode) {
-  if (wsMode !== mode) addresses[wsMode] = $("wsurl").value;
-  wsMode = mode;
-  const reverse = mode === "ws_server";
-  for (const b of $("mode").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.mode === mode);
-  $("wsurl").value = addresses[mode];
-  $("wsLabel").textContent = reverse ? "本机监听地址（ws://）" : "NapCat WebSocket 地址";
-  $("wsGuide").textContent = reverse
-    ? "在 NapCat 新建 WebSocket 客户端，填入下方监听地址和相同的 Token。非本机监听需至少 8 位 Token。"
-    : "在 NapCat 启用 WebSocket 服务器，将它的地址和 Token 填到下方。建议仅在本机监听。";
-  $("wsExample").textContent = reverse ? "NapCat → 工作台 · ws://127.0.0.1:3002/onebot" : "工作台 → NapCat · ws://127.0.0.1:3001";
-}
-for (const b of $("mode").querySelectorAll("button")) b.onclick = () => chooseMode(b.dataset.mode);
-chooseMode(wsMode);
-$("goConnect").onclick = () => {
-  $("setup").scrollIntoView({ block: "start" });
-  $("botid").focus({ preventScroll: true });
-};
-
-function paintApi(config) {
-  model = config.ready;
-  embeddingReady = config.embedding_ready;
-  $("model").textContent = model || embeddingReady ? "模型已配置" : "本地检索";
-  $("model").className = model || embeddingReady ? "tag dot" : "tag dot neutral";
-  $("apiBadge").textContent = [model ? "对话已配置" : "未配置对话", config.vision_ready && "识图已启用",
-    embeddingReady ? "向量已启用" : "向量未启用"].filter(Boolean).join(" · ");
-  $("apiBadge").className = model || embeddingReady ? "tag" : "tag neutral";
-  if (apiDirty || apiBusy) return;
-  $("apiBase").value = config.base_url;
-  $("apiModel").value = config.chat_model;
-  $("apiVision").value = config.vision_model;
-  $("apiEmbedding").value = config.embedding_model || "";
-  $("apiKeyHint").textContent = config.has_api_key ? "已设置 " + config.api_key_masked : "未设置";
-  $("apiKey").value = "";
-  $("clearKey").checked = $("apiKey").disabled = $("testApi").disabled = false;
+function navigate(view, id = "") {
+  clearTimers(session);
+  session?.controller.abort();
+  session?.observer?.disconnect();
+  const s = { view, id, seq: ++panelLoadSeq, controller: new AbortController(),
+    path: "bots/" + encodeURIComponent(id), tab: "rules", napSeq: 0, jobSeq: 0, turn: 0,
+    fileSeq: 0, previewSeq: 0, corpusSeq: 0, images: new Map(), names: new Map() };
+  session = s;
+  menu(false);
+  $("botView").replaceWith(workspaceTemplate.cloneNode(true));
+  $("apiForm").reset();
+  apiDirty = false;
   $("apiDraft").textContent = "";
+  feedback("apiMsg");
+  $("shared").hidden = view !== "api";
+  $("launch").hidden = view !== "empty";
+  $("problem").hidden = $("savebar").hidden = $("roleActions").hidden = true;
+  $("roleTitle").textContent = view === "api" ? "全局设置" : "Relic";
+  $("identity").textContent = view === "api" ? "适用于所有角色" : view === "empty" ? "纯原话记忆体控制台" : "正在加载角色…";
+  $("toast").textContent = "";
+  window.scrollTo(0, 0);
+  renderRoles();
+  return s;
+}
+function problem(text, retry) {
+  $("problem").hidden = false;
+  $("problem").replaceChildren(node("span", text + "  "), button("重试", () => {
+    authCancelled = false;
+    retry();
+  }, "thin"));
+}
+const tone = (bot) => bot.connected ? "good" : bot.active ? "warn" : "";
+function renderRoles() {
+  $("roleCount").textContent = String(bots.length).padStart(2, "0");
+  $("models").setAttribute("aria-current", session?.view === "api");
+  $("modelDot").className = config.ready ? "dot good" : "dot";
+  const rows = bots.map((bot) => {
+    const role = button(null, () => selectRole(bot.bot_id), "role");
+    role.setAttribute("aria-current", session?.id === bot.bot_id);
+    role.title = bot.name + " · " + bot.status;
+    const info = node("div", null, "grow");
+    info.append(node("strong", bot.name), node("small", bot.self_id ? "QQ " + bot.self_id : "QQ 待识别", "num"),
+      node("small", format(bot.enabled_group_count) + " 个群 · " + format(bot.corpus_total) + " 条语料"));
+    role.append(node("span", first(bot.name), "avatar"), info, dot(tone(bot)));
+    return role;
+  });
+  $("roles").replaceChildren(...rows);
+}
+function header(s) {
+  const bot = s.bot;
+  $("roleTitle").textContent = bot.name;
+  $("identity").replaceChildren(dot(tone(bot)), node("span", [bot.status, bot.self_id ? "QQ " + bot.self_id : "QQ 待识别", s.id].join(" · ")));
+  $("toggleBot").textContent = bot.active ? "暂停连接" : "启动连接";
+}
+function patchRole(s, patch) {
+  overviewSeq++;
+  Object.assign(s.bot, patch);
+  const item = bots.find((b) => b.bot_id === s.id);
+  if (item) Object.assign(item, patch);
+  header(s);
+  renderRoles();
+}
+async function overview(preferredId) {
+  clearTimeout(overviewTimer);
+  const ticket = ++overviewSeq;
+  try {
+    const result = await request("overview");
+    if (ticket !== overviewSeq) return;
+    const changed = JSON.stringify(result.bots) !== JSON.stringify(bots);
+    bots = result.bots;
+    config = result.api;
+    $("version").textContent = "v" + result.version;
+    $("serverDot").className = "dot good";
+    $("serverState").textContent = "服务在线";
+    $("modelDot").className = config.ready ? "dot good" : "dot";
+    if (changed) renderRoles();
+    if (preferredId || !session || (session.view === "empty" && bots.length)) {
+      if (bots.length) selectRole(preferredId || bots[0].bot_id, true);
+      else navigate("empty");
+    } else if (session.view === "api" && !apiDirty && !apiBusy) {
+      paintConfig(config);
+    } else if (session.bot) {
+      const bot = bots.find((item) => item.bot_id === session.id);
+      if (bot) {
+        Object.assign(session.bot, bot);
+        header(session);
+        paintMemoryControls(session);
+        updateJobControls(session);
+      } else {
+        problem("当前角色已被移除。", () => bots.length ? selectRole(bots[0].bot_id) : navigate("empty"));
+      }
+    }
+  } catch (e) {
+    if (ticket !== overviewSeq) return;
+    $("serverDot").className = "dot warn";
+    $("serverState").textContent = "连接中断";
+    if (!session || authCancelled) problem(e.message, () => overview(preferredId));
+  } finally {
+    if (!authCancelled) {
+      clearTimeout(overviewTimer);
+      overviewTimer = setTimeout(() => overview(), 8000);
+    }
+  }
+}
+async function selectRole(id, force = false) {
+  if (!force && id === session?.id && session?.bot) return menu(false);
+  if (!force && !canLeave()) return;
+  const s = navigate("role", id);
+  try {
+    const data = await botApi(s, "/state");
+    if (!current(s)) return;
+    Object.assign(s, data);
+    s.saved = structuredClone(data.state);
+    s.rooms = new Map(Object.entries(data.groups));
+    $("botView").hidden = $("roleActions").hidden = false;
+    header(s);
+    initConnection(s);
+    initRules(s);
+    initMemory(s);
+    initStickers(s);
+    initChat(s);
+    initNapcat(s);
+    document.querySelectorAll("[data-tab]").forEach((b) => { b.onclick = () => showTab(s, b.dataset.tab); });
+    showTab(s, "rules");
+  } catch (e) {
+    if (current(s)) problem(e.message, () => selectRole(id, true));
+  }
+}
+function showTab(s, tab) {
+  s.tab = tab;
+  for (const b of document.querySelectorAll("[data-tab]")) {
+    const selected = b.dataset.tab === tab;
+    b.setAttribute("aria-current", selected);
+    $(b.dataset.tab).hidden = !selected;
+  }
+  if (tab === "memory") refreshJob(s);
+  if (tab === "stickers") paintStickers(s);
+  if (tab === "sandbox") {
+    $("chat").scrollTop = $("chat").scrollHeight;
+    chatHint(s);
+  }
 }
 
+// Shared model configuration. Overview polling updates saved values only when clean.
+function paintConfig(api) {
+  if (apiDirty || apiBusy) return;
+  $("apiBase").value = api.base_url;
+  $("apiModel").value = api.chat_model;
+  $("apiVision").value = api.vision_model;
+  $("apiEmbedding").value = api.embedding_model;
+  $("keyHint").textContent = api.has_api_key ? " · " + api.api_key_masked : " · 未设置";
+  $("apiKey").value = "";
+  $("testApi").disabled = $("apiKey").disabled = $("clearKey").checked = false;
+  const ready = [api.ready && "对话", api.vision_ready && "识图", api.embedding_ready && "向量"].filter(Boolean);
+  badge("apiBadge", ready.length ? ready.join(" · ") + " 已配置" : "尚未配置", ready.length ? "good" : "");
+}
+$("models").onclick = () => {
+  if (session?.view === "api") return menu(false);
+  if (!canLeave()) return;
+  const s = navigate("api");
+  run(s, $("apiForm"), "apiMsg", async () => {
+    config = await request("api-config", { scope: s });
+    paintConfig(config);
+  });
+};
 $("apiForm").oninput = () => {
   apiDirty = true;
-  $("apiDraft").textContent = "有未保存的配置";
-  $("apiKey").disabled = $("testApi").disabled = $("clearKey").checked;
-  feedback("apiMsg", "");
+  $("apiDraft").textContent = "尚未保存";
+  $("testApi").disabled = $("apiKey").disabled = $("clearKey").checked;
+  feedback("apiMsg");
 };
-
-async function submitApi(test) {
-  if (apiBusy || hubBusy) return;
-  const seq = panelLoadSeq;
-  const body = {
-    base_url: $("apiBase").value.trim(), chat_model: $("apiModel").value.trim(),
-    embedding_model: $("apiEmbedding").value.trim(),
-    vision_model: $("apiVision").value.trim(), clear_key: $("clearKey").checked,
-    api_key: $("clearKey").checked ? "" : $("apiKey").value.trim(),
-  };
-  if (test && (!body.base_url || !body.chat_model || body.clear_key)) {
-    return feedback("apiMsg", "请填写 Base URL 和对话模型，并取消清空 Key。", "err");
+async function modelAction(test) {
+  if (apiBusy) return;
+  const s = session;
+  const body = { base_url: $("apiBase").value.trim(), api_key: $("apiKey").value.trim(), chat_model: $("apiModel").value.trim() };
+  if (test && (!body.base_url || !body.chat_model)) return feedback("apiMsg", "请填写接口地址和对话模型。", "err");
+  if (!test) {
+    Object.assign(body, { vision_model: $("apiVision").value.trim(), embedding_model: $("apiEmbedding").value.trim(), clear_key: $("clearKey").checked });
+    if (body.clear_key) body.api_key = "";
+    if (config.has_api_key && (body.clear_key || (!body.base_url && !body.api_key)) && !confirm("将清空所有角色共用的 API Key，继续吗？")) return;
   }
-  if (!test && (body.clear_key || (!body.base_url && !body.api_key)) &&
-      !confirm("此操作将清空所有机器人共用的 API Key，继续吗？")) return;
   apiBusy = true;
-  $("apiForm").inert = true;
-  feedback("apiMsg", test ? "正在测试连接…" : "正在保存…");
-  try {
-    const result = await request(test ? "api-config/test" : "api-config", body);
-    if (seq !== panelLoadSeq) return;
+  await run(s, $("apiForm"), "apiMsg", async () => {
+    feedback("apiMsg", test ? "正在测试连接…" : "正在保存…");
+    const result = await request(test ? "api-config/test" : "api-config", { body, scope: s });
     if (test) {
-      feedback("apiMsg", result.ok ? `连接成功 · ${result.latency_ms} ms · ${result.reply || "无返回内容"}` : "连接失败", result.ok ? "ok" : "err");
+      feedback("apiMsg", result.ok ? `连接成功 · ${result.latency_ms} ms · ${result.reply || "无返回文本"}` : "模型连接失败", result.ok ? "good" : "err");
     } else {
-      hubRequest++;
+      overviewSeq++;
+      config = result.api;
       apiDirty = apiBusy = false;
-      paintApi(result.api);
-      feedback("apiMsg", body.clear_key ? "Key 已清空，配置已生效" : "配置已保存，下一次模型调用生效", "ok");
+      $("apiDraft").textContent = "";
+      paintConfig(config);
+      renderRoles();
+      feedback("apiMsg", "模型配置已更新，所有角色下次调用时生效。", "good");
     }
-  } catch (e) {
-    if (seq === panelLoadSeq) feedback("apiMsg", e.message, "err");
-  } finally {
-    if (seq === panelLoadSeq) {
-      apiBusy = false;
-      $("apiForm").inert = false;
-    }
-  }
+  });
+  apiBusy = false;
 }
-$("apiForm").onsubmit = (e) => { e.preventDefault(); submitApi(false); };
-$("testApi").onclick = () => submitApi(true);
+onSubmit("apiForm", () => modelAction(false));
+$("testApi").onclick = () => modelAction(true);
 
-// Keep login polling independent of the five-second robot list refresh.
-const napcatCards = new Map();
-function removeNapcat(id) {
-  const entry = napcatCards.get(id);
-  if (!entry) return;
-  clearTimeout(entry.timer);
-  entry.card.remove();
-  napcatCards.delete(id);
+// Creating and editing use the same forward WebSocket contract.
+$("newFields").append($("connectionFields").content.cloneNode(true));
+$("newRole").onclick = $("firstRole").onclick = () => {
+  menu(false);
+  $("newForm").reset();
+  feedback("newMsg");
+  $("create").showModal();
+};
+$("cancelNew").onclick = () => $("create").close();
+$("create").oncancel = (e) => { if (creating) e.preventDefault(); };
+$("create").onclose = () => $("newForm").reset();
+function validateConnection(body) {
+  if (!/^[a-z0-9][a-z0-9_-]{1,47}$/i.test(body.bot_id)) throw Error("角色 ID 须以字母或数字开头，长度为 2–48 位。");
+  if (!body.name) throw Error("请填写角色名称。");
+  if (body.webui_token && !body.webui_url) throw Error("请一并填写 WebUI 地址。");
 }
-
-function clearNapcat() {
-  for (const id of napcatCards.keys()) removeNapcat(id);
-}
-
-function syncNapcat(bots, container) {
-  const configured = bots.filter((bot) => bot.bot_id !== "demo" && bot.webui_url);
-  for (const [id, entry] of napcatCards) {
-    const current = configured.find((bot) => bot.bot_id === id);
-    if (!current || current.webui_url !== entry.url || current.has_webui_token !== entry.hasToken) removeNapcat(id);
-  }
-  for (const bot of configured) {
-    const id = bot.bot_id;
-    const label = "NapCat 登录 · " + bot.name;
-    if (napcatCards.has(id)) {
-      napcatCards.get(id).title.textContent = label;
-      continue;
-    }
-    const card = node("article", null, "panel nap-card");
-    const heading = node("div", null, "row wrap");
-    const title = node("h3", label);
-    const info = node("div", null, "tags");
-    const badge = node("span", "检查 QQ 状态中…", "tag dot neutral");
-    badge.setAttribute("role", "status");
-    const login = node("div", null, "nap-login");
-    login.hidden = true;
-    const errors = node("p", null, "feedback err");
-    errors.setAttribute("role", "status");
-    const refresh = button("刷新状态", () => queryNapcat(entry), "bare");
-    const entry = { id, card, title, badge, login, errors, refresh, url: bot.webui_url,
-      hasToken: bot.has_webui_token, seq: panelLoadSeq, request: 0, online: false };
-    info.append(title, badge);
-    heading.append(info, refresh);
-    card.append(heading, login, errors);
-    container.append(card);
-    napcatCards.set(id, entry);
-    queryNapcat(entry);
-  }
-}
-
-function paintNapcat(entry, data) {
-  const { card, badge, login, errors } = entry;
-  const online = data.online === true || data.state === "online";
-  entry.online = online;
-  const identity = [data.nickname, data.uin && "(" + data.uin + ")"].filter(Boolean).join(" ");
-  const labels = { waiting_qr: "等待扫码", offline: "QQ 离线", unreachable: "无法连接 NapCat", unconfigured: "未配置 WebUI" };
-  badge.textContent = online ? "QQ 在线" + (identity ? " · " + identity : "") : labels[data.state] || "QQ 离线";
-  badge.className = online ? "tag dot" : "tag dot warm";
-  card.classList.toggle("waiting", !online);
-  const warnings = [data.login_error, ...(Array.isArray(data.errors) ? data.errors : [])].filter(Boolean);
-  errors.textContent = warnings.join(" · ");
-  login.hidden = online;
-  if (online) {
-    login.replaceChildren();
-    entry.loginKey = null;
-    return;
-  }
-  // Only accept the base64 image types returned by the local QR renderer.
-  const uri = data.qrcode_data_uri;
-  const qr = typeof uri === "string" && /^data:image\/(?:svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(uri) ? uri : "";
-  const accounts = Array.isArray(data.quick_accounts) ? data.quick_accounts : [];
-  const key = JSON.stringify([qr, accounts, data.state]);
-  if (key === entry.loginKey) return;
-  entry.loginKey = key;
-  login.replaceChildren();
-  if (qr) {
-    const img = node("img", null, "nap-qr");
-    img.alt = "NapCat QQ 登录二维码";
-    img.src = qr;
-    login.append(img);
-  }
-  const body = node("div", null, "grow");
-  body.append(node("b", qr ? "用手机 QQ 扫码登录" : "暂未获取到登录二维码"),
-    node("p", qr ? "请用机器人对应的 QQ 扫码并在手机上确认。请勿转发二维码。"
-      : "请检查 NapCat 是否运行、WebUI 地址和 Token 是否正确。页面将自动重试。", "meta"));
-  const actions = node("div", null, "actions");
-  actions.append(button("刷新二维码", () => queryNapcat(entry, "refresh-qr"), "primary"));
-  body.append(actions);
-  if (accounts.length) {
-    const quick = node("div", null, "actions");
-    quick.append(node("small", "快速登录"));
-    for (const account of accounts) {
-      const uin = String(account.uin);
-      if (!/^[1-9][0-9]{4,14}$/.test(uin)) continue;
-      const label = account.nickName ? account.nickName + " (" + uin + ")" : uin;
-      quick.append(button(label, () => queryNapcat(entry, "quick-login", uin), "chip"));
-    }
-    body.append(quick);
-  }
-  login.append(body);
-}
-
-async function queryNapcat(entry, action = "status", uin) {
-  const attached = () => entry.seq === panelLoadSeq && napcatCards.get(entry.id) === entry;
-  if (!attached() || entry.mutating) return;
-  const ticket = ++entry.request;
-  const current = () => attached() && ticket === entry.request;
-  clearTimeout(entry.timer);
-  entry.mutating = action !== "status";
-  entry.refresh.disabled = true;
-  entry.login.inert = entry.mutating;
-  if (entry.mutating) entry.badge.textContent = uin ? "正在快速登录…" : "正在刷新二维码…";
+onSubmit("newForm", async () => {
+  if (creating || !canLeave()) return;
+  creating = true;
+  $("newForm").inert = true;
   try {
-    const body = action === "status" ? undefined : uin ? { uin } : {};
-    let data = await api("napcat/" + action, body, entry.id);
-    if (!current()) return;
-    if (action === "quick-login") {
-      note("已请求登录 QQ " + uin + "，正在检查状态");
-      data = await api("napcat/status", undefined, entry.id);
-      if (!current()) return;
-    }
-    paintNapcat(entry, data);
+    const body = formData("newForm");
+    validateConnection(body);
+    const latest = await request("overview");
+    if (latest.bots.some((b) => b.bot_id === body.bot_id.toLowerCase())) throw Error("此角色 ID 已存在，请换一个 ID。");
+    const result = await request("bots", { body });
+    $("create").close();
+    await overview(result.bot_id);
   } catch (e) {
-    if (!current()) return;
-    entry.online = false;
-    entry.badge.className = "tag dot warm";
-    entry.badge.textContent = action === "quick-login" ? "快速登录失败" : "状态待确认";
-    entry.errors.textContent = e.message;
+    feedback("newMsg", e.message, "err");
   } finally {
-    if (current()) {
-      entry.mutating = entry.refresh.disabled = entry.login.inert = false;
-      entry.timer = setTimeout(() => queryNapcat(entry), entry.online ? 30000 : 4000);
-    }
+    creating = $("newForm").inert = false;
   }
-}
-
-window.addEventListener("pagehide", clearNapcat);
-window.addEventListener("pageshow", (e) => {
-  if (!e.persisted || !cardsSnapshot) return;
-  const bots = JSON.parse(cardsSnapshot);
-  if (!$("hub").hidden) syncNapcat(bots, $("hubNapcat"));
-  else if (!$("app").hidden) syncNapcat(bots.filter((bot) => bot.bot_id === active), $("botNapcat"));
 });
-
-function editWebui(bot) {
-  const dialog = $("webuiDialog");
-  const form = $("webuiForm");
-  const seq = panelLoadSeq;
-  form.reset();
-  form.inert = $("editWebuiToken").disabled = false;
-  $("webuiTitle").textContent = "NapCat WebUI · " + bot.name;
-  $("editWebuiUrl").value = bot.webui_url || "";
-  $("webuiTokenHint").textContent = bot.has_webui_token ? "已设置" : "未设置";
-  feedback("webuiError", "");
-  $("webuiClear").onchange = (e) => { $("editWebuiToken").disabled = e.target.checked; };
-  $("webuiCancel").onclick = () => dialog.close();
-  dialog.oncancel = (e) => { if (form.inert) e.preventDefault(); };
-  dialog.onclose = () => form.reset();
-  form.onsubmit = async (e) => {
-    e.preventDefault();
-    if (form.inert || seq !== panelLoadSeq) return;
-    const body = { webui_url: $("editWebuiUrl").value.trim(), clear_token: $("webuiClear").checked,
-      webui_token: $("webuiClear").checked ? "" : $("editWebuiToken").value.trim() };
-    if (!body.webui_url && body.webui_token) return feedback("webuiError", "请同时填写 WebUI 地址。", "err");
-    if (!body.webui_url && bot.webui_url && !confirm("确定移除扫码登录配置和已保存的 WebUI Token 吗？")) return;
-    form.inert = true;
-    feedback("webuiError", "正在保存…");
-    try {
-      await api("napcat/config", body, bot.bot_id);
-      if (seq !== panelLoadSeq) return;
-      removeNapcat(bot.bot_id);
-      dialog.close();
-      note("WebUI 配置已保存");
-      refreshHub();
-    } catch (error) {
-      if (seq === panelLoadSeq) feedback("webuiError", error.message, "err");
-    } finally {
-      if (seq === panelLoadSeq) form.inert = false;
-    }
-  };
-  dialog.showModal();
+function fillWeb(s) {
+  const fields = $("webForm").elements;
+  fields.webui_url.value = s.bot.webui_url || "";
+  fields.webui_token.value = "";
+  fields.webui_token.placeholder = s.bot.has_webui_token ? "已设置，留空保留" : "选填";
+  fields.webui_token.disabled = $("clearWeb").checked = false;
+  s.webDirty = false;
 }
-
-function renderCards(bots) {
-  syncNapcat(bots, $("hubNapcat"));
-  const snapshot = JSON.stringify(bots);
-  if (snapshot === cardsSnapshot) return;
-  cardsSnapshot = snapshot;
-  const online = bots.filter((b) => b.active && b.status === "已连接").length;
-  $("botCount").textContent = `已接入 ${bots.length} 个机器人 · ${online} 个 WS 已连接`;
-  const cards = $("cards");
-  cards.replaceChildren();
-  if (!bots.length) {
-    const empty = node("div", null, "empty panel");
-    empty.append(avatar(1), node("h3", "还没有接入机器人"), node("p", "从下方连接 NapCat，或先在离线沙盒里试聊。"));
-    cards.append(empty);
-  }
-  bots.forEach((bot, index) => {
-    const { bot_id: id, name, bound, status } = bot;
-    const card = node("article", null, "bot-card panel");
-    const title = node("div", null, "flex");
-    const info = node("div", null, "grow");
-    const top = node("div", null, "tags");
-    const tone = !bot.active ? " neutral" : status === "已连接" ? "" : " warm";
-    top.append(node("h3", name), node("span", status, "tag dot" + tone));
-    info.append(top, node("p", (bot.self_id ? "QQ " + bot.self_id : "QQ 待识别") + " · " + id, "meta"));
-    title.append(avatar(index), info);
-    const connection = node("div", null, "connection");
-    const tags = node("div", null, "tags");
-    tags.append(node("span", bot.mode === "ws_server" ? "反向 WS" : "正向 WS", "tag sky"),
-      node("span", bound ? "已绑定 · " + bot.owner : "待绑定", bound ? "tag" : "tag warm"),
-      button(bot.webui_url ? "WebUI 设置" : "配置扫码登录", () => editWebui(bot), "bare nap-settings"));
-    connection.append(tags, node("p", bot.ws_url, "meta endpoint"));
-    const actions = node("div", null, "actions");
-    actions.append(button("调调味", () => openBot(id, name, bot), "primary"));
-    if (!bound) {
-      const pair = button("去绑定", () => beginPair(bot));
-      pair.disabled = !bot.active;
-      pair.title = bot.active ? "生成私聊绑定指令" : "请先启动机器人";
-      actions.append(pair);
-    }
-    const toggle = (enabled) => hubMutation(() => api("switch", { enabled }, id), enabled ? "正在连接" : "已暂停");
-    actions.append(button(bot.active ? "暂停" : "启动", () => toggle(!bot.active)));
-    if (bot.active) actions.append(button("重连", () => toggle(true), "bare"));
-    actions.append(button("删除", () => {
-      if (confirm(`确定停止并删除「${name}」的接入配置？本地语料和设置会保留。`)) {
-        hubMutation(() => api("delete", {}, id), "已删除接入配置");
-      }
-    }, "bare danger"));
-    card.append(title, connection, actions);
-    cards.append(card);
+function fillConnection(s) {
+  const fields = $("editForm").elements;
+  for (const key of ["bot_id","name","ws_url","http_url","self_id","owner","webui_url"]) fields[key].value = s.bot[key] || "";
+  fields.bot_id.readOnly = true;
+  fields.self_id.readOnly = !!s.bot.self_id;
+  fields.webui_token.value = fields.access_token.value = "";
+  fields.access_token.placeholder = s.bot.has_token ? "已设置，留空保留" : "选填";
+  fields.webui_token.placeholder = s.bot.has_webui_token ? "已设置，留空保留" : "选填";
+  s.connectionDirty = false;
+}
+function initConnection(s) {
+  $("editFields").append($("connectionFields").content.cloneNode(true));
+  fillConnection(s);
+  $("discardConnection").onclick = () => { fillConnection(s); feedback("editMsg"); };
+  $("editForm").oninput = () => { s.connectionDirty = true; };
+  $("toggleBot").disabled = false;
+  $("toggleBot").onclick = () => run(s, $("toggleBot"), null, async () => {
+    const enabled = !s.bot.active;
+    await botApi(s, "/switch", { enabled });
+    patchRole(s, { active: enabled, connected: false, status: enabled ? "连接中" : "已暂停" });
+    toast(enabled ? "已启动连接" : "连接已暂停");
+    refreshNap(s);
+    refreshJob(s);
   });
+  onSubmit("editForm", () => run(s, $("editForm"), "editMsg", async () => {
+    const body = formData("editForm");
+    validateConnection(body);
+    if (s.webDirty) throw Error("顶部 WebUI 设置还有草稿，请先保存或放弃。");
+    if (s.bot.webui_url && !body.webui_url) throw Error("如需移除 WebUI，请在顶部 WebUI 设置中清空地址并保存。");
+    if (s.bot.owner && !body.owner && !confirm("保存后将清除管理员 QQ，继续吗？")) return;
+    await request("bots", { body, scope: s });
+    const { bot } = await botApi(s, "/state");
+    patchRole(s, bot);
+    fillConnection(s);
+    fillWeb(s);
+    refreshNap(s);
+    feedback("editMsg", "连接配置已更新，正在重新连接。", "good");
+  }));
+  $("deleteRole").onclick = () => {
+    if (!confirm(`删除角色「${s.bot.name}」并停止连接？未保存的设置会丢失，本地数据目录仍会保留。`)) return;
+    run(s, $("editForm"), "editMsg", async () => {
+      await botApi(s, "", {}, "DELETE");
+      bots = bots.filter((b) => b.bot_id !== s.id);
+      navigate("empty");
+      await overview();
+    });
+  };
 }
 
-async function refreshHub() {
-  if (hubBusy) return;
-  const seq = panelLoadSeq, ticket = ++hubRequest;
-  try {
-    const result = await request("bots");
-    if (seq !== panelLoadSeq || ticket !== hubRequest) return;
-    paintApi(result.api);
-    renderCards(result.bots);
-    feedback("hubStatus", "");
-  } catch (e) {
-    if (seq !== panelLoadSeq || ticket !== hubRequest) return;
-    if (!cardsSnapshot) showLogin(e.message);
-    else feedback("hubStatus", e.message, "err");
+function initNapcat(s) {
+  fillWeb(s);
+  $("discardWeb").onclick = () => { fillWeb(s); feedback("webMsg"); };
+  $("webToggle").onclick = () => {
+    $("webForm").hidden = !$("webForm").hidden;
+    $("webToggle").setAttribute("aria-expanded", !$("webForm").hidden);
+  };
+  $("webForm").oninput = () => {
+    s.webDirty = true;
+    $("webForm").elements.webui_token.disabled = $("clearWeb").checked;
+  };
+  onSubmit("webForm", () => run(s, $("webForm"), "webMsg", async () => {
+    const body = formData("webForm");
+    body.clear_token = $("clearWeb").checked;
+    body.webui_token ||= "";
+    const edit = $("editForm").elements;
+    if (s.connectionDirty && (edit.webui_url.value !== s.bot.webui_url || edit.webui_token.value)) {
+      throw Error("连接设置中也有 WebUI 修改，请先重置其中一处。");
+    }
+    if (body.webui_token && !body.webui_url) throw Error("请输入 WebUI 地址。");
+    if (!body.webui_url && s.bot.webui_url && !confirm("确定移除 WebUI 地址和已保存的令牌？")) return;
+    const result = await botApi(s, "/napcat/config", body);
+    patchRole(s, { webui_url: result.webui_url, has_webui_token: result.has_webui_token });
+    fillWeb(s);
+    const fields = $("editForm").elements;
+    fields.webui_url.value = result.webui_url;
+    fields.webui_token.value = "";
+    fields.webui_token.placeholder = result.has_webui_token ? "已设置，留空保留" : "选填";
+    feedback("webMsg", "WebUI 配置已保存。", "good");
+    refreshNap(s);
+  }));
+  $("refreshNap").onclick = () => refreshNap(s);
+  $("refreshQr").onclick = () => refreshNap(s, "refresh-qr");
+  refreshNap(s);
+}
+function showNap(s, data) {
+  const online = data.online || data.state === "online";
+  const identity = [data.nickname, data.uin && "(" + data.uin + ")"].filter(Boolean).join(" ");
+  const names = { unconfigured: "未配置登录检测", unreachable: "暂时无法连接", waiting_qr: "等待扫码", offline: "QQ 离线" };
+  const label = online ? "QQ 在线" + (identity ? " · " + identity : "") : names[data.state] || "检查中";
+  const kind = online ? "good" : data.configured ? "warn" : "";
+  badge("napState", label, kind);
+  $("napState").prepend(dot(kind));
+  const login = $("napLogin");
+  login.hidden = online || !data.has_webui;
+  const img = $("qr");
+  const uri = data.qrcode_data_uri || "";
+  img.hidden = login.hidden || !/^data:image\/(?:svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(uri);
+  if (img.hidden) img.removeAttribute("src");
+  else if (img.getAttribute("src") !== uri) img.src = uri;
+  $("qrTitle").textContent = img.hidden ? "暂未获取到二维码，请检查 WebUI 配置" : "扫码登录 QQ";
+  feedback("napError", [data.login_error, ...(data.errors || [])].filter(Boolean).join(" · "), "err");
+  const accounts = login.hidden ? [] : data.quick_accounts || [];
+  if (JSON.stringify(accounts) !== s.quickKey) {
+    s.quickKey = JSON.stringify(accounts);
+    $("quickLogins").replaceChildren();
+    if (accounts.length) $("quickLogins").append(node("small", "快速登录"));
+    for (const a of accounts) {
+      if (!qq.test(a.uin)) continue;
+      $("quickLogins").append(button([a.nickName, a.uin].filter(Boolean).join(" · "),
+        () => refreshNap(s, "quick-login", String(a.uin)), "chip"));
+    }
   }
 }
-
-function showHub() {
-  navigate("hub");
-  refreshHub();
-  poll = setInterval(refreshHub, 5000);
-}
-
-async function hubMutation(fn, success, errorId = "hubStatus") {
-  if (hubBusy || apiBusy) return note("请等待当前操作完成");
-  const seq = panelLoadSeq;
-  hubRequest++;
-  hubBusy = $("hub").inert = $("hubActions").inert = true;
-  feedback(errorId, "");
+async function refreshNap(s, action = "status", uin) {
+  if (!current(s) || s.napBusy) return;
+  clearTimeout(s.napTimer);
+  const ticket = ++s.napSeq;
+  const valid = () => current(s) && ticket === s.napSeq;
+  let delay = 4000;
+  $("refreshNap").disabled = true;
+  s.napBusy = $("napLogin").inert = action !== "status";
   try {
-    await fn();
-    if (seq !== panelLoadSeq) return;
-    note(success);
-    hubBusy = false;
-    refreshHub();
+    let data = await botApi(s, "/napcat/" + action, action === "status" ? undefined : uin ? { uin } : {});
+    if (!valid()) return;
+    if (action === "quick-login") {
+      toast("已请求快速登录 " + uin);
+      data = await botApi(s, "/napcat/status");
+      if (!valid()) return;
+    }
+    showNap(s, data);
+    if (data.online || !data.configured) delay = 30000;
   } catch (e) {
-    if (seq === panelLoadSeq) feedback(errorId, e.message, "err");
-  } finally {
-    if (seq === panelLoadSeq) hubBusy = $("hub").inert = $("hubActions").inert = false;
-  }
-}
-
-$("form").onsubmit = (e) => {
-  e.preventDefault();
-  const body = {
-    bot_id: $("botid").value.trim(), name: $("botname").value.trim(), mode: wsMode,
-    ws_url: $("wsurl").value.trim(), http_url: $("httpurl").value.trim(),
-    webui_url: $("webuiUrl").value.trim(), webui_token: $("webuiToken").value.trim(),
-    owner: $("ownerqq").value.trim(), self_id: $("selfid").value.trim(), access_token: $("token").value,
-  };
-  if (!body.bot_id && !body.self_id) return feedback("error", "请填写机器人 ID 或高级选项里的机器人 QQ 号", "err");
-  if (body.webui_token && !body.webui_url) return feedback("error", "填写 WebUI Token 时请同时指定 WebUI 地址。", "err");
-  const id = body.bot_id.toLowerCase() || "qq_" + body.self_id;
-  if (cardsSnapshot && JSON.parse(cardsSnapshot).some((b) => b.bot_id === id) &&
-      !confirm("将更新 " + id + " 的连接配置并重连，继续吗？")) return;
-  const seq = panelLoadSeq;
-  hubMutation(async () => {
-    const result = await request("connect", body);
-    if (seq !== panelLoadSeq) return;
-    removeNapcat(result.bot_id);
-    $("form").reset();
-    chooseMode(wsMode);
-    window.scrollTo(0, 0);
-  }, "已保存，正在连接", "error");
-};
-
-function beginPair(bot) {
-  if (apiBusy || hubBusy) return note("请等待当前操作完成");
-  const seq = navigate("login");
-  $("welcome").textContent = "绑定主人 QQ";
-  $("explain").textContent = "指令仅限本人使用，5 分钟内有效。";
-  $("join").hidden = false;
-  $("connection").textContent = bot.name + " · " + bot.status;
-  const renew = async () => {
-    $("copy").disabled = $("renew").disabled = true;
-    $("code").textContent = "正在生成…";
-    $("waiting").textContent = "";
-    try {
-      const result = await api("pair", {}, bot.bot_id);
-      if (seq !== panelLoadSeq) return;
-      $("code").textContent = "绑定后台 " + result.code;
-      $("copy").disabled = false;
-      $("waiting").textContent = "等待私聊绑定…";
-    } catch (e) {
-      if (seq === panelLoadSeq) $("code").textContent = e.message;
-    } finally {
-      if (seq === panelLoadSeq) $("renew").disabled = false;
-    }
-  };
-  $("renew").onclick = renew;
-  $("copy").onclick = async () => {
-    try {
-      await navigator.clipboard.writeText($("code").textContent);
-      if (seq === panelLoadSeq) note("指令已复制");
-    } catch {
-      if (seq === panelLoadSeq) note("请手动选中并复制绑定指令");
-    }
-  };
-  renew();
-  poll = setInterval(async () => {
-    try {
-      const result = await request("bots");
-      if (seq !== panelLoadSeq) return;
-      const current = result.bots.find((b) => b.bot_id === bot.bot_id);
-      if (!current?.active) {
-        showHub();
-        note("机器人已暂停或删除");
-      } else if (current.bound) {
-        paintApi(result.api);
-        openBot(bot.bot_id, current.name, current);
-      } else $("connection").textContent = current.name + " · " + current.status;
-    } catch (e) {
-      if (seq === panelLoadSeq) $("waiting").textContent = e.message;
-    }
-  }, 2500);
-}
-$("cancel").onclick = showHub;
-
-function showLogin(message) {
-  navigate("login");
-  $("welcome").textContent = "登录 QQ Bot Tuner";
-  $("explain").textContent = message;
-  $("retry").hidden = false;
-}
-$("retry").onclick = () => location.reload();
-$("logout").onclick = () => {
-  if (apiDirty && !confirm("未保存的 API 配置将被丢弃，确定退出吗？")) return;
-  const seq = panelLoadSeq;
-  hubMutation(async () => {
-    await request("logout", {});
-    if (seq !== panelLoadSeq) return;
-    apiDirty = false;
-    $("form").reset();
-    $("apiForm").reset();
-    $("cards").replaceChildren();
-    cardsSnapshot = "";
-    showLogin("已退出登录。请运行 ./start login 获取新的管理链接。");
-  });
-};
-
-// Import previews only apply to the exact file, text and speaker selection that produced them.
-const maxTextSize = 10 * 1024 * 1024;
-function updateImportButtons() {
-  $("impPreviewBtn").disabled = filePending || importing;
-  $("impApplyBtn").disabled = filePending || importing || !previewReady ||
-    (!$("optCorpus").checked && !$("optQuotes").checked);
-}
-function invalidatePreview() {
-  previewSeq++;
-  previewReady = false;
-  $("impPreviewBox").hidden = true;
-  $("sampleQuoteBox").open = false;
-  for (const id of ["impSummary", "speakerChips", "samplePairs", "sampleQuotes"]) $(id).replaceChildren();
-  feedback("impStatus", "");
-  updateImportButtons();
-}
-function clearFile() {
-  fileSeq++;
-  filePending = false;
-  impFilename = $("impFile").value = "";
-  $("fileLabel").textContent = "点击选择文件，或拖拽到这里";
-  $("dropZone").classList.remove("drag");
-}
-function clearImport() {
-  clearFile();
-  $("impText").value = $("impSpeaker").value = "";
-  $("optCorpus").checked = true;
-  $("optQuotes").checked = false;
-  invalidatePreview();
-}
-$("impText").oninput = () => { clearFile(); invalidatePreview(); };
-$("impSpeaker").oninput = invalidatePreview;
-$("optCorpus").onchange = $("optQuotes").onchange = updateImportButtons;
-
-async function loadFile(file) {
-  if (!file || importing || busy) return;
-  clearFile();
-  invalidatePreview();
-  $("impText").value = "";
-  if (file.size > maxTextSize) return feedback("impStatus", "文件超过 10 MB，请拆分文件或使用 ./start import。", "err");
-  const seq = panelLoadSeq, read = fileSeq;
-  filePending = true;
-  updateImportButtons();
-  $("fileLabel").textContent = "正在读取…";
-  try {
-    const content = await file.text();
-    if (seq !== panelLoadSeq || read !== fileSeq) return;
-    impFilename = file.name;
-    $("impText").value = content;
-    $("fileLabel").textContent = file.name + " · 点击重新选择";
-    feedback("impStatus", "文件已在本地读取，请解析预览。");
-  } catch {
-    if (seq === panelLoadSeq && read === fileSeq) {
-      clearFile();
-      feedback("impStatus", "文件读取失败，请重新选择。", "err");
+    if (valid()) {
+      badge("napState", "状态待确认", "warn");
+      feedback("napError", e.message, "err");
     }
   } finally {
-    if (seq === panelLoadSeq && read === fileSeq) {
-      filePending = false;
-      updateImportButtons();
+    if (valid()) {
+      s.napBusy = $("refreshNap").disabled = $("napLogin").inert = false;
+      if (!authCancelled) s.napTimer = setTimeout(() => refreshNap(s), delay);
     }
   }
 }
-$("impFile").onchange = (e) => loadFile(e.target.files[0]);
-$("dropZone").ondragover = (e) => { e.preventDefault(); $("dropZone").classList.add("drag"); };
-$("dropZone").ondragleave = () => $("dropZone").classList.remove("drag");
-$("dropZone").ondrop = (e) => {
-  e.preventDefault();
-  $("dropZone").classList.remove("drag");
-  if (e.dataTransfer.files.length !== 1) return feedback("impStatus", "请一次拖入一个文件", "err");
-  loadFile(e.dataTransfer.files[0]);
-};
 
-function importBody() {
-  const content = $("impText").value;
-  if (!content.trim()) throw Error("请先粘贴聊天记录或选择文件。");
-  if (new TextEncoder().encode(content).length > maxTextSize) throw Error("文本超过 10 MB，请拆分或使用 ./start import。");
-  return { content, format: "auto", filename: impFilename || "手动粘贴", target_speaker: $("impSpeaker").value.trim() };
+// Rules and stickers are one revisioned draft. No other API reloads it.
+function setMode(s, live) {
+  s.state.live_reply = live;
+  $("live").setAttribute("aria-pressed", live);
+  $("observe").setAttribute("aria-pressed", !live);
+  const pending = s.saved.live_reply !== live;
+  const text = pending
+    ? live ? "保存后才会正式开口。目前仍在观察。" : "保存后才会停止在群聊发言。目前仍允许回复。"
+    : live ? "正式开口 · 只在已启用的群中回复和收集。" : "观察模式 · 暂不在群里发言，仍可在白名单群中记录和收集。";
+  feedback("modeHint", text, live || pending ? "warn" : "good");
+  updateDraft(s);
 }
-
-function renderPreview(data) {
-  const solo = data.corpus_mode === "solo";
-  const stats = [
-    ["识别格式", data.format], ["原始消息", data.record_count], ["样本模式", data.corpus_mode],
-    [solo ? "独立原话" : "前文 → 原话", data.pair_count], ["候选短句", data.quote_count],
-  ];
-  for (const [label, value] of stats) {
-    const block = node("div", null, "stat");
-    block.append(node("small", label), node("b", value));
-    $("impSummary").append(block);
-  }
-  const selected = new Set($("impSpeaker").value.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean));
-  for (const sp of data.speakers) {
-    const key = sp.user_id ? "qq:" + sp.user_id : "nick:" + sp.name;
-    const chip = button(sp.label + " · " + sp.count, () => {
-      if (selected.has(key)) selected.delete(key);
-      else selected.add(key);
-      $("impSpeaker").value = [...selected].join(", ");
-      previewImport();
+function targetError(s) {
+  const targets = s.state.auto_collect.targets;
+  if (targets.length > 20) return "最多添加 20 个不同的 QQ 号";
+  if (targets.some((id) => !qq.test(id))) return "QQ 号应为 5–15 位数字，首位不能为 0";
+  return "";
+}
+function updateDraft(s) {
+  const pace = s.state.proactive_interval;
+  const error = targetError(s) || (Number.isInteger(pace) && (pace === 0 || (pace >= 30 && pace <= 86400))
+    ? "" : "请输入 0 或 30–86400 的整数秒数");
+  s.dirty = JSON.stringify(s.saved) !== JSON.stringify(s.state);
+  $("savebar").hidden = !s.dirty;
+  $("save").disabled = !!error || !!s.saving || !!s.uploading;
+  $("discard").disabled = !!s.uploading;
+  $("saveHint").textContent = error || (s.uploading ? "正在上传表情包…" : s.saved.live_reply !== s.state.live_reply
+    ? s.state.live_reply ? "保存后正式开口" : "保存后进入观察模式" : "保存后应用到 " + s.bot.name);
+  $("groupCount").textContent = "已启用 " + s.state.enabled_groups.length + " / " + s.rooms.size;
+  $("personaLength").textContent = " · " + s.state.persona.length + " / 600";
+  chatHint(s);
+}
+function paintTargets(s) {
+  const { targets, enabled } = s.state.auto_collect;
+  const error = targetError(s);
+  $("collect").checked = enabled;
+  $("targetCount").textContent = " · " + targets.length + " / 20";
+  $("targetList").hidden = !targets.length;
+  $("targetList").replaceChildren(...targets.slice(0, 20).map((id) => {
+    const item = button(id + " ×", () => {
+      s.state.auto_collect.targets = targets.filter((t) => t !== id);
+      $("targets").value = s.state.auto_collect.targets.join(", ");
+      paintTargets(s);
     }, "chip");
-    chip.setAttribute("aria-pressed", selected.has(key));
-    $("speakerChips").append(chip);
-  }
-  for (const pair of data.sample_pairs) {
-    const item = node("div", null, "sample");
-    item.append(node("small", solo ? "独立原话 · " + pair.speaker : "前文 · " + pair.trigger),
-      node("p", (solo ? "" : "→ " + pair.speaker + " · ") + pair.reply));
-    $("samplePairs").append(item);
-  }
-  if (!data.sample_pairs.length) $("samplePairs").append(node("p", "当前筛选条件下没有可导入的样本。", "meta"));
-  $("sampleQuoteBox").hidden = !data.sample_quotes.length;
-  for (const quote of data.sample_quotes) $("sampleQuotes").append(node("p", quote, "item"));
-  $("impPreviewBox").hidden = false;
-  feedback("impStatus", data.truncated ? `网页仅导入前 ${data.max_web_pairs} 条样本，完整导入请使用 ./start import。`
-    : solo ? "单人记录 · 仅保留独立原话，不拼接前文。" : "已解析 · 请检查发言人和样本后确认导入。", data.truncated ? "" : "ok");
+    item.setAttribute("aria-label", "移除目标 " + id);
+    return item;
+  }));
+  feedback("targetMsg", error || (enabled && !targets.length ? "请添加目标 QQ 号，否则不会收集发言。" : ""), error ? "err" : "warn");
+  updateDraft(s);
 }
-
-async function previewImport() {
-  if (busy || importing || filePending) return;
-  invalidatePreview();
-  const seq = panelLoadSeq, ticket = previewSeq;
-  feedback("impStatus", "正在解析…");
-  try {
-    const data = await api("import/preview", importBody());
-    if (seq !== panelLoadSeq || ticket !== previewSeq) return;
-    renderPreview(data);
-    previewReady = true;
-    updateImportButtons();
-  } catch (e) {
-    if (seq === panelLoadSeq && ticket === previewSeq) feedback("impStatus", e.message, "err");
+function changeGroup(s, id, enable) {
+  const selected = new Set(s.state.enabled_groups);
+  if (enable && !selected.has(id) && selected.size >= 500) {
+    feedback("groupMsg", "最多启用 500 个群。", "err");
+    return false;
   }
-}
-$("impPreviewBtn").onclick = previewImport;
-
-$("impApplyBtn").onclick = async () => {
-  if (busy || importing || !previewReady) return;
-  const optQuotes = $("optQuotes").checked, optCorpus = $("optCorpus").checked;
-  if (optQuotes && dirty) return feedback("impStatus", "导入语录前请先保存或撤销工作台中的修改。", "err");
-  if (!optCorpus && !optQuotes) return;
-  const seq = panelLoadSeq;
-  importing = true;
-  lockApp(true);
-  updateImportButtons();
-  corpusSeq++;
-  feedback("impStatus", "正在写入本地语料库…");
-  let committed = false;
-  try {
-    const result = await api("import/apply", { ...importBody(), import_corpus: optCorpus, import_quotes: optQuotes });
-    if (seq !== panelLoadSeq) return;
-    committed = true;
-    corpus = result.corpus;
-    clearImport();
-    if (optQuotes) {
-      // No snapshot from before this independent revision may be restored by Undo.
-      historyStack = [];
-      const data = await api("state");
-      if (seq !== panelLoadSeq) return;
-      installState(data);
-      corpus = data.corpus;
-    }
-    const msg = `已导入 ${result.pairs_added} 条历史样本，新增 ${result.quotes_added} 条语录。`;
-    feedback("impStatus", msg + (result.truncated ? "样本已按网页上限截取。" : ""), "ok");
-  } catch (e) {
-    if (seq === panelLoadSeq) feedback("impStatus", committed ? "已导入，请重新进入工作台以同步语录。 " + e.message : e.message, "err");
-  } finally {
-    if (seq === panelLoadSeq) {
-      importing = false;
-      lockApp(false);
-      updateImportButtons();
-      paint();
-    }
-  }
-};
-
-function renderBatches() {
-  $("corpusTotal").textContent = corpus.total_pairs + " 条历史样本";
-  updateMemoryControls(corpus.total_pairs);
-  const selected = $("enrichBatch").value;
-  $("enrichBatch").replaceChildren(new Option("全部批次", ""));
-  const list = $("batchList");
-  list.replaceChildren();
-  if (!corpus.batches.length) list.append(node("p", "还没有导入或自动收集的样本", "empty"));
-  for (const batch of corpus.batches) {
-    $("enrichBatch").append(new Option(batch.name + " · " + batch.pair_count + " 条", batch.id));
-    const row = node("div", null, "row item");
-    const info = node("div", null, "grow batch-name");
-    const live = batch.format === "live_auto";
-    const title = live ? batch.name.replace(/^群自动收集 · /, "") : batch.name;
-    info.append(node("span", live ? "群自动收集" : batch.format, live ? "tag" : "tag sky"), node("span", title));
-    const time = new Date(batch.created_at * 1000).toLocaleString("zh-CN", { hour12: false });
-    const target = !live && batch.target_speaker ? " · " + batch.target_speaker : "";
-    info.append(node("small", `${batch.pair_count} 条 · ${time}${target}`, "meta"));
-    row.append(info, button("删除", () => deleteBatch(batch), "bare danger"));
-    list.append(row);
-  }
-  if (corpus.batches.some((b) => b.id === selected)) $("enrichBatch").value = selected;
-  else if (selected) $("enrichConsent").checked = false;
-  updateEnrichment();
-}
-
-// The profile is stored separately from editable settings. Reading or rebuilding it
-// must not replace a draft, advance rev or change the undo stack.
-function resetMemory() {
-  personaMemory = null;
-  memoryAction = "";
-  memoryTotal = 0;
-  $("memoryConsent").checked = false;
-  $("memoryDetails").open = false;
-  $("memoryDetails").hidden = true;
-  $("memoryProfile").replaceChildren();
-  $("memoryMeta").textContent = $("memoryHint").textContent = "";
-  feedback("memoryMessage", "");
-}
-
-function showMemory(memory) {
-  personaMemory = memory?.updated_at ? memory : null;
-  const profile = $("memoryProfile");
-  profile.replaceChildren();
-  $("memoryDetails").hidden = !personaMemory;
-  $("memoryDetails").open = !!personaMemory;
-  if (personaMemory) {
-    profile.append(node("p", memory.summary));
-    for (const [label, value, tone] of [
-      ["性格特征", memory.traits, "tag"],
-      ["说话风格", memory.style],
-      ["兴趣话题", memory.interests, "tag sky"],
-      ["常用表达", memory.catchphrases, "tag warm"],
-    ]) {
-      const row = node("div", null, "memory-row");
-      row.append(node("b", label));
-      if (Array.isArray(value) && value.length) {
-        const tags = node("div", null, "tags");
-        for (const text of value) tags.append(node("span", text, tone));
-        row.append(tags);
-      } else row.append(node("p", typeof value === "string" && value || "暂无"));
-      profile.append(row);
-    }
-  }
-  updateMemoryControls();
-}
-
-function updateMemoryControls(total = memoryTotal) {
-  if (total !== memoryTotal) $("memoryConsent").checked = false;
-  memoryTotal = total;
-  const mem = personaMemory;
-  const building = memoryAction === "build";
-  const changed = mem && mem.corpus_total !== total;
-  const label = building ? "提炼中" : !mem ? "未提炼" : changed ? "语料有变化" : "已提炼";
-  $("memoryBadge").textContent = label;
-  $("memoryBadge").className = $("memoryLink").className = "tag" + (building || changed ? " warm" : mem ? "" : " neutral");
-  $("memoryLink").textContent = "人物记忆 · " + label + " →";
-  $("memoryMeta").textContent = mem
-    ? `提炼时抽样 ${mem.sample_count} / ${mem.corpus_total} 条 · ${mem.model || "未知模型"} · 更新于 ${new Date(mem.updated_at * 1000).toLocaleString("zh-CN", { hour12: false })}` +
-      (changed ? ` · 当前语料 ${total} 条` : "")
-    : `当前语料 ${total} 条。提炼后可在这里查看人物画像、性格、说话风格、兴趣和常用表达。`;
-  const missing = [];
-  if (!total) missing.push("先导入聊天记录或收集群聊样本");
-  if (!model) missing.push("在控制台配置对话模型、API 地址和 Key");
-  $("memoryConsentWrap").hidden = active !== "demo";
-  $("memoryConsent").disabled = !!memoryAction || !!missing.length;
-  if (active === "demo" && !missing.length && !$("memoryConsent").checked) missing.push("勾选本次外发授权");
-  $("memoryHint").textContent = !memoryAction && missing.length ? "请" + missing.join("，并") + "。" : "";
-  $("memoryBuild").textContent = building ? "正在提炼…" : mem ? "刷新人物记忆" : "提炼人物记忆";
-  $("memoryReload").disabled = !!memoryAction;
-  $("memoryBuild").disabled = !!memoryAction || !!missing.length;
-}
-
-async function updateMemory(build) {
-  const seq = panelLoadSeq, id = active;
-  if (!id || memoryAction) return;
-  // Returning to a bot during a build should follow the original request, never submit another one.
-  let pending = memoryBuilds.get(id);
-  if (build && !pending) {
-    if ($("memoryBuild").disabled || (id === "demo" && !$("memoryConsent").checked)) return;
-    const body = { sample_limit: 480 };
-    if (id === "demo") body.allow_external_for_demo = true;
-    $("memoryConsent").checked = false;
-    pending = api("persona-memory/build", body, id);
-    memoryBuilds.set(id, pending);
-  }
-  memoryAction = build ? "build" : "read";
-  updateMemoryControls();
-  feedback("memoryMessage", build ? "正在抽样提炼人物记忆…" : "正在读取本地档案…");
-  try {
-    const data = build ? await pending : await api("persona-memory", undefined, id);
-    if (seq !== panelLoadSeq) return;
-    showMemory(build ? data.persona_memory : data);
-    feedback("memoryMessage", build ? "人物记忆已更新并保存在本地。" : "已读取最新本地档案。", "ok");
-  } catch (e) {
-    if (seq === panelLoadSeq) feedback("memoryMessage", e.message, "err");
-  } finally {
-    if (build && memoryBuilds.get(id) === pending) memoryBuilds.delete(id);
-    if (seq === panelLoadSeq) {
-      memoryAction = "";
-      updateMemoryControls();
-    }
-  }
-}
-
-$("memoryLink").onclick = () => {
-  if (busy) return;
-  document.querySelector('[data-tab="1"]').click();
-  $("memoryCard").scrollIntoView({ block: "start" });
-  $("memoryCard").focus({ preventScroll: true });
-};
-$("memoryConsent").onchange = () => updateMemoryControls();
-$("memoryReload").onclick = () => updateMemory(false);
-$("memoryBuild").onclick = () => updateMemory(true);
-
-// The server reports corpus-wide coverage, even when the job only covers one batch.
-function resetEnrichment() {
-  clearTimeout(enrichTimer);
-  ++enrichSeq;
-  enrichStatus = null;
-  enrichAction = "";
-  enrichStopping = false;
-  $("autoCardsWrap").hidden = true;
-  $("autoCards").checked = false;
-  $("autoCards").disabled = true;
-  $("enrichBatch").replaceChildren();
-  $("enrichLimit").value = "200";
-  $("enrichConsent").checked = false;
-  $("enrichOptions").disabled = $("enrichRefresh").disabled = false;
-  $("enrichStart").disabled = $("enrichStop").disabled = true;
-  $("enrichBadge").className = "tag neutral";
-  $("enrichBadge").textContent = "读取中…";
-  $("enrichHint").textContent = "";
-  for (const id of ["enrichTotal", "cardsDone", "vectorsDone"]) $(id).textContent = "—";
-  for (const id of ["cardsProgress", "vectorsProgress"]) $(id).value = 0;
-  feedback("enrichMessage", "");
-}
-
-function updateEnrichControls() {
-  const running = !!enrichStatus?.running;
-  const pending = !!enrichAction;
-  const cards = $("doCards").checked, vectors = $("doVectors").checked;
-  let hint = "";
-  if (pending) hint = enrichAction === "auto" ? "正在更新自动标注…" : enrichAction === "start" ? "正在启动…" : "正在请求停止…";
-  else if (running) hint = "后台运行中，进度自动刷新。";
-  else if (!enrichStatus) hint = "请先获取增强进度。";
-  else if (!enrichStatus.total) hint = "请先导入或收集历史样本。";
-  else if (!cards && !vectors) hint = "请至少选择一项增强方式。";
-  else if (!$("enrichLimit").value || !$("enrichLimit").validity.valid) hint = "单次条数须为 1–20,000 的整数。";
-  else if (cards && !model) hint = "请先在控制台配置对话模型。";
-  else if (vectors && !embeddingReady) hint = "请先在控制台配置向量模型。";
-  else if (active === "demo" && !$("enrichConsent").checked) hint = "离线示例需要单独授权外发语料。";
-  $("enrichHint").textContent = hint;
-  $("enrichOptions").disabled = pending || running;
-  $("enrichStart").disabled = !!hint;
-  $("autoCards").disabled = pending || !enrichStatus;
-  $("enrichStop").disabled = pending || !running || enrichStopping || !!enrichStatus?.auto_running;
-  $("enrichRefresh").disabled = pending;
-}
-
-function paintEnrichment(data) {
-  const ended = !data.running && (enrichStatus?.running || enrichAction === "start");
-  enrichStatus = data;
-  $("autoCardsWrap").hidden = active === "demo";
-  $("autoCards").checked = !!data.auto_cards;
-  if (data.total !== memoryTotal) updateMemoryControls(data.total);
-  $("enrichTotal").textContent = data.total;
-  for (const [name, count] of [["cards", data.cards_done], ["vectors", data.vectors_done]]) {
-    $(name + "Done").textContent = count;
-    $(name + "Progress").max = Math.max(data.total, 1);
-    $(name + "Progress").value = count;
-  }
-  $("enrichBadge").className = "tag dot" + (data.last_error || (enrichStopping && data.running) ? " warm" : data.running ? "" : " neutral");
-  $("enrichBadge").textContent = data.auto_running ? "自动标注中" : data.running ? (enrichStopping ? "正在停止" : "运行中")
-    : data.last_error ? "增强失败" : enrichStopping ? "已停止" : ended ? "本次已结束" : "未运行";
-  if (data.last_error) feedback("enrichMessage", "增强失败 · " + data.last_error + "。请检查模型配置或网络后重试，已完成的结果会保留。", "err");
-  else if (!data.running && enrichStopping) feedback("enrichMessage", "已停止，重新开始时会跳过已完成的项目。", "ok");
-  else if (ended) feedback("enrichMessage", "本次增强已结束。仍有缺失项时，可再次开始以继续处理。", "ok");
-  else feedback("enrichMessage", "");
-  if (!data.running) enrichStopping = false;
-}
-
-async function updateEnrichment(action = "") {
-  if (enrichAction || !active) return;
-  const seq = panelLoadSeq, ticket = ++enrichSeq;
-  const current = () => seq === panelLoadSeq && ticket === enrichSeq;
-  clearTimeout(enrichTimer);
-  let body;
-  if (action === "start") {
-    updateEnrichControls();
-    if ($("enrichStart").disabled) return;
-    body = {
-      do_cards: $("doCards").checked, do_vectors: $("doVectors").checked,
-      batch_id: $("enrichBatch").value, limit: $("enrichLimit").valueAsNumber,
-      allow_external_for_demo: active === "demo" && $("enrichConsent").checked,
-    };
-    $("enrichConsent").checked = false;
-  } else if (action === "auto") {
-    body = {enabled: $("autoCards").checked};
-  } else if (action === "stop") {
-    body = {};
-  }
-  enrichAction = action;
-  updateEnrichControls();
-  let retry = false;
-  try {
-    const suffix = action === "stop" || action === "auto" ? "/" + action : "";
-    const data = await api("corpus/enrich" + suffix, body);
-    if (!current()) return;
-    if (action === "stop") enrichStopping = true;
-    paintEnrichment(data);
-  } catch (e) {
-    if (!current()) return;
-    $("enrichBadge").textContent = "状态待确认";
-    $("enrichBadge").className = "tag dot warm";
-    feedback("enrichMessage", e.message, "err");
-    // A lost POST response may still mean the server started work. Only retry the read.
-    retry = !!action;
-  } finally {
-    if (current()) {
-      enrichAction = "";
-      updateEnrichControls();
-      if (enrichStatus?.running || retry) {
-        enrichTimer = setTimeout(() => { if (current()) updateEnrichment(); }, 2000);
-      }
-    }
-  }
-}
-
-$("enrichOptions").oninput = (e) => {
-  if (e.target !== $("enrichConsent")) $("enrichConsent").checked = false;
-  updateEnrichControls();
-};
-$("autoCards").onchange = () => updateEnrichment("auto");
-$("enrichRefresh").onclick = () => updateEnrichment();
-$("enrichStart").onclick = () => updateEnrichment("start");
-$("enrichStop").onclick = () => updateEnrichment("stop");
-
-async function deleteBatch(batch) {
-  const warning = batch.format === "live_auto" ? "自动收集开启时，新发言仍会入库。" : "已提取的语录会保留。";
-  if (busy || !confirm(`确定删除「${batch.name}」的全部历史样本？${warning}`)) return;
-  const seq = panelLoadSeq;
-  corpusSeq++;
-  lockApp(true);
-  try {
-    const result = await api("corpus/delete", { batch_id: batch.id });
-    if (seq !== panelLoadSeq) return;
-    corpus = result.corpus;
-    note("批次已删除");
-  } catch (e) {
-    if (seq === panelLoadSeq) note(e.message);
-  } finally {
-    if (seq === panelLoadSeq) {
-      lockApp(false);
-      paint();
-    }
-  }
-}
-
-$("refreshBatches").onclick = async () => {
-  const seq = panelLoadSeq, ticket = ++corpusSeq;
-  $("refreshBatches").disabled = true;
-  try {
-    const data = await api("state");
-    if (seq !== panelLoadSeq || ticket !== corpusSeq) return;
-    corpus = data.corpus;
-    paint();
-    note("已刷新批次");
-  } catch (e) {
-    if (seq === panelLoadSeq && ticket === corpusSeq) note(e.message);
-  } finally {
-    if (seq === panelLoadSeq) $("refreshBatches").disabled = false;
-  }
-};
-
-// Quotes and stickers share the same revision, undo history and save action.
-function thumbnail(id, label) {
-  const image = node("img", null, "thumb");
-  image.alt = label;
-  image.loading = "lazy";
-  image.src = "./b/" + encodeURIComponent(active) + "/asset/" + encodeURIComponent(id);
-  return image;
-}
-
-function addBankItem(value, assetId) {
-  if (busy) return;
-  const text = value.trim();
-  const bank = state.bank[assetId ? 1 : 0];
-  const lines = text.split("\n");
-  if (!text) return note(assetId ? "请先给表情包起个名字" : "请先输入语录");
-  if (/[<>@＠{}\x00-\x09\x0b-\x1f]|https?:\/\//i.test(text)) return note("请移除链接、@、尖括号、花括号或控制字符");
-  if (assetId && (lines.length > 1 || [...text].length > 60)) return note("表情包名称限 60 字以内，不能换行");
-  if (!assetId && (lines.length > 4 || lines.some((line) => !line.trim() || [...line.trim()].length > 180))) {
-    return note("连发最多 4 条，每条 1–180 字，不能有空行");
-  }
-  if (bank.length >= 800) return note("已达到 800 条上限，请先移除一些收藏");
-  if (bank.some((row) => row.text === text || row.id === assetId)) return note(assetId ? "该图片或名称已收藏" : "这条语录已存在");
-  const id = assetId || "u" + crypto.randomUUID().replaceAll("-", "");
-  if (assetId) stickerNames.delete(id);
-  change(() => bank.unshift({ id, text, on: true }));
-  note("已加入" + (assetId ? "表情包库" : "语录库") + "，保存后生效");
+  if (enable) selected.add(id);
+  else selected.delete(id);
+  s.state.enabled_groups = [...selected];
+  updateDraft(s);
   return true;
 }
-$("addBtn").onclick = () => {
-  if (addBankItem($("add").value)) {
-    $("add").value = $("search").value = "";
-    renderLibrary();
-  }
-};
-
-function renderLibrary() {
-  const stickers = tab === 3;
-  const bank = state.bank[stickers ? 1 : 0];
-  $("heading").textContent = stickers ? "表情包库" : "语录库";
-  $("counts").textContent = `已启用 ${bank.filter((row) => row.on).length} / ${bank.length}`;
-  $("search").hidden = $("entry").hidden = stickers;
-  $("stickerUploadWrap").hidden = !stickers;
-  $("help").textContent = stickers
-    ? "支持 PNG、JPEG、GIF 和 WebP，单张最大 16 MB。上传或私聊发送给机器人后，在缓存中命名收藏。移除收藏会保留缓存。"
-    : "每条语录可换行连发，最多 4 条。语录和表情包名称不可包含链接、@、尖括号或花括号。";
-  $("drawerTitle").textContent = stickers ? "从已缓存图片中收藏" : "从最近回复中收藏";
-  renderList();
-  if ($("drawer").open) renderChoices();
-}
-function renderList() {
-  const stickers = tab === 3;
-  const bank = state.bank[stickers ? 1 : 0];
-  const query = stickers ? "" : $("search").value.trim().toLowerCase();
-  const list = $("list");
+function paintGroups(s) {
+  const query = $("groupSearch").value.trim().toLowerCase();
+  const list = $("groups");
   list.replaceChildren();
-  for (const item of bank) {
-    if (query && !item.text.toLowerCase().includes(query)) continue;
-    const row = node("div", null, "row item" + (item.on ? "" : " off"));
-    if (stickers) row.append(thumbnail(item.id, item.text));
-    const toggle = node("input", null, "switch");
-    toggle.type = "checkbox";
-    toggle.checked = item.on;
-    toggle.setAttribute("aria-label", "启用 " + item.text);
-    toggle.onchange = () => change(() => { item.on = toggle.checked; });
-    const remove = button("移除", () => change(() => bank.splice(bank.indexOf(item), 1)), "bare danger");
-    row.append(node("span", item.text, "line"), toggle, remove);
+  const enabled = new Set(s.state.enabled_groups);
+  const rooms = [...s.rooms].sort(([a], [b]) => Number(enabled.has(b)) - Number(enabled.has(a)));
+  for (const [id, name] of rooms) {
+    if (query && !(id + " " + name).toLowerCase().includes(query)) continue;
+    const row = node("div", null, "row item");
+    const info = node("div", null, "grow");
+    info.append(node("strong", name && name !== id ? name : "未命名群"), node("small", id));
+    const tag = node("span");
+    const mark = (on) => {
+      tag.className = on ? "tag good" : "tag";
+      tag.textContent = on ? "已启用" : "已关闭";
+    };
+    mark(enabled.has(id));
+    const control = toggle("启用群 " + id, enabled.has(id), (on) => {
+      if (!changeGroup(s, id, on)) control.checked = !on;
+      mark(control.checked);
+    });
+    row.append(info, tag, control);
     list.append(row);
   }
-  if (!list.childElementCount) list.append(node("p", query ? "找不到匹配的语录" : "还没有收藏，先添加一条吧", "empty"));
-}
-$("search").oninput = renderList;
-
-function renderChoices() {
-  const choices = $("choices");
-  choices.replaceChildren();
-  if (tab === 2) {
-    const saved = new Set(state.bank[0].map((item) => item.text));
-    for (const text of recent) {
-      const row = node("div", null, "row item");
-      const collect = button(saved.has(text) ? "已收藏" : "＋ 收藏", () => addBankItem(text), "bare");
-      collect.disabled = saved.has(text);
-      row.append(node("span", text, "line"), collect);
-      choices.append(row);
-    }
-  } else if (tab === 3) {
-    const saved = new Set(state.bank[1].map((item) => item.id));
-    for (const { id } of assets) {
-      if (saved.has(id)) continue;
-      const row = node("div", null, "row item");
-      const input = node("input");
-      input.type = "text";
-      input.maxLength = 60;
-      input.placeholder = "例如，震惊猫猫";
-      input.setAttribute("aria-label", "表情包名称");
-      input.value = stickerNames.get(id) || "";
-      input.oninput = () => stickerNames.set(id, input.value);
-      const collect = () => addBankItem(input.value, id);
-      input.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) collect(); };
-      row.append(thumbnail(id, "缓存图片"), input, button("＋ 收藏", collect, "bare"));
-      choices.append(row);
-    }
+  if (!list.childElementCount) {
+    const empty = node("div", null, "empty");
+    empty.append(node("strong", query ? "没有匹配的群" : "暂无群聊"),
+      node("span", query ? "试试其他群名或群号" : "连接 NapCat 后同步群列表，或手动输入群号。"));
+    list.append(empty);
   }
-  if (!choices.childElementCount) choices.append(node("p", tab === 2 ? "近 14 天暂无文字回复" : "暂无待收藏的图片", "empty"));
+  updateDraft(s);
 }
-
-$("drawer").ontoggle = async () => {
-  const seq = panelLoadSeq, ticket = ++drawerSeq;
-  if (!$("drawer").open || tab < 2) return;
-  renderChoices();
-  try {
-    const data = await api("state");
-    if (seq !== panelLoadSeq || ticket !== drawerSeq || !$("drawer").open || tab < 2) return;
-    if (tab === 2) recent = data.recent;
-    else assets = data.assets;
-    if (!$("choices").contains(document.activeElement)) renderChoices();
-  } catch (e) {
-    if (seq === panelLoadSeq && ticket === drawerSeq) note(e.message);
+function paintRules(s) {
+  const st = s.state;
+  for (const id of st.enabled_groups) if (!s.rooms.has(id)) s.rooms.set(id, id);
+  $("pace").value = [0,75,180,600].includes(st.proactive_interval) ? String(st.proactive_interval) : "custom";
+  $("customPace").hidden = $("pace").value !== "custom";
+  $("interval").value = st.proactive_interval;
+  [$("startHour").value, $("endHour").value] = st.quiet_hours;
+  $("persona").value = st.persona;
+  $("targets").value = st.auto_collect.targets.join(", ");
+  paintTargets(s);
+  paintGroups(s);
+  setMode(s, st.live_reply);
+}
+function initRules(s) {
+  for (const id of ["startHour", "endHour"]) {
+    for (let i = 0; i <= 24; i++) $(id).append(new Option(String(i).padStart(2, "0") + ":00", i));
+    $(id).onchange = () => {
+      s.state.quiet_hours = [Number($("startHour").value), Number($("endHour").value)];
+      updateDraft(s);
+    };
   }
-};
-
-$("stickerUploadBtn").onclick = async () => {
-  const file = $("stickerFile").files[0];
-  if (busy || uploading) return;
-  if (!file) return note("请先选择一张图片");
-  if (file.size > 16 * 1024 * 1024) return note("图片不能超过 16 MB");
-  const seq = panelLoadSeq;
-  uploading = $("stickerUploadBtn").disabled = true;
-  $("stickerUploadBtn").textContent = "上传中…";
-  try {
-    const data = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(Error("图片读取失败"));
-      reader.readAsDataURL(file);
+  $("live").onclick = () => setMode(s, true);
+  $("observe").onclick = () => setMode(s, false);
+  $("pace").onchange = () => {
+    const custom = $("pace").value === "custom";
+    $("customPace").hidden = !custom;
+    if (!custom) $("interval").value = $("pace").value;
+    $("interval").oninput();
+    if (custom) $("interval").focus();
+  };
+  $("interval").oninput = () => { s.state.proactive_interval = $("interval").valueAsNumber; updateDraft(s); };
+  $("persona").oninput = () => { s.state.persona = $("persona").value; updateDraft(s); };
+  $("collect").onchange = () => { s.state.auto_collect.enabled = $("collect").checked; paintTargets(s); };
+  $("targets").oninput = () => {
+    s.state.auto_collect.targets = [...new Set($("targets").value.split(/[,，\r\n]+/).map((v) => v.trim()).filter(Boolean))];
+    paintTargets(s);
+  };
+  $("targets").onblur = () => { $("targets").value = s.state.auto_collect.targets.join(", "); };
+  $("groupSearch").oninput = () => paintGroups(s);
+  onSubmit("groupTools", () => {
+    const id = $("gid").value.trim();
+    if (!qq.test(id)) return feedback("groupMsg", "请输入 5–15 位群号，首位不能为 0。", "err");
+    if (!changeGroup(s, id, true)) return;
+    if (!s.rooms.has(id)) s.rooms.set(id, id);
+    $("gid").value = $("groupSearch").value = "";
+    paintGroups(s);
+    $("groups").scrollTop = 0;
+    feedback("groupMsg", "已将群 " + id + " 加入白名单。", "good");
+  });
+  $("syncGroups").onclick = () => run(s, $("syncGroups"), "groupMsg", async () => {
+    feedback("groupMsg", "正在同步群列表…");
+    const data = await botApi(s, "/groups/sync", {});
+    for (const [id, name] of Object.entries(data.groups)) s.rooms.set(id, name);
+    s.groups = data.groups;
+    paintGroups(s);
+    feedback("groupMsg", "已同步 " + data.synced + " 个群，未更改白名单。", "good");
+  });
+  $("discard").onclick = () => {
+    s.state = structuredClone(s.saved);
+    s.rooms = new Map(Object.entries(s.groups));
+    feedback("groupMsg");
+    paintRules(s);
+    paintStickers(s);
+    toast("已恢复上次保存的设置");
+  };
+  $("save").onclick = async () => {
+    if (s.saving || !s.dirty || $("save").disabled) return;
+    s.saving = true;
+    $("save").textContent = "保存中…";
+    $("savebar").inert = $("roleActions").inert = true;
+    await run(s, $("botView"), null, async () => {
+      const draft = structuredClone(s.state);
+      draft.persona = draft.persona.trim();
+      const result = await botApi(s, "/save", { rev: s.rev, state: draft });
+      s.rev = result.rev;
+      s.groups = result.groups;
+      s.rooms = new Map(Object.entries(result.groups));
+      s.saved = draft;
+      // Keep the objects bound to the visible sticker switches after a save.
+      s.state.persona = draft.persona;
+      patchRole(s, { enabled_group_count: draft.enabled_groups.length, live_reply: draft.live_reply });
+      feedback("groupMsg");
+      paintRules(s);
+      toast("设置已保存");
     });
-    if (seq !== panelLoadSeq) return;
-    const { id } = await api("sticker/upload", { data_base64: data });
-    if (seq !== panelLoadSeq) return;
-    drawerSeq++;
-    assets = [{ id }, ...assets.filter((asset) => asset.id !== id)];
-    if ($("stickerFile").files[0] === file) $("stickerFile").value = "";
-    if (state.bank[1].some((item) => item.id === id)) return note("该图片已经收藏");
-    if (tab === 3) {
-      $("drawer").open = true;
-      renderChoices();
-      $("choices").scrollTop = 0;
-      $("choices").querySelector("input")?.focus();
-    }
-    note("图片已缓存，请命名后收藏");
-  } catch (e) {
-    if (seq === panelLoadSeq) note(e.message);
-  } finally {
-    if (seq === panelLoadSeq) {
-      uploading = $("stickerUploadBtn").disabled = false;
-      $("stickerUploadBtn").textContent = "上传本地图片";
-    }
-  }
-};
-
-async function start() {
-  const key = location.hash.slice(1);
-  const seq = panelLoadSeq;
-  if (key) {
-    history.replaceState(null, "", location.pathname + location.search);
-    try {
-      await request("login", { key });
-    } catch (e) {
-      if (seq === panelLoadSeq) showLogin(e.message);
-      return;
-    }
-  }
-  if (seq === panelLoadSeq) showHub();
+    if (!current(s)) return;
+    s.saving = $("savebar").inert = $("roleActions").inert = false;
+    $("save").textContent = "保存更改";
+    updateDraft(s);
+  };
+  paintRules(s);
 }
-start();
+
+// Corpus mutations and memory builds are persisted separately from the rules draft.
+const maxTextBytes = 10 * 1024 * 1024;
+const builds = new Map();
+function paintMemoryControls(s) {
+  const mem = s.persona_memory;
+  const hasMemory = !!mem?.summary;
+  const total = s.enrichment?.total ?? s.corpus.total_pairs;
+  const changed = hasMemory && mem.corpus_total !== total;
+  badge("memoryBadge", s.building ? "提炼中" : changed ? "语料已变化" : hasMemory ? "已提炼" : "未提炼",
+    changed ? "warn" : hasMemory ? "good" : "");
+  $("buildMemory").textContent = s.building ? "正在抽样提炼…" : hasMemory ? "更新人物记忆" : "提炼人物记忆";
+  const hint = !total ? "请先导入或收集语料。" : !config.ready ? "请先在模型与 API 中配置对话模型。" : "";
+  $("buildMemory").disabled = !!s.building || !!s.reading || !!hint;
+  $("reloadMemory").disabled = !!s.building || !!s.reading;
+  const info = hasMemory ? `抽样 ${format(mem.sample_count)} / ${format(mem.corpus_total)} 条 · ${mem.model} · ${date(mem.updated_at)}` : "";
+  $("memoryMeta").textContent = [info, hint].filter(Boolean).join(" · ");
+}
+function paintMemory(s) {
+  const profile = $("profile"), mem = s.persona_memory;
+  profile.replaceChildren();
+  if (mem?.summary) {
+    profile.append(node("p", mem.summary, "box"));
+    for (const [title, values] of [["性格", mem.traits], ["说话风格", mem.style], ["兴趣", mem.interests], ["常用表达", mem.catchphrases]]) {
+      if (!values?.length) continue;
+      const row = node("div");
+      row.append(node("small", title));
+      if (Array.isArray(values)) {
+        const tags = node("div", null, "tags");
+        for (const value of values) tags.append(node("span", value, "tag"));
+        row.append(tags);
+      } else row.append(node("p", values));
+      profile.append(row);
+    }
+  } else {
+    const empty = node("div", null, "box empty");
+    empty.append(node("strong", "尚未生成人物记忆"), node("span", "从历史发言中提炼性格、口吻、兴趣与常用表达，帮助模型选择合适的原话。"));
+    profile.append(empty);
+  }
+  paintMemoryControls(s);
+}
+async function memoryAction(s, build) {
+  if (s.building || s.reading) return;
+  s.building = build;
+  s.reading = !build;
+  paintMemoryControls(s);
+  feedback("memoryMsg", build ? "正在抽样提炼人物记忆…" : "正在读取本地档案…");
+  let pending = builds.get(s.id);
+  try {
+    if (build && !pending) {
+      // Keep tracking the server-side build when switching away and back.
+      pending = request(s.path + "/persona-memory/build", { body: { sample_limit: 480 } });
+      builds.set(s.id, pending);
+    }
+    const data = build ? await pending : await botApi(s, "/persona-memory");
+    if (!current(s)) return;
+    s.persona_memory = build ? data.persona_memory : data;
+    paintMemory(s);
+    feedback("memoryMsg", build ? "已更新本地人物记忆。" : "已读取本地档案。", "good");
+  } catch (e) {
+    if (current(s)) feedback("memoryMsg", e.message, "err");
+  } finally {
+    if (build && pending === builds.get(s.id)) builds.delete(s.id);
+    if (current(s)) {
+      s.building = s.reading = false;
+      paintMemoryControls(s);
+    }
+  }
+}
+function invalidateImport(s) {
+  s.previewSeq++;
+  s.preview = null;
+  $("import").disabled = true;
+  $("previewBox").hidden = true;
+  $("speakers").replaceChildren();
+  $("samples").replaceChildren();
+  feedback("importMsg");
+}
+function importBody(s) {
+  const content = $("content").value;
+  if (!content.trim()) throw Error("请先选择文件或粘贴聊天记录。");
+  if (new TextEncoder().encode(content).length > maxTextBytes) throw Error("文本超过 10 MB，请拆分文件或使用命令行导入。");
+  return { content, filename: s.filename || "手动粘贴", format: "auto", target_speaker: $("speaker").value.trim() };
+}
+async function previewImport(s) {
+  invalidateImport(s);
+  const ticket = s.previewSeq;
+  try {
+    const body = importBody(s);
+    feedback("importMsg", "正在解析…");
+    const data = await botApi(s, "/import/preview", body);
+    if (ticket !== s.previewSeq || !current(s)) return;
+    const solo = data.corpus_mode === "solo";
+    const warning = data.truncated ? " · 已截取前 " + format(data.max_web_pairs) + " 条" : "";
+    feedback("importMsg", `${data.format} · ${format(data.record_count)} 条消息 · ${format(data.pair_count)} 条${solo ? "独立原话" : "前文 → 原话"}${warning}`, data.truncated ? "warn" : "good");
+    $("previewBox").hidden = false;
+    const selected = new Set(body.target_speaker.split(/[,，]/).map((v) => v.trim()).filter(Boolean));
+    for (const speaker of data.speakers) {
+      const key = speaker.user_id ? "qq:" + speaker.user_id : "nick:" + speaker.name;
+      const chip = button(speaker.label + " · " + speaker.count, () => {
+        if (selected.has(key)) selected.delete(key);
+        else selected.add(key);
+        $("speaker").value = [...selected].join(", ");
+        previewImport(s);
+      }, "chip");
+      chip.setAttribute("aria-pressed", selected.has(key));
+      $("speakers").append(chip);
+    }
+    if (!data.pair_count) $("samples").append(node("small", "没有可导入的原话，请调整目标发言人。"));
+    for (const sample of data.sample_pairs) {
+      const row = node("div", null, "item");
+      row.append(node("small", solo ? "独立原话 · " + sample.speaker : "前文 · " + sample.trigger),
+        node("p", (solo ? "" : "→ " + sample.speaker + " · ") + sample.reply));
+      $("samples").append(row);
+    }
+    if (data.pair_count) {
+      s.preview = body;
+      $("import").disabled = false;
+    }
+  } catch (e) {
+    if (current(s) && ticket === s.previewSeq) feedback("importMsg", e.message, "err");
+  }
+}
+function paintBatches(s) {
+  const { total_pairs, batches } = s.corpus;
+  badge("corpusCount", format(total_pairs) + " 条语料", "good");
+  badge("batchCount", format(batches.length));
+  const selected = $("batch").value;
+  $("batch").replaceChildren(new Option("全部批次", ""));
+  $("batches").replaceChildren();
+  if (!batches.length) $("batches").append(node("small", "暂无导入或自动收集的批次"));
+  for (const b of batches) {
+    $("batch").append(new Option(b.name + " · " + format(b.pair_count) + " 条", b.id));
+    const row = node("div", null, "row item");
+    const info = node("div", null, "grow");
+    const live = b.format === "live_auto";
+    info.append(node("strong", b.name),
+      node("small", [live ? "群自动收集" : b.format, format(b.pair_count) + " 条", !live && b.target_speaker, date(b.created_at)].filter(Boolean).join(" · ")));
+    row.append(info, button("删除", () => {
+      if (!confirm(`删除批次「${b.name}」的全部语料及其索引？已有的人物记忆将保留。`)) return;
+      changeCorpus(s, "/corpus/delete", { batch_id: b.id });
+    }, "danger"));
+    $("batches").append(row);
+  }
+  if (batches.some((b) => b.id === selected)) $("batch").value = selected;
+}
+function changeCorpus(s, endpoint, body) {
+  const applying = endpoint === "/import/apply";
+  run(s, $("file").closest("section"), "importMsg", async () => {
+    const ticket = ++s.corpusSeq;
+    feedback("importMsg", applying ? "正在导入…" : "正在更新批次…");
+    const data = await botApi(s, endpoint, body);
+    if (ticket !== s.corpusSeq) return;
+    s.corpus = data.corpus;
+    s.enrichment.total = s.corpus.total_pairs;
+    if (applying) {
+      invalidateImport(s);
+      s.filename = $("file").value = $("content").value = $("speaker").value = "";
+    }
+    feedback("importMsg", applying ? "已导入 " + format(data.pairs_added) + " 条原话。" : body ? "已删除批次。" : "已刷新批次。", "good");
+    paintBatches(s);
+    patchRole(s, { corpus_total: s.corpus.total_pairs });
+    paintMemoryControls(s);
+    refreshJob(s);
+  });
+}
+function initMemory(s) {
+  paintMemory(s);
+  if (builds.has(s.id)) memoryAction(s, true);
+  $("buildMemory").onclick = () => memoryAction(s, true);
+  $("reloadMemory").onclick = () => memoryAction(s, false);
+  $("file").onchange = async () => {
+    const file = $("file").files[0];
+    if (!file) return;
+    const ticket = ++s.fileSeq;
+    invalidateImport(s);
+    s.filename = $("content").value = "";
+    if (file.size > maxTextBytes) {
+      $("file").value = "";
+      return feedback("importMsg", "文件超过 10 MB，请拆分文件或使用命令行导入。", "err");
+    }
+    $("preview").disabled = true;
+    try {
+      const content = await file.text();
+      if (!current(s) || ticket !== s.fileSeq) return;
+      $("content").value = content;
+      s.filename = file.name;
+      feedback("importMsg", "文件已读取，请解析预览。");
+    } catch {
+      if (current(s) && ticket === s.fileSeq) feedback("importMsg", "文件读取失败。", "err");
+    } finally {
+      if (current(s) && ticket === s.fileSeq) $("preview").disabled = false;
+    }
+  };
+  $("content").oninput = () => {
+    ++s.fileSeq;
+    s.filename = $("file").value = "";
+    $("preview").disabled = false;
+    invalidateImport(s);
+  };
+  $("speaker").oninput = () => invalidateImport(s);
+  $("preview").onclick = () => previewImport(s);
+  $("import").onclick = () => { if (s.preview) changeCorpus(s, "/import/apply", s.preview); };
+  $("refreshBatches").onclick = () => changeCorpus(s, "/state");
+  paintBatches(s);
+  $("doCards").checked = config.ready || !config.embedding_ready;
+  $("doVectors").checked = !config.ready && config.embedding_ready;
+  $("jobFields").oninput = () => updateJobControls(s);
+  $("autoCards").onchange = () => refreshJob(s, "/auto", { enabled: $("autoCards").checked });
+  $("refreshJob").onclick = () => refreshJob(s);
+  $("startJob").onclick = () => refreshJob(s, "", {
+    do_cards: $("doCards").checked, do_vectors: $("doVectors").checked,
+    limit: $("limit").valueAsNumber, batch_id: $("batch").value,
+  });
+  $("stopJob").onclick = () => refreshJob(s, "/stop", {});
+  paintJob(s);
+  scheduleJob(s);
+}
+
+function updateJobControls(s) {
+  const job = s.enrichment;
+  const cards = $("doCards").checked, vectors = $("doVectors").checked;
+  let hint = "";
+  if (job.running) hint = job.auto_running ? "自动标注中，关闭自动生成可停止后续任务。" : "任务运行中，进度自动刷新。";
+  else if (!job.total) hint = "请先导入语料。";
+  else if (!cards && !vectors) hint = "请选择增强方式。";
+  else if (!$("limit").validity.valid) hint = "请输入 1–20,000 的整数。";
+  else if (cards && !config.ready) hint = "请先配置对话模型。";
+  else if (vectors && !config.embedding_ready) hint = "请先配置向量模型。";
+  $("jobHint").textContent = hint;
+  $("jobFields").disabled = !!s.jobBusy || job.running;
+  $("autoCards").disabled = $("refreshJob").disabled = !!s.jobBusy;
+  $("startJob").disabled = !!hint || !!s.jobBusy;
+  $("stopJob").disabled = !job.running || !!s.jobBusy;
+}
+function paintJob(s) {
+  const job = s.enrichment;
+  $("autoCards").checked = job.auto_cards;
+  $("jobTotal").textContent = format(job.total);
+  for (const [type, count] of [["cards",job.cards_done],["vectors",job.vectors_done]]) {
+    $(type + "Done").textContent = format(count);
+    $(type + "Bar").max = Math.max(job.total, 1);
+    $(type + "Bar").value = count;
+  }
+  badge("jobState", job.running ? job.auto_running ? "自动标注中" : "运行中" : job.last_error ? "任务失败" : "空闲",
+    job.last_error ? "warn" : job.running ? "good" : "");
+  if (job.last_error) feedback("jobMsg", "增强失败 · " + job.last_error, "err");
+  updateJobControls(s);
+}
+function scheduleJob(s) {
+  clearTimeout(s.jobTimer);
+  if (!current(s) || authCancelled) return;
+  if (s.enrichment.running || (s.enrichment.auto_cards && s.tab === "memory")) {
+    s.jobTimer = setTimeout(() => refreshJob(s), s.enrichment.running ? 2500 : 10000);
+  }
+}
+async function refreshJob(s, suffix = "", body) {
+  if (!current(s) || s.jobBusy) return;
+  clearTimeout(s.jobTimer);
+  const ticket = ++s.jobSeq;
+  const valid = () => current(s) && ticket === s.jobSeq;
+  s.jobBusy = body !== undefined;
+  updateJobControls(s);
+  try {
+    const result = await botApi(s, "/corpus/enrich" + suffix, body);
+    if (!valid()) return;
+    const ended = s.enrichment.running && !result.running;
+    s.enrichment = result;
+    feedback("jobMsg", suffix === "/auto" ? (result.auto_cards ? "已开启新增语料自动标注。" : "已关闭自动标注。")
+      : suffix === "/stop" ? "已请求停止任务。" : ended ? "本次增强已结束。" : "", "good");
+    paintMemoryControls(s);
+  } catch (e) {
+    if (valid()) feedback("jobMsg", e.message, "err");
+  } finally {
+    if (valid()) {
+      s.jobBusy = false;
+      paintJob(s);
+      scheduleJob(s);
+    }
+  }
+}
+
+// An img element cannot attach X-Admin-Token. Fetch only visible thumbnails and
+// convert the authenticated JPEG response to a CSP-compatible data URL.
+function thumbnail(s, id, label) {
+  const img = node("img", null, "thumb");
+  img.alt = label;
+  img.dataset.key = id;
+  s.observer.observe(img);
+  return img;
+}
+async function loadThumbnail(s, img) {
+  const id = img.dataset.key;
+  if (!s.images.has(id)) {
+    s.images.set(id, request(s.path + "/asset/" + encodeURIComponent(id), { scope: s, image: true }));
+  }
+  try {
+    const src = await s.images.get(id);
+    if (current(s) && img.isConnected) img.src = src;
+  } catch {
+    s.images.delete(id);
+    if (current(s)) img.alt = "缩略图暂不可用";
+  }
+}
+function stickerLabel(s, label) {
+  const text = label.trim();
+  if (!text || [...text].length > 60) throw Error("请填写 1–60 字的含义标签。");
+  if (/[<>@＠{}\x00-\x1f]|https?:\/\//i.test(text)) throw Error("标签不能含链接、@、尖括号、花括号或控制字符。");
+  if (s.state.stickers.length >= 400) throw Error("最多添加 400 张表情包。");
+  if (s.state.stickers.some((item) => item.text === text)) throw Error("该含义标签已存在。");
+  return text;
+}
+function addSticker(s, id, label) {
+  const text = stickerLabel(s, label);
+  if (s.state.stickers.some((item) => item.id === id)) throw Error("该图片已在角色表情包中。");
+  s.state.stickers.unshift({ id, text, on: true });
+  s.names.delete(id);
+  paintStickers(s);
+  updateDraft(s);
+}
+function paintCached(s) {
+  const list = $("cachedList");
+  const ids = new Set(s.state.stickers.map((item) => item.id));
+  const unused = s.assets.filter((a) => !ids.has(a.id));
+  badge("cacheCount", unused.length);
+  list.replaceChildren();
+  if (!$("cached").open) return;
+  if (!unused.length) list.append(node("small", "暂无可添加的缓存图片。"));
+  for (const { id } of unused) {
+    const row = node("div", null, "flex item");
+    const input = node("input", null, "grow");
+    input.placeholder = "输入含义标签";
+    input.maxLength = 60;
+    input.setAttribute("aria-label", "缓存图片含义");
+    input.value = s.names.get(id) || "";
+    input.oninput = () => s.names.set(id, input.value);
+    const add = button("添加", () => {
+      try { addSticker(s, id, input.value); }
+      catch (e) { toast(e.message); }
+    });
+    row.append(thumbnail(s, id, "缓存图片"), input, add);
+    list.append(row);
+  }
+}
+function stickerHint(s) {
+  const enabled = s.state.stickers_enabled;
+  $("allowStickers").checked = enabled;
+  feedback("stickerHint", enabled ? "已允许使用启用的表情包。文字回复仍只使用历史原话。" : "已关闭，AI 不会调用表情包，仅使用纯原话回复。", enabled ? "good" : "");
+}
+function paintStickers(s) {
+  stickerHint(s);
+  const list = $("stickerList"), items = s.state.stickers;
+  list.replaceChildren();
+  $("noStickers").hidden = !!items.length;
+  badge("stickerCount", "已启用 " + items.filter((i) => i.on).length + " / " + items.length);
+  for (const item of items) {
+    const tile = node("article", null, "tile");
+    const actions = node("div", null, "row");
+    actions.append(toggle("启用 " + item.text, item.on, (value) => {
+      item.on = value;
+      badge("stickerCount", "已启用 " + items.filter((i) => i.on).length + " / " + items.length);
+      updateDraft(s);
+    }), button("移除", () => {
+      items.splice(items.indexOf(item), 1);
+      paintStickers(s);
+      updateDraft(s);
+    }, "danger"));
+    tile.append(thumbnail(s, item.id, item.text), node("strong", item.text), actions);
+    list.append(tile);
+  }
+  paintCached(s);
+}
+function initStickers(s) {
+  s.observer = new IntersectionObserver((entries, observer) => {
+    for (const item of entries) {
+      if (!item.isIntersecting) continue;
+      observer.unobserve(item.target);
+      if (current(s)) loadThumbnail(s, item.target);
+    }
+  }, { rootMargin: "360px" });
+  $("allowStickers").onchange = () => {
+    s.state.stickers_enabled = $("allowStickers").checked;
+    stickerHint(s);
+    updateDraft(s);
+  };
+  $("cached").ontoggle = () => { if (current(s)) paintCached(s); };
+  onSubmit("upload", () => run(s, $("upload"), "uploadMsg", async () => {
+    const file = $("imageFile").files[0];
+    if (!file || file.size > 16 * 1024 * 1024) throw Error("请选择 16 MB 以内的图片。");
+    const label = stickerLabel(s, $("imageLabel").value);
+    feedback("uploadMsg", "正在上传…");
+    s.uploading = true;
+    updateDraft(s);
+    try {
+      const data_base64 = await dataUrl(file);
+      const { id } = await botApi(s, "/sticker/upload", { data_base64 });
+      if (!s.assets.some((a) => a.id === id)) s.assets.unshift({ id });
+      addSticker(s, id, label);
+      $("upload").reset();
+      feedback("uploadMsg", "已添加，保存更改后生效。", "good");
+    } finally {
+      s.uploading = false;
+      if (current(s)) updateDraft(s);
+    }
+  }));
+}
+
+function chatHint(s) {
+  const external = $("useModel").checked;
+  $("chatHint").textContent = (s.dirty ? "有未保存的更改，试聊使用上次保存的设置。" : "试聊不会发送至 QQ 群。") +
+    (external ? "模型会收到消息、引用、上下文、人物记忆、匹配语料、回复偏好及表情包标签等信息。" : "当前仅使用本地检索。");
+}
+function clearChat(s) {
+  s.turn++;
+  s.history = [];
+  s.sending = $("send").disabled = false;
+  $("quotedBy").value = $("quotedText").value = $("message").value = "";
+  $("quote").open = false;
+  const empty = node("div", null, "empty");
+  empty.append(node("strong", "在这里试试 " + s.bot.name + " 的反应"), node("span", "发送一条消息，查看原话回复和检索过程。"));
+  $("chat").replaceChildren(empty);
+}
+function messageRow(s, mine) {
+  const row = node("div", null, "message" + (mine ? " me" : ""));
+  const body = node("div", null, "body");
+  row.append(node("span", mine ? "我" : first(s.bot.name), "avatar"), body);
+  $("chat").append(row);
+  return body;
+}
+function diagnostics(result) {
+  const meta = result.retrieval_meta || {};
+  const routes = meta.routes || {};
+  const detail = node("details", null, "diag");
+  const box = node("div");
+  const source = result.used_model ? "模型选句" : result.fallback ? "回退本地" : "本地选句";
+  detail.append(node("summary", `${source} · 召回 ${meta.recalled ?? 0} · 冷却过滤 ${meta.cooldown_filtered ?? 0} · 候选 ${meta.candidate_count ?? 0}`));
+  const queries = (meta.queries || []).join("、");
+  if (meta.reply_intent) box.append(node("p", "回复意图 · " + meta.reply_intent));
+  if (meta.mood) box.append(node("p", "语气 · " + meta.mood));
+  if (queries) box.append(node("p", "查询词 · " + queries));
+  box.append(node("p", `词法 ${routes.lexical ?? 0} · 回应动作 ${routes.act ?? 0} · 向量 ${routes.vector ?? 0} · 探索 ${routes.exploration ?? 0}`));
+  if (meta.vector_error) box.append(node("p", "向量检索异常 · " + meta.vector_error, "gold"));
+  if (result.corpus_hits?.length) {
+    const top = node("details");
+    top.append(node("summary", "查看命中原话 · Top " + result.corpus_hits.length));
+    const list = node("ol");
+    for (const hit of result.corpus_hits) list.append(node("li", [hit.speaker, hit.trigger && hit.trigger + " →", hit.reply].filter(Boolean).join(" ")));
+    top.append(list);
+    box.append(top);
+  }
+  detail.append(box);
+  detail.open = true;
+  return detail;
+}
+async function simulate(s) {
+  const text = $("message").value.trim();
+  if (!text || s.sending) return;
+  const quote = $("quote").open && $("quotedText").value.trim()
+    ? [$("quotedBy").value.trim() || "群友", $("quotedText").value.trim()] : null;
+  const body = { message: text, direct: $("direct").checked, use_model: $("useModel").checked,
+    history: s.history.slice(-24), quoted_message: quote };
+  const turn = ++s.turn;
+  const valid = () => current(s) && turn === s.turn;
+  s.sending = $("send").disabled = true;
+  const chat = $("chat");
+  chat.querySelector(".empty")?.remove();
+  const bubble = node("div", null, "bubble");
+  if (quote) bubble.append(node("blockquote", quote.join(" · ")));
+  bubble.append(node("span", text));
+  messageRow(s, true).append(bubble);
+  const reply = messageRow(s, false);
+  reply.append(node("small", "正在检索…"));
+  $("message").value = $("quotedText").value = "";
+  chat.scrollTop = chat.scrollHeight;
+  try {
+    const result = await botApi(s, "/simulate", body);
+    if (!valid()) return;
+    reply.replaceChildren();
+    const act = result.action || {};
+    const lines = act.bubbles || [];
+    if (act.action === "sticker" && act.id) {
+      const label = s.saved.stickers.find((a) => a.id === act.id)?.text || "表情包";
+      reply.append(thumbnail(s, act.id, label), node("small", label));
+    } else if (lines.length) {
+      for (const line of lines) reply.append(node("div", line, "bubble"));
+    } else reply.append(node("small", "本次保持沉默"));
+    reply.append(diagnostics(result));
+    s.history.push(["本人", text], ...lines.map((line) => ["机器人", line]));
+    s.history = s.history.slice(-24);
+  } catch (e) {
+    if (!valid()) return;
+    reply.replaceChildren(node("p", e.message, "notice err"));
+    if (!$("message").value) $("message").value = text;
+    if (quote && !$("quotedText").value) $("quotedText").value = quote[1];
+  } finally {
+    if (valid()) {
+      s.sending = $("send").disabled = false;
+      chat.scrollTop = chat.scrollHeight;
+    }
+  }
+}
+function initChat(s) {
+  clearChat(s);
+  $("clearChat").onclick = () => clearChat(s);
+  $("useModel").onchange = () => {
+    if (s.history.length || s.sending) {
+      clearChat(s);
+      toast("已切换试聊方式，之前的上下文已清空");
+    }
+    chatHint(s);
+  };
+  onSubmit("chatForm", () => simulate(s));
+  chatHint(s);
+}
+
+window.addEventListener("pagehide", () => {
+  clearTimers(session);
+  clearTimeout(overviewTimer);
+});
+window.addEventListener("pageshow", (e) => {
+  if (!e.persisted) return;
+  overview();
+  if (session?.bot) { refreshNap(session); refreshJob(session); }
+});
+overview();
