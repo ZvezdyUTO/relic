@@ -1,0 +1,78 @@
+import { node } from "./dom.js";
+
+const reasons = new Map(Object.entries({
+  direct_prob_skip: "未命中被 @ 回复概率",
+  hourly_chat_turns: "本群回复轮数已达上限",
+  hourly_proactive_turns: "本群主动插话已达上限",
+  hourly_global_turns: "角色总回复轮数已达上限",
+  hourly_chat_bubbles: "本群消息条数已达上限",
+  mention_suppress_interval: "高频 @ 延长了主动间隔",
+  mention_suppress_prob: "高频 @ 降低了主动通过率",
+  pass: "通过", allowed: "通过",
+}));
+export const reasonLabel = code => reasons.get(code) || code;
+const pct = value => value == null ? null : Number((value * 100).toFixed(2)) + "%";
+const usage = (used, limit) => (used ?? 0) + " / " + (limit === 0 ? "不限" : limit ?? "—");
+
+function suppressionText(info) {
+  if (!info) return "";
+  const count = `近 ${info.window_min} 分钟被 @ ${info.mentions} 次（阈值 ${info.threshold}）`;
+  if (!info.effective_interval) return count + " · 主动插话已关闭";
+  return count + (info.active
+    ? ` · 间隔 ×${info.multiplier}，当前 ${info.effective_interval} 秒 · 通过率 ${pct(info.proactive_pass_prob)}`
+    : ` · 未抑频 · 间隔 ${info.effective_interval} 秒`);
+}
+
+export function policyStage(p) {
+  const u = p.hourly_usage;
+  return {
+    title: "回复策略", data: p,
+    subtitle: [p.bubble_range && p.bubble_range.join("–") + " 条", p.direct_reply_prob != null && "被 @ 回复 " + pct(p.direct_reply_prob)].filter(Boolean).join(" · "),
+    fields: {
+      判定: reasonLabel(p.decision),
+      连发条数: p.bubble_range?.join("–"),
+      "被 @ 回复概率": pct(p.direct_reply_prob),
+      "被 @ 抽样值": pct(p.direct_prob_roll),
+      "被 @ 豁免限流": p.hourly_direct_exempt == null ? null : p.hourly_direct_exempt ? "是" : "否",
+      "决策前一小时用量": u?.global_turns == null ? null :
+        `角色 ${u.global_turns} 轮 · 本群 ${u.chat_turns} 轮 · 主动 ${u.chat_proactive_turns} 轮 · 消息 ${u.chat_bubbles} 条`,
+      动态抑频: suppressionText(p.mention_suppression),
+      主动抽样值: pct(p.proactive_suppress_roll),
+    },
+  };
+}
+
+export function paintPolicyStatus(s, status) {
+  const panel = document.getElementById("policyStatus");
+  panel.hidden = !status;
+  if (!status) return;
+  const chats = Object.entries(status.by_chat || {});
+  const suppressed = chats.filter(([, c]) => c.suppression?.active).length;
+  const total = status.global_turns, limit = status.hourly_global_turns;
+  const globalTag = node("span", "角色回复 " + usage(total, limit) + " 轮", "tag " + (limit && total >= limit ? "warn" : ""));
+  const summary = panel.querySelector("summary");
+  summary.replaceChildren(node("strong", "近 1 小时用量"), globalTag,
+    node("span", `${chats.length} 个会话 · ${suppressed} 个抑频中`, "tag " + (suppressed ? "warn" : "")));
+  const list = panel.querySelector(".policy-rooms");
+  list.replaceChildren();
+  if (!chats.length) list.append(node("small", "暂无会话用量"));
+  chats.sort(([,a],[,b]) => Number(b.suppression?.active) - Number(a.suppression?.active) || b.chat_turns - a.chat_turns);
+  for (const [id, c] of chats) {
+    const limits = c.limits || {};
+    const room = node("div", null, "policy-room");
+    const heading = node("div", null, "actions");
+    const name = s.rooms.get(id);
+    heading.append(node("strong", name && name !== id ? name + " · " + id : id));
+    if (c.suppression?.active) heading.append(node("span", "抑频中", "tag warn"));
+    if (limits.hourly_direct_exempt) heading.append(node("span", "被 @ 豁免限流", "tag"));
+    room.append(heading);
+    const values = node("div", null, "actions");
+    for (const [key, label] of [["chat_turns","回复轮数"], ["proactive_turns","主动轮数"], ["chat_bubbles","消息条数"]]) {
+      const used = key === "proactive_turns" ? c.chat_proactive_turns : c[key];
+      const max = limits["hourly_" + key];
+      values.append(node("span", label + " " + usage(used, max), "tag " + (max && used >= max ? "warn" : "")));
+    }
+    room.append(values, node("small", suppressionText(c.suppression)));
+    list.append(room);
+  }
+}

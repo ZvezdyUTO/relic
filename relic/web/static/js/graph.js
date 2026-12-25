@@ -1,3 +1,4 @@
+import { policyStage, reasonLabel } from "./policy.js";
 import { button, date, node } from "./dom.js";
 
 const routeLabels = { hyde: "HyDE", vector: "向量", act: "动作桶", raw: "原句", exploration: "条件探索" };
@@ -31,7 +32,7 @@ function describe(t) {
     { title: "审稿", data: critic, subtitle: ({ keep:"保留", revise:"删改", reject:"拦截", skipped:"已跳过" })[critic.verdict] || critic.verdict,
       missing: critic.verdict === "skipped", fields: { 结论: critic.verdict, 输入: critic.input_bubbles, 删除: critic.dropped_bubbles, 保留: critic.final_bubbles } },
     { title: "投递结果", data: delivery, subtitle: result(t), error: delivery.error || (delivery.partial_delivery ? "仅部分投递成功" : ""),
-      fields: { 结果: result(t), 原因: delivery.reason, 计划: t.planned_bubbles, 实发: delivery.sent_bubbles, 表情: t.sticker_id, 回执: delivery.sent_mids, 全程耗时: ms(t.elapsed_ms) } },
+      fields: { 结果: result(t), 原因: reasonLabel(delivery.reason), 计划: t.planned_bubbles, 实发: delivery.sent_bubbles, 表情: t.sticker_id, 回执: delivery.sent_mids, 全程耗时: ms(t.elapsed_ms) } },
   ];
   for (const stage of stages) {
     stage.time ??= stage.data.elapsed_ms;
@@ -45,6 +46,7 @@ function describe(t) {
   }
   const rows = stages.map(stage => [stage]);
   if (branches.length) rows.splice(2, 0, branches);
+  if (present(t.stages.policy)) rows.splice(1, 0, [policyStage(t.stages.policy)]);
   return rows;
 }
 

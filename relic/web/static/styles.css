@@ -251,3 +251,12 @@ dialog::backdrop { background:#04070dbd; backdrop-filter:blur(5px); }
   #monitor .monitor-filters > * { flex:1 1 135px; min-width:0; }
   #monitor .monitor-filters { width:100%; }
 }
+
+#policyStatus summary { flex-wrap:wrap; }
+.policy-rooms { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:12px; max-height:360px; overflow:auto; }
+.policy-room { display:grid; gap:8px; padding:12px; background:var(--well); border-radius:10px; align-content:start; }
+#replyPolicyCard input[type=range] { padding:0; height:30px; cursor:pointer; accent-color:var(--mint); }
+#directProbLabel { color:var(--mint); }
+#overrideChat { flex:1 1 180px; }
+#groupPolicyDetails .pair { gap:12px; }
+#replyPolicyCard .pair { grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)); gap:12px; }

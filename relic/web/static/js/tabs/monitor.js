@@ -1,3 +1,4 @@
+import { paintPolicyStatus, reasonLabel } from "../policy.js";
 import { botApi, current, run, tokenKey } from "../api.js";
 import { $, button, format, node, timeShort, toast } from "../dom.js";
 import { renderGraph } from "../graph.js";
@@ -95,11 +96,14 @@ function eventRow(s, ev) {
   const [label, tone] = eventBadges[ev.kind] || [ev.kind, ""];
   const text = node("div", null, "event-text");
   const room = ev.chat_name || ev.chat_key;
-  if (room) text.append(node("small", room));
+  const skip = ev.kind === "skip" && ev.detail?.reason;
+  const partial = sent && ev.detail?.partial;
+  const context = [room, skip && reasonLabel(skip), skip && ev.detail.partial && "已发送部分消息"].filter(Boolean);
+  if (context.length) text.append(node("small", context.join(" · ")));
   const lines = sent && ev.detail?.bubbles;
   text.append(node("div", lines?.length ? lines.join(" / ") : ev.summary));
   head.append(node("time", timeShort(ev.created_at)),
-    node("span", ev.detail?.partial ? "部分发送" : label, "tag " + (ev.detail?.partial ? "warn" : tone)), text);
+    node("span", partial ? "部分发送" : label, "tag " + (partial ? "warn" : tone)), text);
   row.append(head);
   if (sent) {
     row.classList.add("outgoing");
@@ -152,6 +156,18 @@ export async function loadEvents(s) {
   }
 }
 
+function applyMetrics(s, data) {
+  paintMetrics(s, data.metrics, data.runtime);
+  paintPolicyStatus(s, data.policy_status);
+}
+
+function updateMetrics(s) {
+  const ticket = s.metricLoadSeq = (s.metricLoadSeq || 0) + 1;
+  botApi(s, "/metrics").then(data => {
+    if (current(s) && ticket === s.metricLoadSeq) applyMetrics(s, data);
+  }).catch(() => {});
+}
+
 export async function refreshMonitorAll(s) {
   if (!current(s)) return;
   const mTicket = (s.metricLoadSeq = (s.metricLoadSeq || 0) + 1);
@@ -161,7 +177,7 @@ export async function refreshMonitorAll(s) {
       botApi(s, "/metrics"),
       loadEvents(s),
     ]);
-    if (current(s) && mTicket === s.metricLoadSeq) paintMetrics(s, m.metrics, m.runtime);
+    if (current(s) && mTicket === s.metricLoadSeq) applyMetrics(s, m);
   } catch (e) {
     if (current(s)) toast("刷新监控失败 · " + e.message);
   }
@@ -235,11 +251,9 @@ export async function startMonitorStream(s) {
           paintMetrics(s, payload.metrics, payload.runtime);
           s.streamDisconnectedOnce = false;
           s.streamRetryMs = 1500;
+          if (payload.type === "heartbeat") updateMetrics(s);
         } else if (payload.type === "stage") {
-          const mTicket = (s.metricLoadSeq = (s.metricLoadSeq || 0) + 1);
-          botApi(s, "/metrics").then((m) => {
-            if (current(s) && mTicket === s.metricLoadSeq) paintMetrics(s, m.metrics, m.runtime);
-          }).catch(() => {});
+          updateMetrics(s);
         } else if (payload.type === "event" || payload.type === "trace") {
           scheduleStreamRefresh(s);
         }

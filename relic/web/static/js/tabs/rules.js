@@ -47,8 +47,95 @@ export function validateConnectionForm(raw) {
   }
 }
 
+const DEFAULT_REPLY_POLICY = {
+  bubble_range: [2, 5],
+  direct_reply_prob: 1.0,
+  hourly_chat_turns: 15,
+  hourly_proactive_turns: 6,
+  hourly_global_turns: 60,
+  hourly_chat_bubbles: 45,
+  hourly_direct_exempt: false,
+  mention_suppress_enabled: true,
+  mention_suppress_window_min: 60,
+  mention_suppress_threshold: 3,
+  mention_suppress_strength: 0.5,
+};
+
+function ensurePolicy(st) {
+  st.reply_policy = { ...DEFAULT_REPLY_POLICY, ...(st.reply_policy || {}) };
+  if (!Array.isArray(st.reply_policy.bubble_range) || st.reply_policy.bubble_range.length !== 2) {
+    st.reply_policy.bubble_range = [2, 5];
+  }
+  if (!st.group_policies || typeof st.group_policies !== "object") {
+    st.group_policies = {};
+  }
+  return st.reply_policy;
+}
+
 export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, overview, paintStickers, chatHint }) {
+  const supportsPolicy = !!s.saved.reply_policy;
+  $("replyPolicyCard").hidden = !supportsPolicy;
+  ensurePolicy(s.saved);
   const platform = () => s.bot.platform || "onebot_v11";
+
+  function policyError() {
+    const pol = ensurePolicy(s.state);
+    const [bMin, bMax] = pol.bubble_range;
+    if (!Number.isInteger(bMin) || !Number.isInteger(bMax) || bMin < 1 || bMax > 8 || bMin > bMax) {
+      return "连发条数需为 1–8 的整数，且最小值不大于最大值";
+    }
+    const prob = Number(pol.direct_reply_prob);
+    if (!Number.isFinite(prob) || prob < 0 || prob > 1) {
+      return "被 @ 回复概率需在 0%–100% 之间";
+    }
+    const limits = [
+      [pol.hourly_chat_turns, 1000, "单群每小时回复轮数"],
+      [pol.hourly_proactive_turns, 1000, "单群每小时主动插话轮数"],
+      [pol.hourly_global_turns, 5000, "全角色每小时回复轮数"],
+      [pol.hourly_chat_bubbles, 3000, "单群每小时消息条数"],
+    ];
+    for (const [val, hi, label] of limits) {
+      if (!Number.isInteger(val) || val < 0 || val > hi) return `${label}需为 0–${hi} 的整数`;
+    }
+    if (!Number.isInteger(pol.mention_suppress_window_min) || pol.mention_suppress_window_min < 5 || pol.mention_suppress_window_min > 360) {
+      return "动态抑频统计窗口需为 5–360 分钟";
+    }
+    if (!Number.isInteger(pol.mention_suppress_threshold) || pol.mention_suppress_threshold < 1 || pol.mention_suppress_threshold > 50) {
+      return "动态抑频触发阈值需为 1–50 次";
+    }
+    const str = Number(pol.mention_suppress_strength);
+    if (!Number.isFinite(str) || str < 0.1 || str > 3.0) {
+      return "动态抑频强度需在 0.1–3.0 之间";
+    }
+    for (const [gid, ov] of Object.entries(s.state.group_policies || {})) {
+      if (ov.proactive_interval !== undefined) {
+        const iv = ov.proactive_interval;
+        if (!Number.isInteger(iv) || (iv !== 0 && (iv < 30 || iv > 86400))) {
+          return `群 ${gid} 主动插话间隔需为 0 或 30–86400 秒`;
+        }
+      }
+      if (ov.bubble_range !== undefined) {
+        const [lo, hi] = ov.bubble_range;
+        if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < 1 || hi > 8 || lo > hi) {
+          return `群 ${gid} 连发条数需为 1–8 且最小值不大于最大值`;
+        }
+      }
+      if (ov.direct_reply_prob !== undefined) {
+        const p = Number(ov.direct_reply_prob);
+        if (!Number.isFinite(p) || p < 0 || p > 1) return `群 ${gid} 被 @ 回复概率需在 0%–100%`;
+      }
+      for (const [k, hi, lbl] of [
+        ["hourly_chat_turns", 1000, "每小时回复轮数"],
+        ["hourly_proactive_turns", 1000, "每小时主动轮数"],
+        ["hourly_chat_bubbles", 3000, "每小时消息条数"],
+      ]) {
+        if (ov[k] !== undefined && (!Number.isInteger(ov[k]) || ov[k] < 0 || ov[k] > hi)) {
+          return `群 ${gid} ${lbl}需为 0–${hi} 的整数`;
+        }
+      }
+    }
+    return "";
+  }
 
   function setMode(live) {
     s.state.live_reply = live;
@@ -78,8 +165,10 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
 
   function updateDraft() {
     const pace = s.state.proactive_interval;
-    const error = targetError() || (Number.isInteger(pace) && (pace === 0 || (pace >= 30 && pace <= 86400))
+    const polErr = policyError();
+    const error = targetError() || polErr || (Number.isInteger(pace) && (pace === 0 || (pace >= 30 && pace <= 86400))
       ? "" : "请输入 0 或 30–86400 的整数秒数");
+    feedback("policyMsg", polErr, polErr ? "err" : "");
     s.dirty = JSON.stringify(s.saved) !== JSON.stringify(s.state);
     $("savebar").hidden = !s.dirty;
     $("save").disabled = !!error || !!s.saving || !!s.uploading;
@@ -120,6 +209,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     if (enable) selected.add(id);
     else selected.delete(id);
     s.state.enabled_groups = [...selected];
+    paintOverrideSelector();
     updateDraft();
     return true;
   }
@@ -135,6 +225,8 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
       const row = node("div", null, "row item");
       const info = node("div", null, "grow");
       info.append(node("strong", name && name !== id ? name : "会话 " + id), node("small", id));
+      const hasOv = Boolean(s.state.group_policies?.[id] && Object.keys(s.state.group_policies[id]).length);
+      const ovTag = hasOv ? node("span", "自定义策略", "tag warn") : null;
       const tag = node("span");
       const mark = (on) => {
         tag.className = on ? "tag good" : "tag";
@@ -145,7 +237,8 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
         if (!changeGroup(id, on)) control.checked = !on;
         mark(control.checked);
       });
-      row.append(info, tag, control);
+      if (ovTag) row.append(info, ovTag, tag, control);
+      else row.append(info, tag, control);
       list.append(row);
     }
     if (!list.childElementCount) {
@@ -157,8 +250,135 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     updateDraft();
   }
 
+  function paintPolicySummary() {
+    const pol = ensurePolicy(s.state);
+    const [bMin, bMax] = pol.bubble_range;
+    const pct = Number((pol.direct_reply_prob * 100).toFixed(2));
+    $("directProb").setAttribute("aria-valuetext", pct + "%");
+    $("bubbleHint").textContent = bMin === bMax
+      ? `每次回复固定发送 ${bMin} 条原话。`
+      : `每次回复按顺序连发 ${bMin}–${bMax} 条原话。`;
+    $("directProbLabel").textContent = `${pct}%`;
+    $("policySummaryTag").textContent = `${bMin}–${bMax} 条 · @回 ${pct}%`;
+    const validSuppression = ["mentionSuppressWindow", "mentionSuppressThreshold", "mentionSuppressStrength"]
+      .every(id => $(id).value && $(id).validity.valid);
+    $("mentionSuppressFields").hidden = !pol.mention_suppress_enabled && validSuppression;
+    if (!validSuppression) {
+      $("mentionSuppressPreview").textContent = "请检查统计窗口、触发阈值和抑频强度。";
+    } else if (pol.mention_suppress_enabled) {
+      const w = pol.mention_suppress_window_min;
+      const th = pol.mention_suppress_threshold;
+      const st = Number(pol.mention_suppress_strength);
+      const m1 = Math.min(8, +(1 + st).toFixed(2));
+      const m2 = Math.min(8, +(1 + 2 * st).toFixed(2));
+      const p1 = Math.round(100 / m1);
+      const p2 = Math.round(100 / m2);
+      $("mentionSuppressPreview").textContent =
+        `近 ${w} 分钟被 @ 达 ${th} 次起：第 ${th} 次主动间隔 ×${m1}（通过率 ${p1}%），第 ${th + 1} 次 ×${m2}（${p2}%），上限 ×8。`;
+    } else {
+      $("mentionSuppressPreview").textContent = "已关闭：被 @ 频率不会影响主动插话节奏。";
+    }
+    const ovCount = Object.keys(s.state.group_policies || {}).length;
+    $("groupOverrideCount").textContent = ovCount ? `${ovCount} 个群` : "未设置";
+  }
+
+  function paintOverrideSelector() {
+    const sel = $("overrideChat");
+    const cur = sel.value;
+    const enabled = s.state.enabled_groups || [];
+    const ovKeys = Object.keys(s.state.group_policies || {});
+    const ids = [...new Set([...enabled, ...ovKeys])];
+    sel.replaceChildren(
+      new Option("选择白名单会话…", ""),
+      ...ids.map((id) => {
+        const name = s.rooms.get(id);
+        const hasOv = Boolean(s.state.group_policies?.[id]);
+        const label = (name && name !== id ? `${name} · ${id}` : id) + (hasOv ? " ★" : "");
+        return new Option(label, id);
+      }),
+    );
+    if (cur && ids.includes(cur)) sel.value = cur;
+    paintOverrideFields();
+  }
+
+  function paintOverrideFields() {
+    const gid = $("overrideChat").value;
+    const ov = gid ? (s.state.group_policies?.[gid] || {}) : null;
+    $("overrideFields").hidden = !gid;
+    $("clearGroupOverride").disabled = !gid || !ov || !Object.keys(ov).length;
+    if (!gid) return;
+    $("ovExempt").value = String(ov.hourly_direct_exempt ?? "");
+    $("ovSuppress").value = String(ov.mention_suppress_enabled ?? "");
+    $("ovInterval").value = ov.proactive_interval ?? "";
+    $("ovDirectProb").value = ov.direct_reply_prob !== undefined ? Number((ov.direct_reply_prob * 100).toFixed(2)) : "";
+    $("ovBubbleMin").value = ov.bubble_range ? ov.bubble_range[0] : "";
+    $("ovBubbleMax").value = ov.bubble_range ? ov.bubble_range[1] : "";
+    $("ovChatTurns").value = ov.hourly_chat_turns ?? "";
+    $("ovProactiveTurns").value = ov.hourly_proactive_turns ?? "";
+    $("ovChatBubbles").value = ov.hourly_chat_bubbles ?? "";
+  }
+
+  function writeOverrideFromInputs() {
+    const gid = $("overrideChat").value;
+    if (!gid) return;
+    const pol = ensurePolicy(s.state);
+    const next = {};
+    if ($("ovExempt").value) next.hourly_direct_exempt = $("ovExempt").value === "true";
+    if ($("ovSuppress").value) next.mention_suppress_enabled = $("ovSuppress").value === "true";
+    const numOrNull = (id) => {
+      const raw = $(id).value.trim();
+      return raw === "" ? null : Number(raw);
+    };
+    const iv = numOrNull("ovInterval");
+    if (iv !== null) next.proactive_interval = iv;
+    const dp = numOrNull("ovDirectProb");
+    if (dp !== null) next.direct_reply_prob = Math.round(dp * 100) / 10000;
+    const bMin = numOrNull("ovBubbleMin");
+    const bMax = numOrNull("ovBubbleMax");
+    if (bMin !== null || bMax !== null) {
+      next.bubble_range = [
+        bMin !== null ? bMin : pol.bubble_range[0],
+        bMax !== null ? bMax : pol.bubble_range[1],
+      ];
+    }
+    const ct = numOrNull("ovChatTurns");
+    if (ct !== null) next.hourly_chat_turns = ct;
+    const pt = numOrNull("ovProactiveTurns");
+    if (pt !== null) next.hourly_proactive_turns = pt;
+    const cb = numOrNull("ovChatBubbles");
+    if (cb !== null) next.hourly_chat_bubbles = cb;
+
+    if (Object.keys(next).length) s.state.group_policies = { ...s.state.group_policies, [gid]: next };
+    else delete s.state.group_policies[gid];
+    const currentOption = $("overrideChat").selectedOptions[0];
+    currentOption.textContent = currentOption.textContent.replace(/ ★$/, "") + (Object.keys(next).length ? " ★" : "");
+    $("clearGroupOverride").disabled = !Object.keys(next).length;
+    paintPolicySummary();
+    paintGroups();
+    updateDraft();
+  }
+
+  function paintPolicy() {
+    const pol = ensurePolicy(s.state);
+    $("bubbleMin").value = pol.bubble_range[0];
+    $("bubbleMax").value = pol.bubble_range[1];
+    $("directProb").value = Math.round(Number(pol.direct_reply_prob) * 100);
+    $("hourlyChatTurns").value = pol.hourly_chat_turns;
+    $("hourlyProactiveTurns").value = pol.hourly_proactive_turns;
+    $("hourlyGlobalTurns").value = pol.hourly_global_turns;
+    $("hourlyChatBubbles").value = pol.hourly_chat_bubbles;
+    $("hourlyDirectExempt").checked = !!pol.hourly_direct_exempt;
+    $("mentionSuppressEnabled").checked = !!pol.mention_suppress_enabled;
+    $("mentionSuppressWindow").value = pol.mention_suppress_window_min;
+    $("mentionSuppressThreshold").value = pol.mention_suppress_threshold;
+    $("mentionSuppressStrength").value = pol.mention_suppress_strength;
+    paintPolicySummary();
+    paintOverrideSelector();
+  }
+
   function paintRules() {
     const st = s.state;
+    ensurePolicy(st);
     for (const id of st.enabled_groups) if (!s.rooms.has(id)) s.rooms.set(id, id);
     $("dryRunObserve").checked = !!st.dry_run_in_observe;
     $("pace").value = [0, 75, 180, 600].includes(st.proactive_interval) ? String(st.proactive_interval) : "custom";
@@ -167,6 +387,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     [$("startHour").value, $("endHour").value] = st.quiet_hours;
     $("persona").value = st.persona;
     $("targets").value = st.auto_collect.targets.join(", ");
+    paintPolicy();
     paintTargets();
     paintGroups();
     setMode(st.live_reply);
@@ -260,6 +481,47 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
   };
   $("interval").oninput = () => { s.state.proactive_interval = $("interval").valueAsNumber; updateDraft(); };
   $("persona").oninput = () => { s.state.persona = $("persona").value; updateDraft(); };
+
+  const onPolicyChange = (event) => {
+    const pol = ensurePolicy(s.state);
+    pol.bubble_range = [$("bubbleMin").valueAsNumber, $("bubbleMax").valueAsNumber];
+    if (event.target.id === "directProb") pol.direct_reply_prob = $("directProb").valueAsNumber / 100;
+    pol.hourly_chat_turns = $("hourlyChatTurns").valueAsNumber;
+    pol.hourly_proactive_turns = $("hourlyProactiveTurns").valueAsNumber;
+    pol.hourly_global_turns = $("hourlyGlobalTurns").valueAsNumber;
+    pol.hourly_chat_bubbles = $("hourlyChatBubbles").valueAsNumber;
+    pol.hourly_direct_exempt = $("hourlyDirectExempt").checked;
+    pol.mention_suppress_enabled = $("mentionSuppressEnabled").checked;
+    pol.mention_suppress_window_min = $("mentionSuppressWindow").valueAsNumber;
+    pol.mention_suppress_threshold = $("mentionSuppressThreshold").valueAsNumber;
+    pol.mention_suppress_strength = $("mentionSuppressStrength").valueAsNumber;
+    paintPolicySummary();
+    updateDraft();
+  };
+  for (const id of [
+    "bubbleMin", "bubbleMax", "directProb",
+    "hourlyChatTurns", "hourlyProactiveTurns", "hourlyGlobalTurns", "hourlyChatBubbles",
+    "mentionSuppressWindow", "mentionSuppressThreshold", "mentionSuppressStrength",
+  ]) {
+    $(id).oninput = onPolicyChange;
+  }
+  $("hourlyDirectExempt").onchange = onPolicyChange;
+  $("mentionSuppressEnabled").onchange = onPolicyChange;
+
+  $("ovExempt").onchange = $("ovSuppress").onchange = writeOverrideFromInputs;
+  $("overrideChat").onchange = () => paintOverrideFields();
+  for (const id of ["ovInterval", "ovDirectProb", "ovBubbleMin", "ovBubbleMax", "ovChatTurns", "ovProactiveTurns", "ovChatBubbles"]) {
+    $(id).oninput = writeOverrideFromInputs;
+  }
+  $("clearGroupOverride").onclick = () => {
+    const gid = $("overrideChat").value;
+    if (!gid) return;
+    delete s.state.group_policies[gid];
+    paintOverrideSelector();
+    paintPolicySummary();
+    paintGroups();
+    updateDraft();
+  };
   $("collect").onchange = () => { s.state.auto_collect.enabled = $("collect").checked; paintTargets(); };
   $("targets").oninput = () => {
     s.state.auto_collect.targets = [...new Set($("targets").value.split(/[,，\r\n]+/).map((v) => v.trim()).filter(Boolean))];
@@ -307,7 +569,12 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     await run(s, $("botView"), null, async () => {
       const draft = structuredClone(s.state);
       draft.persona = draft.persona.trim();
-      const result = await botApi(s, "/save", { rev: s.rev, state: draft });
+      const payload = { ...draft };
+      if (!supportsPolicy) {
+        delete payload.reply_policy;
+        delete payload.group_policies;
+      }
+      const result = await botApi(s, "/save", { rev: s.rev, state: payload });
       s.rev = result.rev;
       s.groups = result.groups;
       s.rooms = new Map(Object.entries(result.groups));
