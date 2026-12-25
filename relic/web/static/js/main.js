@@ -351,6 +351,7 @@ async function selectRole(id, force = false) {
     $("renameRole").hidden = false;
     $("renameRole").onclick = () => {
       showTab(s, "rules");
+      $("roleDefaults").click();
       $("settings").open = true;
       const field = $("editForm").elements.namedItem("name");
       field.focus({ preventScroll: true });

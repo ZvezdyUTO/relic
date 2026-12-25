@@ -257,6 +257,51 @@ dialog::backdrop { background:#04070dbd; backdrop-filter:blur(5px); }
 .policy-room { display:grid; gap:8px; padding:12px; background:var(--well); border-radius:10px; align-content:start; }
 #replyPolicyCard input[type=range] { padding:0; height:30px; cursor:pointer; accent-color:var(--mint); }
 #directProbLabel { color:var(--mint); }
-#overrideChat { flex:1 1 180px; }
-#groupPolicyDetails .pair { gap:12px; }
 #replyPolicyCard .pair { grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)); gap:12px; }
+
+/* Group navigation and per-room settings */
+.room-bar { display:flex; align-items:center; gap:5px; min-width:0; padding:6px; background:var(--sidebar); border:1px solid var(--line); border-radius:13px; }
+#roomTabs { display:flex; flex:1; min-width:0; align-items:center; gap:3px; overflow-x:auto; scrollbar-width:none; overscroll-behavior-x:contain; }
+#roomTabs::-webkit-scrollbar { display:none; }
+.room-tab,.room-arrow { flex:none; background:transparent; border:1px solid transparent; color:var(--muted); }
+.room-tab { height:40px; padding:0 14px; gap:9px; }
+.room-tab span { max-width:170px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.room-tab.custom::after { content:""; width:5px; height:5px; transform:rotate(45deg); background:var(--gold); }
+.room-tab[aria-current=true] { background:#183433; border-color:#2e625a; color:var(--mint); }
+.room-tab:focus-visible { outline-offset:-3px; }
+#roleDefaults { background-color:var(--card); }
+#roleDefaults[aria-current=true] { background:var(--teal); }
+.room-arrow { padding:0; width:28px; font:22px var(--mono); }
+.room-arrow:disabled { opacity:.26; }
+#manageRooms { flex:none; }
+.room-heading { display:flex; align-items:center; justify-content:space-between; gap:16px; padding-block:17px; }
+.room-heading .avatar { width:44px; height:44px; font-size:19px; }
+.room-heading .actions { gap:16px; }
+#roomTitle { margin-bottom:2px; }
+#roomState { font-weight:600; }
+.room-heading .check { border-left:1px solid var(--edge); padding-left:16px; }
+#overrideFields { align-items:stretch; }
+#overrideFields .card { gap:19px; }
+#overrideFields .pair { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#overrideFields input::placeholder { color:var(--muted); }
+.percent { display:flex; align-items:center; color:var(--mint); font:600 14px var(--mono); }
+#ovDirectProb { width:80px; text-align:right; font:inherit; padding:5px 7px; color:inherit; margin-right:5px; }
+#ovProbSlider { padding:0; height:24px; margin-top:7px; }
+#groups .room-jump { color:var(--ink); padding:0; min-height:24px; text-align:left; font-size:14px; }
+#groups .room-jump:hover { color:var(--mint); }
+#roomPicker .list { max-height:48dvh; }
+@media(max-width:760px) {
+  .room-bar { gap:1px; padding:4px; }
+  .room-tab { height:36px; padding:0 9px; font-size:12px; gap:6px; }
+  .room-tab span { max-width:min(29vw,150px); }
+  #roleDefaults .i,#manageRooms span { display:none; }
+  .room-arrow { width:21px; }
+  .room-heading { align-items:stretch; flex-direction:column; gap:12px; }
+  .room-heading .actions { justify-content:space-between; border-top:1px solid var(--line); padding-top:10px; }
+  .room-heading .check { padding:0; border:0; }
+  #groupTools { flex-wrap:wrap; }
+  #groupTools input { flex:1 1 150px; }
+  #groups .item { flex-wrap:wrap; }
+  #groups .grow { min-width:110px; }
+  #roomPicker { padding:16px; }
+}

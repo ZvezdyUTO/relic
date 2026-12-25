@@ -151,6 +151,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
               ? "观察模式（已开启试跑 Trace）· 不外发任何消息，但会执行完整推理并写入「实时追踪」。"
               : "观察模式 · 零消息外发、零推理消耗，仅在白名单会话记录历史与自动收集。"));
     feedback("modeHint", text, live || pending ? "warn" : "good");
+    paintRoomHeader();
     updateDraft();
   }
 
@@ -209,7 +210,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     if (enable) selected.add(id);
     else selected.delete(id);
     s.state.enabled_groups = [...selected];
-    paintOverrideSelector();
+    paintRoomTabs();
     updateDraft();
     return true;
   }
@@ -224,7 +225,11 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
       if (query && !(id + " " + name).toLowerCase().includes(query)) continue;
       const row = node("div", null, "row item");
       const info = node("div", null, "grow");
-      info.append(node("strong", name && name !== id ? name : "会话 " + id), node("small", id));
+      const jump = button(name && name !== id ? name : "会话 " + id, () => {
+        $("roomPicker").close();
+        selectRoom(id);
+      }, "bare room-jump");
+      info.append(jump, node("small", id));
       const hasOv = Boolean(s.state.group_policies?.[id] && Object.keys(s.state.group_policies[id]).length);
       const ovTag = hasOv ? node("span", "自定义策略", "tag warn") : null;
       const tag = node("span");
@@ -278,35 +283,124 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     } else {
       $("mentionSuppressPreview").textContent = "已关闭：被 @ 频率不会影响主动插话节奏。";
     }
-    const ovCount = Object.keys(s.state.group_policies || {}).length;
-    $("groupOverrideCount").textContent = ovCount ? `${ovCount} 个群` : "未设置";
   }
 
-  function paintOverrideSelector() {
-    const sel = $("overrideChat");
-    const cur = sel.value;
-    const enabled = s.state.enabled_groups || [];
-    const ovKeys = Object.keys(s.state.group_policies || {});
-    const ids = [...new Set([...enabled, ...ovKeys])];
-    sel.replaceChildren(
-      new Option("选择白名单会话…", ""),
-      ...ids.map((id) => {
-        const name = s.rooms.get(id);
-        const hasOv = Boolean(s.state.group_policies?.[id]);
-        const label = (name && name !== id ? `${name} · ${id}` : id) + (hasOv ? " ★" : "");
-        return new Option(label, id);
-      }),
-    );
-    if (cur && ids.includes(cur)) sel.value = cur;
-    paintOverrideFields();
+  const tabs = $("roomTabs");
+  let selectedRoom;
+  const roomName = id => s.rooms.get(id) || id;
+
+  function updateArrows() {
+    $("roomsPrev").disabled = tabs.scrollLeft < 1;
+    $("roomsNext").disabled = tabs.scrollLeft + tabs.clientWidth >= tabs.scrollWidth - 1;
   }
+
+  function revealRoom() {
+    const tab = tabs.querySelector('[aria-current="true"]');
+    if (tab && tabs.clientWidth) {
+      const frame = tabs.getBoundingClientRect(), item = tab.getBoundingClientRect();
+      if (item.left < frame.left) tabs.scrollLeft += item.left - frame.left;
+      else if (item.right > frame.right) tabs.scrollLeft += item.right - frame.right;
+    }
+    updateArrows();
+  }
+
+  function paintRoomHeader() {
+    if (!selectedRoom) return;
+    const enabled = s.state.enabled_groups.includes(selectedRoom);
+    const custom = Object.hasOwn(s.state.group_policies, selectedRoom);
+    $("roomTitle").textContent = roomName(selectedRoom);
+    $("roomIcon").textContent = [...roomName(selectedRoom)][0];
+    $("roomEnabled").checked = enabled;
+    $("roomState").textContent = enabled ? "本群已启用" : "本群未启用";
+    $("roomIdentity").textContent = [selectedRoom, custom ? "本群自定义" : "沿用角色默认",
+      !enabled ? "关闭期间不回复、不收集" : s.state.live_reply ? "正式开口" : "观察模式"].join(" · ");
+    $("clearGroupOverride").disabled = !custom;
+    $("clearGroupOverride").hidden = !supportsPolicy;
+    const tab = tabs.querySelector('[aria-current="true"]');
+    if (tab) tab.classList.toggle("custom", custom);
+  }
+
+  function selectRoom(id) {
+    selectedRoom = id;
+    $("roleDefaults").setAttribute("aria-current", !id);
+    for (const tab of tabs.children) tab.setAttribute("aria-current", tab.dataset.room === id);
+    $("roomSettings").hidden = !id;
+    $("defaultSettings").hidden = !!id;
+    paintOverrideFields();
+    paintRoomHeader();
+    revealRoom();
+  }
+
+  function paintRoomTabs() {
+    const enabled = new Set(s.state.enabled_groups);
+    const ids = [...s.rooms.keys()].sort((a,b) => Number(enabled.has(b)) - Number(enabled.has(a)));
+    if (selectedRoom == null || (selectedRoom && !s.rooms.has(selectedRoom))) selectedRoom = ids[0] || "";
+    tabs.replaceChildren(...ids.map(id => {
+      const tab = button(null, () => selectRoom(id), "room-tab");
+      tab.dataset.room = id;
+      tab.title = roomName(id) + " · " + id + (enabled.has(id) ? " · 已启用" : " · 未启用");
+      tab.setAttribute("aria-label", tab.title);
+      tab.classList.toggle("custom", Object.hasOwn(s.state.group_policies, id));
+      tab.append(node("i", null, enabled.has(id) ? "dot good" : "dot"), node("span", roomName(id)));
+      return tab;
+    }));
+    if (!ids.length) tabs.append(button("添加或同步群聊", () => $("manageRooms").click(), "bare"));
+    selectRoom(selectedRoom);
+  }
+
+  $("roleDefaults").onclick = () => selectRoom("");
+  $("roomsPrev").onclick = () => tabs.scrollBy({ left: -tabs.clientWidth * .8, behavior: "smooth" });
+  $("roomsNext").onclick = () => tabs.scrollBy({ left: tabs.clientWidth * .8, behavior: "smooth" });
+  tabs.onscroll = updateArrows;
+  tabs.onwheel = event => {
+    if (event.ctrlKey || event.deltaX || !event.deltaY || tabs.scrollWidth <= tabs.clientWidth) return;
+    const before = tabs.scrollLeft;
+    tabs.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+    if (tabs.scrollLeft !== before) event.preventDefault();
+  };
+  tabs.onkeydown = event => {
+    const tab = event.target.closest("button");
+    if (!tab) return;
+    const target = { ArrowLeft: tab.previousElementSibling, ArrowRight: tab.nextElementSibling,
+      Home: tabs.firstElementChild, End: tabs.lastElementChild }[event.key];
+    if (target instanceof HTMLButtonElement) {
+      event.preventDefault();
+      target.focus({ preventScroll: true });
+      target.click();
+    }
+  };
+  const resize = new ResizeObserver(revealRoom);
+  resize.observe(tabs);
+  s.controller.signal.addEventListener("abort", () => resize.disconnect(), { once: true });
+  $("roomEnabled").onchange = () => {
+    if (!changeGroup(selectedRoom, $("roomEnabled").checked)) {
+      $("roomEnabled").checked = false;
+      toast($("groupMsg").textContent);
+    }
+  };
+  $("manageRooms").onclick = () => {
+    $("groupSearch").value = "";
+    feedback("groupMsg");
+    paintGroups();
+    $("roomPicker").showModal();
+    $("groupSearch").focus();
+  };
+  $("closePicker").onclick = () => $("roomPicker").close();
 
   function paintOverrideFields() {
-    const gid = $("overrideChat").value;
-    const ov = gid ? (s.state.group_policies?.[gid] || {}) : null;
-    $("overrideFields").hidden = !gid;
-    $("clearGroupOverride").disabled = !gid || !ov || !Object.keys(ov).length;
+    const gid = selectedRoom;
+    const ov = Object.hasOwn(s.state.group_policies, gid) ? s.state.group_policies[gid] : {};
+    $("overrideFields").hidden = !gid || !supportsPolicy;
     if (!gid) return;
+    const p = s.state.reply_policy;
+    for (const [key, val] of Object.entries({
+      ovInterval: s.state.proactive_interval, ovDirectProb: Number((p.direct_reply_prob * 100).toFixed(2)),
+      ovBubbleMin: p.bubble_range[0], ovBubbleMax: p.bubble_range[1], ovChatTurns: p.hourly_chat_turns,
+      ovProactiveTurns: p.hourly_proactive_turns, ovChatBubbles: p.hourly_chat_bubbles,
+    })) $(key).placeholder = Number.isFinite(val) ? String(val) : "未设置";
+    $("ovProbSlider").value = (ov.direct_reply_prob ?? p.direct_reply_prob) * 100;
+    $("ovExempt").options[0].textContent = p.hourly_direct_exempt ? "默认 · 豁免" : "默认 · 不豁免";
+    $("ovSuppress").options[0].textContent = p.mention_suppress_enabled ? "默认 · 开启" : "默认 · 关闭";
     $("ovExempt").value = String(ov.hourly_direct_exempt ?? "");
     $("ovSuppress").value = String(ov.mention_suppress_enabled ?? "");
     $("ovInterval").value = ov.proactive_interval ?? "";
@@ -319,7 +413,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
   }
 
   function writeOverrideFromInputs() {
-    const gid = $("overrideChat").value;
+    const gid = selectedRoom;
     if (!gid) return;
     const pol = ensurePolicy(s.state);
     const next = {};
@@ -350,11 +444,8 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
 
     if (Object.keys(next).length) s.state.group_policies = { ...s.state.group_policies, [gid]: next };
     else delete s.state.group_policies[gid];
-    const currentOption = $("overrideChat").selectedOptions[0];
-    currentOption.textContent = currentOption.textContent.replace(/ ★$/, "") + (Object.keys(next).length ? " ★" : "");
-    $("clearGroupOverride").disabled = !Object.keys(next).length;
-    paintPolicySummary();
-    paintGroups();
+    $("ovProbSlider").value = (next.direct_reply_prob ?? pol.direct_reply_prob) * 100;
+    paintRoomHeader();
     updateDraft();
   }
 
@@ -373,13 +464,13 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     $("mentionSuppressThreshold").value = pol.mention_suppress_threshold;
     $("mentionSuppressStrength").value = pol.mention_suppress_strength;
     paintPolicySummary();
-    paintOverrideSelector();
+    paintRoomTabs();
   }
 
   function paintRules() {
     const st = s.state;
     ensurePolicy(st);
-    for (const id of st.enabled_groups) if (!s.rooms.has(id)) s.rooms.set(id, id);
+    for (const id of [...st.enabled_groups, ...Object.keys(st.group_policies)]) if (!s.rooms.has(id)) s.rooms.set(id, id);
     $("dryRunObserve").checked = !!st.dry_run_in_observe;
     $("pace").value = [0, 75, 180, 600].includes(st.proactive_interval) ? String(st.proactive_interval) : "custom";
     $("customPace").hidden = $("pace").value !== "custom";
@@ -389,7 +480,6 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     $("targets").value = st.auto_collect.targets.join(", ");
     paintPolicy();
     paintTargets();
-    paintGroups();
     setMode(st.live_reply);
   }
 
@@ -509,17 +599,18 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
   $("mentionSuppressEnabled").onchange = onPolicyChange;
 
   $("ovExempt").onchange = $("ovSuppress").onchange = writeOverrideFromInputs;
-  $("overrideChat").onchange = () => paintOverrideFields();
+  $("ovProbSlider").oninput = () => {
+    $("ovDirectProb").value = $("ovProbSlider").value;
+    writeOverrideFromInputs();
+  };
   for (const id of ["ovInterval", "ovDirectProb", "ovBubbleMin", "ovBubbleMax", "ovChatTurns", "ovProactiveTurns", "ovChatBubbles"]) {
     $(id).oninput = writeOverrideFromInputs;
   }
   $("clearGroupOverride").onclick = () => {
-    const gid = $("overrideChat").value;
+    const gid = selectedRoom;
     if (!gid) return;
     delete s.state.group_policies[gid];
-    paintOverrideSelector();
-    paintPolicySummary();
-    paintGroups();
+    paintRoomTabs();
     updateDraft();
   };
   $("collect").onchange = () => { s.state.auto_collect.enabled = $("collect").checked; paintTargets(); };
@@ -539,8 +630,10 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     if (!s.rooms.has(id)) s.rooms.set(id, id);
     $("gid").value = $("groupSearch").value = "";
     paintGroups();
-    $("groups").scrollTop = 0;
-    feedback("groupMsg", "已将会话 " + id + " 加入白名单。", "good");
+    paintRoomTabs();
+    selectRoom(id);
+    $("roomPicker").close();
+    toast("已添加会话 " + id + "，保存后生效");
   });
 
   $("syncGroups").onclick = () => run(s, $("syncGroups"), "groupMsg", async () => {
@@ -548,6 +641,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     const data = await botApi(s, "/groups/sync", {});
     for (const [id, name] of Object.entries(data.groups)) s.rooms.set(id, name);
     s.groups = data.groups;
+    paintRoomTabs();
     paintGroups();
     feedback("groupMsg", "已同步 " + data.synced + " 个会话，未更改白名单。", "good");
   });
