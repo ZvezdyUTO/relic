@@ -143,6 +143,131 @@ def _diagnose_reply_call(
     return {"action": actions[fn.name], "_tool_name": fn.name, **args}, None
 
 
+def _repair_reply_call(
+    message: Any,
+    tools: list[dict[str, Any]],
+    *,
+    direct: bool = False,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Best-effort repair for minor LLM tool-call deviations without ever accepting prose."""
+    calls = getattr(message, "tool_calls", None)
+    if not calls:
+        return None, []
+    enabled = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools}
+    actions = {
+        "reply_with_corpus": "corpus",
+        "send_sticker": "sticker",
+        "stay_silent": "silent",
+    }
+    candidates: list[tuple[dict[str, Any], list[str]]] = []
+    for call in calls:
+        if getattr(call, "type", None) != "function":
+            continue
+        fn = getattr(call, "function", None)
+        name = getattr(fn, "name", None)
+        if name not in enabled:
+            continue
+        try:
+            raw_args = json.loads(getattr(fn, "arguments", "") or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(raw_args, dict):
+            continue
+        req_keys = set(enabled[name]["properties"].keys())
+        if not req_keys.issubset(raw_args.keys()):
+            continue
+        repairs: list[str] = []
+        if len(calls) > 1:
+            repairs.append("selected_from_multiple_tool_calls")
+        if set(raw_args.keys()) != req_keys:
+            repairs.append("stripped_extra_args")
+        clean_args = {k: raw_args[k] for k in req_keys}
+        candidates.append(({"action": actions[name], "_tool_name": name, **clean_args}, repairs))
+    if not candidates:
+        return None, []
+    if direct:
+        for parsed, repairs in candidates:
+            if parsed["action"] != "silent":
+                return parsed, repairs
+    return candidates[0]
+
+
+def _repair_reply_action(
+    obj: Any,
+    cfg: dict[str, Any],
+    options: set[str],
+    corpus_map: dict[str, dict[str, Any]] | None,
+    *,
+    min_bubbles: int,
+    max_bubbles: int,
+    direct: bool,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Sanitize minor reply_with_corpus deviations (e.g. >max_bubbles, duplicates, unknown/cooling IDs)."""
+    if not isinstance(obj, dict) or obj.get("action") != "corpus" or not corpus_map:
+        return None, []
+    if "reply" not in options:
+        return None, []
+    ids = obj.get("ids")
+    if not isinstance(ids, list) or not ids:
+        return None, []
+    lo = max(1, min(8, int(min_bubbles)))
+    hi = max(lo, min(8, int(max_bubbles)))
+    eff_lo = 1 if direct else lo
+    cooling = cfg.get("cooling") or ()
+
+    repairs: list[str] = []
+    valid_ids: list[str] = []
+    valid_items: list[dict[str, Any]] = []
+    seen_lines: set[str] = set()
+    for cid in ids:
+        if not isinstance(cid, str) or cid not in corpus_map:
+            if "filtered_unknown_ids" not in repairs:
+                repairs.append("filtered_unknown_ids")
+            continue
+        item = corpus_map[cid]
+        line = str(item.get("reply") or "")
+        if not line.strip() or line in seen_lines:
+            if "deduped_or_empty_lines" not in repairs:
+                repairs.append("deduped_or_empty_lines")
+            continue
+        if text_digest(line) in cooling:
+            if "filtered_cooling_lines" not in repairs:
+                repairs.append("filtered_cooling_lines")
+            continue
+        seen_lines.add(line)
+        valid_ids.append(cid)
+        valid_items.append(item)
+
+    if len(valid_ids) > hi:
+        valid_ids = valid_ids[:hi]
+        valid_items = valid_items[:hi]
+        repairs.append("truncated_to_max_bubbles")
+
+    while len(valid_ids) > eff_lo and text_digest("\n".join(x["reply"] for x in valid_items)) in cooling:
+        valid_ids.pop()
+        valid_items.pop()
+        if "trimmed_cooling_burst" not in repairs:
+            repairs.append("trimmed_cooling_burst")
+
+    if len(valid_ids) < eff_lo:
+        return None, repairs
+    lines = [item["reply"] for item in valid_items]
+    if text_digest("\n".join(lines)) in cooling:
+        return None, repairs
+    if len(valid_ids) < lo and direct:
+        repairs.append("accepted_below_min_for_direct")
+
+    speakers = dict.fromkeys(x["speaker"] for x in valid_items if x.get("speaker"))
+    meta: dict[str, Any] = {"speaker": " / ".join(speakers), "count": len(lines)}
+    if valid_items[0].get("trigger"):
+        meta["trigger"] = valid_items[0]["trigger"]
+    if repairs:
+        meta["repaired"] = repairs
+    act = make_reply_action(lines, source="corpus", meta=meta)
+    act["_repaired_ids"] = valid_ids
+    return act, repairs
+
+
 def read_reply_call(message: Any, tools: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Accept exactly one enabled tool call. Model prose never becomes an outbound message."""
     parsed, _ = _diagnose_reply_call(message, tools)
@@ -285,8 +410,8 @@ def local_fallback_select(
             lines = [item["reply"] for item in picked]
             speakers = dict.fromkeys(x["speaker"] for x in picked if x.get("speaker"))
             meta: dict[str, Any] = {
-                "speaker": " / ".join(speakers) if speakers else best["speaker"],
-                "score": best["score"],
+                "speaker": " / ".join(speakers) if speakers else str(best.get("speaker") or ""),
+                "score": float(best.get("score") or 0.0),
                 "count": len(lines),
             }
             if best.get("trigger"):
@@ -385,41 +510,72 @@ class ToolCallingSelector:
                 ),
                 "reply_to": [ctx.rows[-1][1], clip_head_tail(ctx.rows[-1][2], 300)],
             }
-            messages = [
+            base_messages = [
                 {"role": "system", "content": prompt},
                 {
                     "role": "user",
                     "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
                 },
             ]
+            messages = list(base_messages)
             used_tool_choice = "required"
-            try:
+            max_attempts = 2
+            last_error = "invalid_tool_call"
+            last_detail: dict[str, Any] = {}
+            last_tool_name = ""
+
+            for attempt in range(1, max_attempts + 1):
                 try:
-                    result = await client.chat.completions.create(
-                        model=chat_model,
-                        tools=tools,
-                        tool_choice="required",
-                        max_tokens=360,
-                        messages=messages,
-                    )
-                except Exception as req_exc:
-                    status = getattr(req_exc, "status_code", None)
-                    if status in (400, 404, 422) or isinstance(req_exc, TypeError):
-                        used_tool_choice = "auto"
+                    try:
                         result = await client.chat.completions.create(
                             model=chat_model,
                             tools=tools,
-                            tool_choice="auto",
+                            tool_choice=used_tool_choice,
                             max_tokens=360,
                             messages=messages,
                         )
-                    else:
-                        raise
+                    except Exception as req_exc:
+                        status = getattr(req_exc, "status_code", None)
+                        if used_tool_choice == "required" and (
+                            status in (400, 404, 422) or isinstance(req_exc, TypeError)
+                        ):
+                            used_tool_choice = "auto"
+                            result = await client.chat.completions.create(
+                                model=chat_model,
+                                tools=tools,
+                                tool_choice="auto",
+                                max_tokens=360,
+                                messages=messages,
+                            )
+                        else:
+                            raise
+                except Exception as exc:
+                    last_error = type(exc).__name__
+                    last_detail = {
+                        "reason": "api_error",
+                        "exception": type(exc).__name__,
+                        "message": str(exc)[:240],
+                        "tool_choice": used_tool_choice,
+                        "attempts": attempt,
+                    }
+                    status_code = getattr(exc, "status_code", None)
+                    if status_code is not None:
+                        last_detail["status_code"] = status_code
+                    if attempt < max_attempts:
+                        continue
+                    break
+
                 elapsed = int((time.monotonic() - t0) * 1000)
                 choice = result.choices[0]
                 parsed, call_err = _diagnose_reply_call(choice.message, tools)
+                repairs: list[str] = []
+                if parsed is None:
+                    parsed, call_repairs = _repair_reply_call(choice.message, tools, direct=ctx.direct)
+                    repairs.extend(call_repairs)
+
                 act = None
                 parse_err: dict[str, Any] | None = None
+                selected_ids: list[str] = []
                 if parsed is not None:
                     act, parse_err = _diagnose_parse_reply_action(
                         parsed,
@@ -430,6 +586,23 @@ class ToolCallingSelector:
                         min_bubbles=ctx.min_bubbles,
                         max_bubbles=ctx.max_bubbles,
                     )
+                    if act is not None:
+                        selected_ids = list(parsed.get("ids") or [])
+                    else:
+                        repaired_act, act_repairs = _repair_reply_action(
+                            parsed,
+                            cfg_view,
+                            options,
+                            corpus_map,
+                            min_bubbles=ctx.min_bubbles,
+                            max_bubbles=ctx.max_bubbles,
+                            direct=ctx.direct,
+                        )
+                        if repaired_act is not None:
+                            selected_ids = list(repaired_act.pop("_repaired_ids", []))
+                            act = repaired_act
+                            repairs.extend(act_repairs)
+
                 if act:
                     tool_name = str((parsed or {}).get("_tool_name") or "")
                     if act["action"] == "silent":
@@ -455,58 +628,110 @@ class ToolCallingSelector:
                             ),
                             corpus_map,
                         )
+                    meta = dict(act.get("meta") or {})
+                    if repairs:
+                        meta["repaired"] = list(dict.fromkeys([*(meta.get("repaired") or ()), *repairs]))
+                    if attempt > 1:
+                        meta["attempts"] = attempt
                     return (
                         DraftDecision(
                             action="reply",
                             bubbles=list(act.get("bubbles") or []),
-                            selected_ids=list((parsed or {}).get("ids") or []),
+                            selected_ids=selected_ids,
                             source=str(act.get("source") or "corpus"),
                             via="model",
                             tool_name=tool_name or "reply_with_corpus",
-                            meta=dict(act.get("meta") or {}),
+                            meta=meta,
                             model=chat_model,
                             elapsed_ms=elapsed,
                         ),
                         corpus_map,
                     )
+
                 diag = dict(call_err or parse_err or {"reason": "invalid_tool_call"})
                 finish_reason = getattr(choice, "finish_reason", None)
                 if finish_reason:
                     diag["finish_reason"] = str(finish_reason)
                 diag["tool_choice"] = used_tool_choice
-                return (
-                    DraftDecision(
-                        action="silent",
-                        via="unavailable",
-                        tool_name=str((parsed or {}).get("_tool_name") or ""),
-                        model=chat_model,
-                        elapsed_ms=elapsed,
-                        error="invalid_tool_call",
-                        error_detail=diag,
-                    ),
-                    corpus_map,
+                diag["attempts"] = attempt
+                last_error = "invalid_tool_call"
+                last_detail = diag
+                last_tool_name = str((parsed or {}).get("_tool_name") or "")
+
+                if attempt < max_attempts:
+                    reason_code = str(diag.get("reason") or "invalid_tool_call")
+                    messages = [
+                        *base_messages,
+                        {
+                            "role": "user",
+                            "content": (
+                                f"上一次调用未通过校验（原因：{reason_code}）。"
+                                f"请不要输出普通文本，严格调用一次工具，从 corpus 编号中按顺序选择 {lo} 到 {hi} 个不重复的有效编号。"
+                            ),
+                        },
+                    ]
+                    continue
+
+            elapsed = int((time.monotonic() - t0) * 1000)
+            if ctx.direct:
+                fallback_act = local_fallback_select(
+                    ctx.rows,
+                    ctx.direct,
+                    options,
+                    cfg_view,
+                    corpus_hits=capped_hits,
+                    min_bubbles=ctx.min_bubbles,
+                    max_bubbles=ctx.max_bubbles,
                 )
-            except Exception as exc:
-                err_detail: dict[str, Any] = {
-                    "reason": "api_error",
-                    "exception": type(exc).__name__,
-                    "message": str(exc)[:240],
-                    "tool_choice": used_tool_choice,
-                }
-                status_code = getattr(exc, "status_code", None)
-                if status_code is not None:
-                    err_detail["status_code"] = status_code
-                return (
-                    DraftDecision(
-                        action="silent",
-                        via="unavailable",
-                        model=chat_model,
-                        elapsed_ms=int((time.monotonic() - t0) * 1000),
-                        error=type(exc).__name__,
-                        error_detail=err_detail,
-                    ),
-                    corpus_map,
-                )
+                if fallback_act["action"] == "reply":
+                    fb_detail = dict(last_detail)
+                    fb_detail["fallback"] = "local_corpus"
+                    fb_meta = dict(fallback_act.get("meta") or {})
+                    fb_meta["fallback_from_error"] = last_error
+                    return (
+                        DraftDecision(
+                            action="reply",
+                            bubbles=list(fallback_act["bubbles"]),
+                            source="corpus_local_fallback",
+                            via="local",
+                            tool_name="local_fallback",
+                            meta=fb_meta,
+                            model=chat_model,
+                            elapsed_ms=elapsed,
+                            error=last_error,
+                            error_detail=fb_detail,
+                        ),
+                        corpus_map,
+                    )
+                if fallback_act["action"] == "sticker":
+                    fb_detail = dict(last_detail)
+                    fb_detail["fallback"] = "local_sticker"
+                    return (
+                        DraftDecision(
+                            action="sticker",
+                            sticker_id=fallback_act["id"],
+                            via="local",
+                            tool_name="local_sticker_fallback",
+                            model=chat_model,
+                            elapsed_ms=elapsed,
+                            error=last_error,
+                            error_detail=fb_detail,
+                        ),
+                        corpus_map,
+                    )
+
+            return (
+                DraftDecision(
+                    action="silent",
+                    via="unavailable",
+                    tool_name=last_tool_name,
+                    model=chat_model,
+                    elapsed_ms=elapsed,
+                    error=last_error,
+                    error_detail=last_detail,
+                ),
+                corpus_map,
+            )
 
         local_act = local_fallback_select(
             ctx.rows,

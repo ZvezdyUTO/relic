@@ -382,7 +382,7 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
             )
         await eng2.close()
 
-        # 3. Plain text response -> invalid_tool_call + no_tool_call diagnostic
+        # 3. Proactive (direct=False) plain text response -> retried once, then invalid_tool_call + no_tool_call diagnostic
         eng3 = CharacterEngine(
             "银手",
             lambda: {"rev": 3, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
@@ -398,20 +398,22 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
         with patch.object(openai_compat, "make_openai_client", return_value=prose_client):
             act, draft, critic = await eng3.decide_with_report(
                 [("m1", "张三", "写一个藏头诗")],
-                True,
+                False,
                 config={"labels": {}, "enable_critic": True},
                 corpus_hits=corpus_hits,
+                options={"reply"},
             )
             self.assertEqual(act["action"], "silent")
             self.assertEqual(draft.via, "unavailable")
             self.assertEqual(draft.error, "invalid_tool_call")
             self.assertEqual(draft.error_detail.get("reason"), "no_tool_call")
+            self.assertEqual(draft.error_detail.get("attempts"), 2)
             self.assertIn("抗日英雄志", draft.error_detail.get("text_preview", ""))
             self.assertEqual(draft.error_detail.get("tool_choice"), "required")
             self.assertEqual(critic.verdict, "skipped")
         await eng3.close()
 
-        # 4. Out-of-range ids -> invalid_reply_ids diagnostic
+        # 4. Proactive out-of-range ids (below min_bubbles) -> retried once, then invalid_reply_ids diagnostic
         eng4 = CharacterEngine(
             "银手",
             lambda: {"rev": 4, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
@@ -427,9 +429,10 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
         with patch.object(openai_compat, "make_openai_client", return_value=bad_ids_client):
             act, draft, _ = await eng4.decide_with_report(
                 [("m1", "张三", "你好")],
-                True,
+                False,
                 config={"labels": {}, "enable_critic": False, "reply_policy": {"bubble_range": [2, 5]}},
                 corpus_hits=corpus_hits,
+                options={"reply"},
             )
             self.assertEqual(act["action"], "silent")
             self.assertEqual(draft.via, "unavailable")
@@ -437,9 +440,10 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(draft.error_detail.get("reason"), "invalid_reply_ids")
             self.assertEqual(draft.error_detail.get("expected_range"), [2, 5])
             self.assertEqual(draft.error_detail.get("count"), 1)
+            self.assertEqual(draft.error_detail.get("attempts"), 2)
         await eng4.close()
 
-        # 5. Unexpected API error -> api_error diagnostic
+        # 5. Direct turn with persistent API error -> retried once, then falls back to local recalled corpus
         eng5 = CharacterEngine(
             "银手",
             lambda: {"rev": 5, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
@@ -457,12 +461,85 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
                 config={"labels": {}, "enable_critic": False},
                 corpus_hits=corpus_hits,
             )
-            self.assertEqual(act["action"], "silent")
-            self.assertEqual(draft.via, "unavailable")
+            self.assertEqual(act["action"], "reply")
+            self.assertEqual(draft.via, "local")
             self.assertEqual(draft.error, "RuntimeError")
             self.assertEqual(draft.error_detail.get("reason"), "api_error")
+            self.assertEqual(draft.error_detail.get("fallback"), "local_corpus")
+            self.assertEqual(draft.error_detail.get("attempts"), 2)
             self.assertIn("upstream 502", draft.error_detail.get("message", ""))
+            self.assertEqual(err_client.chat.completions.create.call_count, 2)
         await eng5.close()
+
+    async def test_selector_repair_and_retry_robustness(self) -> None:
+        corpus_hits = [
+            {"reply": f"原话{i}", "speaker": "u1", "trigger": "", "score": 1.0 - i * 0.1}
+            for i in range(1, 8)
+        ]
+
+        # 1. Model picks 6 IDs when bubble_range=[2, 5] -> deterministically truncated to 5 in 1 call
+        eng = CharacterEngine(
+            "抗坏血酸",
+            lambda: {"rev": 20, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+        )
+        over_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        return_value=fake_tool_resp(
+                            "reply_with_corpus",
+                            {"ids": ["c001", "c002", "c003", "c004", "c005", "c006"]},
+                        )
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=over_client):
+            act, draft, _ = await eng.decide_with_report(
+                [("m1", "群友", "抗坏血酸 我要吃KFC疯狂星期四")],
+                True,
+                config={"labels": {}, "enable_critic": False, "reply_policy": {"bubble_range": [2, 5]}},
+                corpus_hits=corpus_hits,
+            )
+            self.assertEqual(act["action"], "reply")
+            self.assertEqual(len(act["bubbles"]), 5)
+            self.assertEqual(draft.selected_ids, ["c001", "c002", "c003", "c004", "c005"])
+            self.assertIn("truncated_to_max_bubbles", draft.meta.get("repaired", []))
+            self.assertEqual(over_client.chat.completions.create.call_count, 1)
+        await eng.close()
+
+        # 2. First attempt outputs plain prose, corrective retry succeeds on attempt 2
+        eng2 = CharacterEngine(
+            "抗坏血酸",
+            lambda: {"rev": 21, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+        )
+        retry_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        side_effect=[
+                            fake_text_resp("疯狂星期四V我50"),
+                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002"]}),
+                        ]
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=retry_client):
+            act, draft, _ = await eng2.decide_with_report(
+                [("m1", "群友", "抗坏血酸 我要吃KFC疯狂星期四")],
+                True,
+                config={"labels": {}, "enable_critic": False, "reply_policy": {"bubble_range": [2, 5]}},
+                corpus_hits=corpus_hits,
+            )
+            self.assertEqual(act["action"], "reply")
+            self.assertEqual(act["bubbles"], ["原话1", "原话2"])
+            self.assertEqual(draft.via, "model")
+            self.assertEqual(draft.meta.get("attempts"), 2)
+            self.assertEqual(retry_client.chat.completions.create.call_count, 2)
+        await eng2.close()
 
     async def test_direct_turn_cannot_be_silenced_by_selector_or_critic(self) -> None:
         corpus_hits = [

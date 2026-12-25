@@ -72,20 +72,21 @@ class HydeRetrievalPlanner:
             )
             elapsed = int((time.monotonic() - t0) * 1000)
             obj = extract_json_object(result.choices[0].message.content or "")
-            if not isinstance(obj, dict) or not {"queries", "mood"}.issubset(obj):
+            if not isinstance(obj, dict):
                 return RetrievalPlan(used_model=True, model=model, elapsed_ms=elapsed)
-            queries, mood = obj["queries"], obj["mood"]
-            if (
-                not isinstance(queries, list)
-                or not 2 <= len(queries) <= 4
-                or not all(isinstance(q, str) and 0 < len(q.strip()) <= 100 for q in queries)
-                or not isinstance(mood, str)
-                or not 0 < len(mood.strip()) <= 20
-            ):
+            raw_queries = obj.get("queries")
+            raw_mood = obj.get("mood")
+            if not isinstance(raw_queries, list):
                 return RetrievalPlan(used_model=True, model=model, elapsed_ms=elapsed)
-
-            dedup_queries = list(dict.fromkeys(q.strip() for q in queries))
-            if len(dedup_queries) < 2:
+            dedup_queries = list(
+                dict.fromkeys(
+                    q.strip()[:100]
+                    for q in raw_queries
+                    if isinstance(q, str) and q.strip()
+                )
+            )[:4]
+            mood = raw_mood.strip()[:20] if isinstance(raw_mood, str) and raw_mood.strip() else ""
+            if len(dedup_queries) < 1:
                 return RetrievalPlan(used_model=True, model=model, elapsed_ms=elapsed)
 
             intent = ""
@@ -100,7 +101,7 @@ class HydeRetrievalPlanner:
                 ][:3]
             return RetrievalPlan(
                 queries=dedup_queries,
-                mood=mood.strip(),
+                mood=mood,
                 reply_intent=intent,
                 response_act=acts,
                 used_model=True,

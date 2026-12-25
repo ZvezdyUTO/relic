@@ -128,11 +128,18 @@ def is_solo_echo(query: str, reply: str) -> bool:
 
 
 def sample_local(hits: list[dict[str, Any]], direct: bool) -> dict[str, Any] | None:
-    threshold = 0.25 if direct else 0.75
-    eligible = [h for h in hits if h.get("confidence", h["score"]) >= threshold]
-    if not eligible:
+    if not hits:
         return None
-    peak = max(h["score"] for h in eligible)
-    pool = [h for h in eligible if h["score"] >= 0.75 * peak][:5]
-    weights = [math.exp((h["score"] / peak - 1.0) / 0.2) for h in pool]
+    threshold = 0.25 if direct else 0.75
+    eligible = [h for h in hits if float(h.get("confidence", h.get("score") or 0.0)) >= threshold]
+    if not eligible:
+        if direct:
+            eligible = list(hits[:5])
+        else:
+            return None
+    peak = max(float(h.get("score") or 0.0) for h in eligible)
+    if peak <= 0:
+        return eligible[0]
+    pool = [h for h in eligible if float(h.get("score") or 0.0) >= 0.75 * peak][:5]
+    weights = [math.exp((float(h.get("score") or 0.0) / peak - 1.0) / 0.2) for h in pool]
     return random.choices(pool, weights=weights, k=1)[0]

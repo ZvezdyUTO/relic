@@ -140,10 +140,12 @@ class DeletionOnlyCritic:
 
             verdict = verdict_obj.get("verdict")
             if verdict == "revise":
-                ids = verdict_obj.get("ids")
-                if not isinstance(ids, list) or ids != [
-                    cid for cid in draft.selected_ids if cid in ids
-                ]:
+                raw_ids = verdict_obj.get("ids")
+                if not isinstance(raw_ids, list):
+                    return _reject_or_direct_fallback(elapsed)
+                kept_req = {cid for cid in raw_ids if isinstance(cid, str)}
+                ids = [cid for cid in draft.selected_ids if cid in kept_req]
+                if not ids:
                     return _reject_or_direct_fallback(elapsed)
                 revised = parse_reply_action(
                     {"action": "corpus", "ids": ids},
