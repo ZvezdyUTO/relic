@@ -1,0 +1,43 @@
+# 运行时与并发
+
+运行时层（`relic/runtime/`）负责多角色生命周期、单会话到达序调度、发送记账保护与回复限流策略，完全脱离具体 IM 传输协议。
+
+入口：`relic/runtime/manager.py`（`BotManager`）、`relic/runtime/bot_engine.py`（`BotEngine`）、`relic/runtime/room_state.py`（`RoomState`）。
+
+## 多角色生命周期与代际守卫
+
+`BotManager` 在单一 `asyncio` 事件循环内管理所有角色实例（`BotRuntime`），并发安全依赖四条机制：
+
+- **Per-bot 串行锁**：`start_bot`、`stop_bot`、删除角色及 Webhook 入站处理均先获取 `lock_for(bot_id)`，同一角色不会出现并发启停交错。
+- **停机门禁与 Epoch 代际守卫**：
+  - 普通暂停（`stop_bot`）与重启（`_start_bot_unlocked`）通过 `bot.request_stop()` 置位 `bot._stopped` 阻断旧实例继续执行，不递增 `_bot_epochs`。
+  - 删除角色（`delete_bot`）递增 `_bot_epochs[bot_id]`；全局退出（`stop_all`）置位 `self._stopping`。
+  - `should_save()` 回调校验 `not self._stopping`、当前 `epoch == spawn_epoch` 与角色仍在注册表中；`BotEngine._epoch_ok()` 在其基础上额外检查 `not self._stopped`。
+- **Webhook 幂等去重与 `config_rev` 守卫**：`BotManager` 按角色维护有界有序字典 `_webhook_seen`，以 `chat_key:message_id` 为键做窗口去重；入站处理在 per-bot 锁内校验 `config_rev`，若与运行时不一致则返回 HTTP 409。
+
+## 单会话到达序状态机
+
+`RoomState` 为每个 `chat_key` 维护单调序号与状态，解决异步引用回溯、并发直连（@ / 回复机器人）与叫停指令之间的乱序竞争：
+
+- **到达序裁决**：每条入站消息分配递增 `arrival_seq`。若某条较早消息因回溯引用而挂起，期间收到更新的直连消息（`latest_direct_arrival` / `direct_seq`）或叫停指令（`latest_stop_arrival` / `stop_seq`），旧消息醒来后不得抢占或推翻新状态。
+- **叫停指令立即生效**：命中 `STOP_TURN_RE` 时推进 `stop_seq` 与 `latest_stop_arrival`，并调用 `RoomState.cancel_proactive()` 递增 `generation`、取消所有处于可取消阶段（等待、召回、模型推理）的主动插话任务。
+- **主动与直连分离**：直连回复优先且带短延迟（`DIRECT_DELAY`）；主动插话受允许活跃时段（`quiet_hours` / `in_active_hours`）、基础间隔（`proactive_interval`）、滑动窗口配额（`RoomState.has_space`）以及动态高频 @ 抑频共同约束。
+
+## 发送记账与停机语义
+
+多气泡连发期间若角色被暂停或主动任务被取消，运行时通过两层门禁尽量避免「停机后继续发下一条」或「已发气泡丢记账」：
+
+1. **发前门禁**：每条气泡进入网络发送前都重新校验 `_epoch_ok()`、`stop_seq` 与 `direct_seq`（主动任务在非续发状态 `not continuing` 下还校验 `generation`；续发气泡跳过 `generation` 复查；最终 `ready()` 之后仍会执行异步限流检查）。一旦门禁失败，尚未发出的后续气泡中止；若本轮已至少发出一条，Trace 在 `stages.delivery.partial_delivery` 中标记部分发送（顶层 `outcome` 仍可能为 `sent` 或 `error`）。
+2. **发中有限度保护**：主动任务在进入 `self.send(...)` 前从 `proactive_cancellable` 移出并登记到 `non_interruptible_sends`，使 `cancel_proactive()` 不直接取消正在网络飞行中的单条发送。但 `BotManager.stop_bot` 最多等待 `non_interruptible_sends` 3 秒（单条网络发送超时为 18 秒），超时后仍会取消剩余任务。
+3. **落盘事务边界**：`ChatStateRepo` 在同一 SQLite 事务内原子写入触发消息的 `answered` 标记与机器人发出的消息历史；`corpus_usage` 3 小时冷却与 `rate_events` 限流账本分别独立写入，且部分异常会被捕获并继续，三者并非单一跨库事务。
+
+## 回复策略与动态抑频
+
+策略解析入口在 `relic/domain/settings.py`（`effective_reply_policy`、`compute_mention_suppression`），运行时执行与账本统计位于 `relic/runtime/bot_engine.py` 与 `relic/storage/chat_state_repo.py`（`rate_events`）：
+
+- **活跃时段（`quiet_hours`）**：尽管字段名为 `quiet_hours`，语义上定义的是 **Asia/Shanghai 时区下允许主动插话的时段**（例如 `[9, 23]` 表示 09:00–23:00 允许主动插话）。
+- **群聊与私聊授权分离**：群聊受 `enabled_groups` 白名单与分群策略约束；私聊仅接受已配置 `owner` 的消息，且跳过群聊小时限流。
+- **分群覆盖继承**：单群 `group_policies[chat]` 中为 `null` 或省略的字段自动继承角色默认 `reply_policy` / `proactive_interval`。
+- **滚动 60 分钟限流**：按全角色轮数、单群总轮数、单群主动轮数与单群气泡数四个维度在 `rate_events` 上做滚动窗口计数；直连消息是否豁免小时上限由 `hourly_direct_exempt` 控制，豁免不绕过 `direct_reply_prob` 概率掷骰。
+- **高频 @ 动态抑频**：当配置时间窗内某群被 @ 次数达到阈值时，`compute_mention_suppression` 按超额次数线性放大主动间隔（倍率上限 8x、有效间隔上限 86400 秒）并按倒数压低主动通过率。
+- **早退与 Trace 边界**：主动插话在创建 `TurnTraceBuilder` 之前可能因活跃时段、间隔或抑频直接返回，不产生完整 `decision_traces`；进入决策后的策略快照记录在 Trace 的策略节点中。

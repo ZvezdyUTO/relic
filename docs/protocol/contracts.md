@@ -1,0 +1,47 @@
+# 扩展与协议契约
+
+本文维护 Relic 的对外接口与核心扩展协议契约。字段清单与类型签名以 `relic/domain/ports.py`、`relic/domain/events.py` 与对应路由代码为准，此处只规定必须遵守的语义、鉴权与失败契约。
+
+## 平台驱动契约
+
+协议定义在 `relic/domain/ports.py`（`PlatformDriver`、`PlatformConnection`、`PlatformSender`），注册入口在 `relic/platforms/registry.py`（`PlatformRegistry`）。
+
+- **身份与事件归一**：`parse_raw_event` 将平台原始载荷归一为 `IncomingEvent`（`relic/domain/events.py`）。当 `bound_self_id` 非空且与事件 `self_id` 不一致，或 `sender_id` 等于自身账号时，必须返回 `None`。
+- **房间键空间**：私聊 `chat_key` 固定为 `private:<sender_id>`；群聊 `chat_key` 禁止以 `private:` 开头。`generic_webhook` 在解析阶段校验 `_room_id_valid`；`onebot_v11` 解析器仅校验 `group_id` 非空（白名单配置层再校验 `QQ_ID_RE`）；新增驱动应在解析阶段直接完成群 ID 校验。
+- **配置校验**：`validate_config(entry)` 在注册或更新角色时被 `RegistryRepo` 调用，非法 URL 或非法配置格式必须抛出 `ValueError`（`generic_webhook` 允许先保存空 `inbound_secret`，在入站阶段以 HTTP 403 拒绝）。
+- **生命周期与身份绑定**：`create_runtime_transport` 返回 `(PlatformConnection, PlatformSender)`。主动连接型驱动（如 `onebot_v11`）在建连后调用 `verify_identity(self_id)` 触发永久账号绑定检查，冲突即中止；被动推流型驱动（`PassiveWebhookConnection`）建连时忽略该回调，改为在入站请求处理时执行解析、窗口、去重后再首次绑定/校验。
+- **出站返回语义**：`PlatformSender.__call__` 发送单条气泡或表情包并返回平台消息 ID（平台未返回时生成合成 ID）。
+
+## Generic Webhook 契约
+
+实现位于 `relic/platforms/webhook/driver.py`、`relic/web/routers/platform_ops.py`、`relic/runtime/manager.py` 与 `relic/storage/registry_repo.py`。
+
+- **入站端点**：`POST /api/platforms/webhook/{bot_id}/events`。该路径豁免控制台的 `Origin`、`X-Relic` 与 `X-Admin-Token` 门禁，但仍受 `Host` 校验与 `MAX_WEBHOOK_BYTES` 请求体上限保护。
+- **鉴权与时间戳语义**：
+  - 入站密钥存放在 `platform_config.inbound_secret`；未配置时返回 HTTP 403。
+  - 验签支持 `X-Webhook-Signature`（`sha256=<hex>` 或纯 hex 的 HMAC-SHA256）或 `Authorization: Bearer <secret>`，一律使用 `hmac.compare_digest`。当两者同时存在时优先验证签名，**签名失败不会回退到 Bearer**（返回 401）。
+  - 可选请求头 `X-Webhook-Timestamp`：格式非法返回 400，超出前后 300 秒窗口返回 403；携带该头时 HMAC 签名材料为 `timestamp + "." + raw_body`，未携带时为 `raw_body`。
+- **并发、去重与事件丢弃语义**：
+  - 入站处理在 `BotManager` 的 per-bot 锁内执行并校验 `config_rev`，与当前运行时不一致返回 409。
+  - 若角色已绑定账号且事件携带了不同的非空 `self_id`，返回 403。
+  - 事件时间戳超出过去 300 秒或未来 60 秒时返回 200 且 `accepted=false`。
+  - 去重按角色以 `chat_key:message_id` 为键；首次账号绑定必须在完整解析、时间窗口校验与去重之后执行。
+- **出站回调与 origin 保护**：若配置了 `callback_url`（须通过 `validate_http_url`），`WebhookSender` 以 HTTP POST 异步回调外发动作，可选携带 `platform_config.outbound_token`。修改 `callback_url` 的 origin 时，若未显式提供新 `outbound_token` 或显式清除标记（`clear_outbound_token` / `clear_access_token`），`RegistryRepo` 拒绝更新并抛出 `ValueError`。
+
+## 可插拔管线端口契约
+
+所有端口均声明为 `@runtime_checkable Protocol`（`relic/domain/ports.py`）：
+
+- **`ChatLogParser`**：注册于 `ParserRegistry`（`relic/pipeline/ingestion/parsers.py`）。`can_parse` 判定匹配后，`parse` 返回标准 `ChatRecord` 列表，不得对输入文件产生副作用。
+- **`RecallRoute`**：注册于 `RecallRouteRegistry`（`relic/pipeline/retrieval/routes.py`）。`recall(ctx)` 返回 `list[tuple[int, float]]`（`(corpus_id, score)`）；单路在 `route_timeout` 内超时或抛错会被隔离降级，但 `asyncio.CancelledError` 必须向外传播。
+- **`PostReranker`**：挂载于 `RetrievalPipeline`（`relic/pipeline/retrieval/service.py`）。接收深拷贝候选列表；管线按返回的合法 `id` 从规范快照重建候选（忽略正文篡改、过滤未知 `id` 并去重，全被过滤时保留重排前 `hits`；超时/异常/非列表返回记入 `reranker_errors` 并降级）。
+- **`RetrievalPlanner` / `ReplySelector` / `ReplyCritic`**：注入 `CharacterEngine`（`relic/pipeline/decision/coordinator.py`）。`ReplySelector` 只能产出已入库原话、已启用表情包或静默；`ReplyCritic` 只能按原序保留子集或拒绝，不得改写原话文本。
+
+## Web API 与 SSE 契约
+
+路由按领域拆分在 `relic/web/routers/`，统一由 `relic/web/app_factory.py` 装配并经 `relic/web/security.py` 拦截：
+
+- **统一安全头**：正常响应与经 `HTTPException` 处理器返回的错误响应携带 `Cache-Control: no-store`、`Content-Security-Policy`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`（未捕获的 500 异常绕过该中间件注入）。
+- **CSRF 与鉴权门禁**：所有请求校验 `Host == expected_host`；除 Webhook 入站端点外，所有 `POST`/`PUT`/`DELETE` 要求 `X-Relic: 1` 且若带 `Origin` 则须严格等于服务 origin；启用 `RELIC_ADMIN_TOKEN` 后所有 `/api/` 端点要求 `X-Admin-Token`（恒定时间比较）。
+- **乐观锁冲突**：角色设置更新接口校验 `rev`，版本不匹配时拒绝写入并返回 HTTP 409，调用方须重新拉取后重试。
+- **SSE 实时流**：`/api/bots/{bot_id}/stream` 通过 `BotLiveBus` 推送 JSON 事件帧与周期心跳。订阅队列满时丢弃最旧事件（有损实时通知）。普通暂停与重启复用已有 `BotLiveBus`，不关闭旧连接；删除角色调用 `obs_hub.remove()` 投递 `None` 哨兵关闭订阅；`stop_all()` 当前不显式关闭所有 bus。
