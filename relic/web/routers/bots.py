@@ -190,12 +190,18 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
                     if st.get("live_reply")
                     else ("观察模式 + 试跑追踪" if st.get("dry_run_in_observe") else "观察模式")
                 )
+                pc = st.get("private_chat") if isinstance(st.get("private_chat"), dict) else {}
+                priv_lbl = " · 私聊已开" if pc.get("enabled") else ""
                 await asyncio.to_thread(
                     obs.log_event,
                     EventLogEntry(
                         kind="config",
-                        summary=f"保存角色规则（{mode_lbl} · 白名单 {len(st.get('enabled_groups') or [])} 个会话）",
-                        detail={"rev": rev, "live_reply": bool(st.get("live_reply"))},
+                        summary=f"保存角色规则（{mode_lbl} · 白名单 {len(st.get('enabled_groups') or [])} 个群{priv_lbl}）",
+                        detail={
+                            "rev": rev,
+                            "live_reply": bool(st.get("live_reply")),
+                            "private_chat_enabled": bool(pc.get("enabled")),
+                        },
                     ),
                 )
         except Exception:

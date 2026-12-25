@@ -72,10 +72,20 @@ function ensurePolicy(st) {
   return st.reply_policy;
 }
 
+function ensurePrivateChat(st) {
+  const raw = st.private_chat && typeof st.private_chat === "object" ? st.private_chat : {};
+  st.private_chat = {
+    enabled: Boolean(raw.enabled),
+    whitelist: Array.isArray(raw.whitelist) ? [...raw.whitelist] : [],
+  };
+  return st.private_chat;
+}
+
 export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, overview, paintStickers, chatHint }) {
   const supportsPolicy = !!s.saved.reply_policy;
   $("replyPolicyCard").hidden = !supportsPolicy;
   ensurePolicy(s.saved);
+  ensurePrivateChat(s.saved);
   const platform = () => s.bot.platform || "onebot_v11";
 
   function policyError() {
@@ -164,10 +174,19 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     return "";
   }
 
+  function privateChatError() {
+    const { whitelist } = ensurePrivateChat(s.state);
+    if (whitelist.length > 500) return "私聊白名单最多添加 500 个账号";
+    if (whitelist.some((id) => !validUserId(id, platform()))) {
+      return platform() === "onebot_v11" ? "私聊白名单 QQ 号应为 5–15 位数字，首位不能为 0" : "私聊白名单账号 ID 格式无效";
+    }
+    return "";
+  }
+
   function updateDraft() {
     const pace = s.state.proactive_interval;
     const polErr = policyError();
-    const error = targetError() || polErr || (Number.isInteger(pace) && (pace === 0 || (pace >= 30 && pace <= 86400))
+    const error = targetError() || privateChatError() || polErr || (Number.isInteger(pace) && (pace === 0 || (pace >= 30 && pace <= 86400))
       ? "" : "请输入 0 或 30–86400 的整数秒数");
     feedback("policyMsg", polErr, polErr ? "err" : "");
     s.dirty = JSON.stringify(s.saved) !== JSON.stringify(s.state);
@@ -181,6 +200,37 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     chatHint(s);
   }
   s.updateDraft = updateDraft;
+
+  function paintPrivateChat() {
+    const pc = ensurePrivateChat(s.state);
+    const error = privateChatError();
+    $("privateChatEnabled").checked = pc.enabled;
+    $("privateWhitelistCount").textContent = pc.whitelist.length ? " · " + pc.whitelist.length + " / 500" : " · 不限";
+    $("privateWhitelistList").hidden = !pc.whitelist.length;
+    $("privateWhitelistList").replaceChildren(...pc.whitelist.slice(0, 50).map((id) => {
+      const item = button(id + " ×", () => {
+        s.state.private_chat.whitelist = pc.whitelist.filter((u) => u !== id);
+        $("privateWhitelist").value = s.state.private_chat.whitelist.join(", ");
+        paintPrivateChat();
+      }, "chip");
+      item.setAttribute("aria-label", "移除私聊白名单 " + id);
+      return item;
+    }));
+    if (error) {
+      feedback("privateChatMsg", error, "err");
+    } else if (pc.enabled) {
+      feedback(
+        "privateChatMsg",
+        pc.whitelist.length
+          ? "已开启：仅回复白名单内的 " + pc.whitelist.length + " 个账号（管理员始终可用）。"
+          : "已开启：允许所有人私聊回复（不限流、不主动发言）。",
+        "good",
+      );
+    } else {
+      feedback("privateChatMsg", "已关闭：仅管理员私聊可用，普通私聊不会记录或回复。", "");
+    }
+    updateDraft();
+  }
 
   function paintTargets() {
     const { targets, enabled } = s.state.auto_collect;
@@ -470,6 +520,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
   function paintRules() {
     const st = s.state;
     ensurePolicy(st);
+    ensurePrivateChat(st);
     for (const id of [...st.enabled_groups, ...Object.keys(st.group_policies)]) if (!s.rooms.has(id)) s.rooms.set(id, id);
     $("dryRunObserve").checked = !!st.dry_run_in_observe;
     $("pace").value = [0, 75, 180, 600].includes(st.proactive_interval) ? String(st.proactive_interval) : "custom";
@@ -477,8 +528,10 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     $("interval").value = st.proactive_interval;
     [$("startHour").value, $("endHour").value] = st.quiet_hours;
     $("persona").value = st.persona;
+    $("privateWhitelist").value = st.private_chat.whitelist.join(", ");
     $("targets").value = st.auto_collect.targets.join(", ");
     paintPolicy();
+    paintPrivateChat();
     paintTargets();
     setMode(st.live_reply);
   }
@@ -612,6 +665,17 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     delete s.state.group_policies[gid];
     paintRoomTabs();
     updateDraft();
+  };
+  $("privateChatEnabled").onchange = () => {
+    ensurePrivateChat(s.state).enabled = $("privateChatEnabled").checked;
+    paintPrivateChat();
+  };
+  $("privateWhitelist").oninput = () => {
+    ensurePrivateChat(s.state).whitelist = [...new Set($("privateWhitelist").value.split(/[,，\r\n]+/).map((v) => v.trim()).filter(Boolean))];
+    paintPrivateChat();
+  };
+  $("privateWhitelist").onblur = () => {
+    $("privateWhitelist").value = ensurePrivateChat(s.state).whitelist.join(", ");
   };
   $("collect").onchange = () => { s.state.auto_collect.enabled = $("collect").checked; paintTargets(); };
   $("targets").oninput = () => {

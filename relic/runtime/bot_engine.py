@@ -102,6 +102,16 @@ class BotEngine:
         task.add_done_callback(bucket.discard)
         return task
 
+    def _private_chat_allowed(self, uid: str, cfg: dict[str, Any] | None) -> bool:
+        if self.owner and uid == self.owner:
+            return True
+        if not cfg or not cfg.get("private_chat_enabled"):
+            return False
+        wl = cfg.get("private_chat_whitelist")
+        if not wl:
+            return True
+        return uid in wl
+
     def _chat_display_name(self, chat_key: str, fallback: str = "") -> str:
         if fallback:
             return fallback
@@ -109,6 +119,8 @@ class BotEngine:
             known = self.panel.known_rooms.get(chat_key)
             if known:
                 return str(known)
+        if chat_key.lower().startswith("private:"):
+            return "私聊 · " + chat_key.split(":", 1)[1]
         return chat_key
 
     def _schedule_obs_write(self, fn: Callable[[], Any]) -> None:
@@ -308,9 +320,13 @@ class BotEngine:
             return None
         if not info or not info.get("text"):
             return None
-        if not private and self.panel:
+        if self.panel:
             snap = await asyncio.to_thread(self.panel.snapshot, chat)
-            if not snap.get("enabled"):
+            if private:
+                peer_uid = chat.split(":", 1)[1] if chat.lower().startswith("private:") else chat
+                if not self._private_chat_allowed(peer_uid, snap):
+                    return None
+            elif not snap.get("enabled"):
                 return None
         await asyncio.to_thread(
             self.store.cache_external_message,
@@ -345,7 +361,10 @@ class BotEngine:
             return
         if self.panel:
             snap = await asyncio.to_thread(self.panel.snapshot, chat)
-            if not private and not snap.get("enabled"):
+            if private:
+                if not self._private_chat_allowed(chat_id, snap):
+                    return
+            elif not snap.get("enabled"):
                 return
             if pinned_mode == "live" and not snap.get("live_reply", False):
                 return
@@ -432,7 +451,7 @@ class BotEngine:
         pinned_mode: str = "live",
         corr_trace_id: str = "",
     ) -> None:
-        if self._stopped:
+        if self._stopped or chat_type == "private":
             return
         room.through = mid
         room.quote = quote
@@ -487,8 +506,6 @@ class BotEngine:
             ev = parsed_ev
 
         private = ev.chat_type == "private"
-        if private and (not self.owner or ev.sender_id != self.owner):
-            return False
 
         if ev.timestamp is not None and ev.timestamp > 0 and time.time() - ev.timestamp > 300:
             return False
@@ -512,9 +529,13 @@ class BotEngine:
 
                     self._track(asyncio.to_thread(_safe_seen), background=True)
             cfg = self.panel.snapshot(chat)
-            # Non-whitelisted group: strictly NO message persistence, NO event log, NO trace, NO model call!
-            if not private and not cfg.get("enabled"):
+
+        # Unauthorized private chat or non-whitelisted group: strictly NO message persistence, NO event log, NO trace, NO model call!
+        if private:
+            if not self._private_chat_allowed(uid, cfg):
                 return False
+        elif cfg is not None and not cfg.get("enabled"):
+            return False
 
         address = LINK_RE.sub(" ", text)
         shared_link = address != text
@@ -540,6 +561,7 @@ class BotEngine:
             else:
                 speaker = nick
 
+        chat_label = ev.chat_name or (f"私聊 · {speaker}" if private else "")
         msg_ts = int(ev.timestamp) if ev.timestamp is not None and ev.timestamp > 0 else None
         if not self.store.add(mid, chat, speaker, text, ts=msg_ts, uid=uid):
             return False
@@ -711,7 +733,7 @@ class BotEngine:
                 "received",
                 f"{speaker}: {text[:100]}",
                 chat_key=chat,
-                chat_name=ev.chat_name,
+                chat_name=chat_label,
                 sender_id=uid,
                 sender_name=speaker,
                 message_id=mid,
@@ -728,7 +750,7 @@ class BotEngine:
                 "received",
                 f"{speaker}: {text[:100]}",
                 chat_key=chat,
-                chat_name=ev.chat_name,
+                chat_name=chat_label,
                 sender_id=uid,
                 sender_name=speaker,
                 message_id=mid,
@@ -750,7 +772,7 @@ class BotEngine:
                 "received",
                 f"{speaker}: {text[:100]}",
                 chat_key=chat,
-                chat_name=ev.chat_name,
+                chat_name=chat_label,
                 sender_id=uid,
                 sender_name=speaker,
                 message_id=mid,
@@ -760,7 +782,7 @@ class BotEngine:
             p_seq = (
                 self.bus.set_pending_room(
                     chat,
-                    chat_name=self._chat_display_name(chat, ev.chat_name),
+                    chat_name=self._chat_display_name(chat, chat_label),
                     direct=True,
                     trigger_at=time.time() + DIRECT_DELAY,
                     preview=f"{speaker}: {text}",
@@ -1056,7 +1078,10 @@ class BotEngine:
             snap: dict[str, Any] | None = None
             if self.panel:
                 snap = await asyncio.to_thread(self.panel.snapshot, chat)
-                if not private and not snap.get("enabled"):
+                if private:
+                    if not self._private_chat_allowed(chat_id, snap):
+                        return None
+                elif not snap.get("enabled"):
                     return None
                 if is_dry_run:
                     # Observe dry-run must NEVER escalate to live send even if live_reply was toggled mid-turn
@@ -1095,11 +1120,19 @@ class BotEngine:
             if config and hasattr(self.send, "stickers") and not is_dry_run:
                 self.send.stickers = dict(config.get("keys") or {})
 
-            policy_trace: dict[str, Any] = {
-                "bubble_range": list(policy.get("bubble_range") or [2, 5]),
-                "direct_reply_prob": float(policy.get("direct_reply_prob", 1.0)),
-                "hourly_direct_exempt": bool(policy.get("hourly_direct_exempt", False)),
-            }
+            if private:
+                policy_trace: dict[str, Any] = {
+                    "bubble_range": list(policy.get("bubble_range") or [2, 5]),
+                    "direct_reply_prob": 1.0,
+                    "rate_limit_exempt": True,
+                    "private_chat": True,
+                }
+            else:
+                policy_trace = {
+                    "bubble_range": list(policy.get("bubble_range") or [2, 5]),
+                    "direct_reply_prob": float(policy.get("direct_reply_prob", 1.0)),
+                    "hourly_direct_exempt": bool(policy.get("hourly_direct_exempt", False)),
+                }
 
             # 1. Group direct/@ probabilistic reply gate
             if direct and not private:

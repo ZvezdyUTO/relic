@@ -27,7 +27,7 @@ Relic 是单进程、多角色、多平台的纯原话记忆体（Engram）运�
 ## 已定边界与被否决方案
 
 - **禁止自由生成回复文本**：模型只能在候选原话编号集合上调用 `reply_with_corpus`、在已启用表情包上调用 `send_sticker` 或调用 `stay_silent`。自由文本输出一律丢弃，不作为兜底发送，避免风格漂移或编造经历。
-- **未启用白名单的群聊零落盘**：未在角色 `enabled_groups` 中的群聊消息既不写入 `state.db` 的 `messages`，也不写入 `event_logs` 或 `decision_traces`（仅允许更新 `rooms` 群名映射）；私聊仅接受已配置 `owner` 的消息。该隐私边界优先于可观测性完整性。
+- **未启用白名单的群聊与未授权私聊零落盘**：未在角色 `enabled_groups` 中的群聊消息既不写入 `state.db` 的 `messages`，也不写入 `event_logs` 或 `decision_traces`（仅允许更新 `rooms` 群名映射）；未获 `private_chat` 授权（且非已配置 `owner`）的私聊消息同样零落盘、零日志、零追踪。该隐私边界优先于可观测性完整性。
 - **配置 origin 变更的凭据保护（拒绝而非静默沿用）**：修改角色或平台连接的 URL origin（含 Webhook `callback_url`）时，若调用方未显式提供新凭证或显式清除标记，`RegistryRepo` 会直接拒绝更新并抛出 `ValueError`，防止把旧 origin 的 token/secret 静默发往新主机。
 - **无前端构建链**：控制台固定采用原生 ES Module 静态文件（`relic/web/static/`），不引入打包工具或外部 CDN，保持自托管单命令启动（`./start`）与严格 CSP。
 - **不引入外部消息队列或独立数据库服务**：所有状态收敛到本地 SQLite（WAL 模式）与进程内 `asyncio` 调度，单机部署复杂度优先于多机水平扩展。

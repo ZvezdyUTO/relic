@@ -370,6 +370,7 @@ class CharacterPanel:
                     else {}
                 )
                 ac = data["auto_collect"]
+                pc = data.get("private_chat") or {}
                 mem_text = self.persona.get_profile().format_prompt_block()
                 cached = (
                     (int(rev), mem_ts),
@@ -384,6 +385,8 @@ class CharacterPanel:
                     int(data["proactive_interval"]),
                     bool(ac.get("enabled", False)),
                     frozenset(ac.get("targets") or ()),
+                    bool(pc.get("enabled", False)),
+                    frozenset(pc.get("whitelist") or ()),
                     mem_text,
                     dict(data.get("reply_policy") or {}),
                     dict(data.get("group_policies") or {}),
@@ -403,6 +406,8 @@ class CharacterPanel:
             proactive_interval,
             auto_collect_enabled,
             auto_collect_targets,
+            private_chat_enabled,
+            private_chat_whitelist,
             persona_memory,
             base_reply_policy,
             group_policies,
@@ -410,7 +415,12 @@ class CharacterPanel:
         eff_policy, eff_interval = effective_reply_policy(
             base_reply_policy, group_policies, str(chat), proactive_interval
         )
-        tone = "语气自然轻松，短句连发像真人在群里聊天。"
+        is_private = str(chat).lower().startswith("private:")
+        tone = (
+            "语气自然轻松，短句连发像真人在私聊里聊天。"
+            if is_private
+            else "语气自然轻松，短句连发像真人在群里聊天。"
+        )
         if persona:
             tone = tone + " 补充设定：" + persona
         return BotSettings(
@@ -427,6 +437,8 @@ class CharacterPanel:
             proactive_interval=eff_interval,
             auto_collect_enabled=auto_collect_enabled,
             auto_collect_targets=auto_collect_targets,
+            private_chat_enabled=private_chat_enabled,
+            private_chat_whitelist=private_chat_whitelist,
             reply_policy=eff_policy,
             tone=tone,
         )

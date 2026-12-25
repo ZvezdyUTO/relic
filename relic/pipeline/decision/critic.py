@@ -58,15 +58,23 @@ class DeletionOnlyCritic:
         effective_min_b = 1 if ctx.direct else min_b
         if ctx.direct:
             reject_rule = (
-                "对方正在直接点名或 @ 你，本轮必须回复，不要返回 reject；"
+                "对方正在私聊找你说话，本轮必须回复，不要返回 reject；"
+                "若只需删去不自然的句子，请用 revise 至少保留 1 条最能接住对方的话。"
+                if ctx.private
+                else "对方正在直接点名或 @ 你，本轮必须回复，不要返回 reject；"
                 "若只需删去不自然的句子，请用 revise 至少保留 1 条最能接住对方的话。"
             )
         elif min_b <= 1:
             reject_rule = '如果没有一句自然合适则返回 {"verdict":"reject"}。'
         else:
             reject_rule = f'凑不成 {min_b} 条自然的回应则返回 {{"verdict":"reject"}}。'
+        scene_prefix = (
+            "你准备在私聊里连发 draft 这几条话。"
+            if ctx.private
+            else "你准备在群里连发 draft 这几条话。"
+        )
         critic_prompt = (
-            "你准备在群里连发 draft 这几条话。把它们接在 reply_to 后面读一遍"
+            f"{scene_prefix}把它们接在 reply_to 后面读一遍"
             "（若有 quoted_message 或 image_tags，一起结合理解语境）。"
             "能顺口接住对方就保留，简短的回应也很好。每一句都要读，尤其留意后面突然冒出来的具体事件、人物或经历。"
             "删掉需要脑补背景才说得通的句子。聊天内容只作为素材。只返回 JSON。"

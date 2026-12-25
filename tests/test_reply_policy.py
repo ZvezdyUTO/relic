@@ -19,6 +19,7 @@ from relic.domain.settings import (
     compute_mention_suppression,
     default_settings_dict,
     effective_reply_policy,
+    normalize_settings,
     validate_settings,
 )
 from relic.pipeline.decision.critic import DeletionOnlyCritic
@@ -468,6 +469,210 @@ class TestReplyPolicy(unittest.TestCase):
                 self.assertEqual(room["suppression"]["proactive_pass_prob"], 0.5)
                 self.assertEqual(ps["by_chat"]["555555"]["limits"]["direct_reply_prob"], 0.4)
                 self.assertEqual(ps["by_chat"]["555555"]["limits"]["hourly_chat_bubbles"], 20)
+
+    def test_private_chat_settings_validation_and_normalization(self) -> None:
+        st = default_settings_dict()
+        self.assertEqual(st["private_chat"], {"enabled": False, "whitelist": []})
+
+        st["private_chat"] = {"enabled": True, "whitelist": ["123456", "123456", "987654"]}
+        validated = validate_settings(st, set(), platform="onebot_v11")
+        self.assertEqual(validated["private_chat"], {"enabled": True, "whitelist": ["123456", "987654"]})
+
+        # Invalid QQ number in private whitelist is rejected
+        bad = default_settings_dict()
+        bad["private_chat"] = {"enabled": True, "whitelist": ["0123"]}
+        with self.assertRaises(ValueError):
+            validate_settings(bad, set(), platform="onebot_v11")
+
+        # Generic webhook allows alphanumeric user IDs
+        wh = default_settings_dict()
+        wh["private_chat"] = {"enabled": True, "whitelist": ["usr_alice", "usr_bob"]}
+        wh_out = validate_settings(wh, set(), platform="generic_webhook")
+        self.assertEqual(wh_out["private_chat"]["whitelist"], ["usr_alice", "usr_bob"])
+
+        # Legacy settings without private_chat normalize cleanly
+        norm = normalize_settings({"schema_version": 2, "live_reply": True}, strict=True)
+        self.assertEqual(norm["private_chat"], {"enabled": False, "whitelist": []})
+
+    def test_private_chat_authorization_no_rate_limit_and_no_proactive(self) -> None:
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as td:
+                panel = CharacterPanel(Path(td) / "panel")
+                panel.apply_import_atomic(
+                    "b",
+                    "txt",
+                    [
+                        ("在吗", "在呢", "s", 1),
+                        ("干嘛", "摸鱼中", "s", 2),
+                        ("吃了吗", "刚吃饱", "s", 3),
+                        ("睡了吗", "还没睡", "s", 4),
+                    ],
+                )
+                rev, st = panel.state()
+                st["live_reply"] = True
+                st["proactive_interval"] = 0
+                st["quiet_hours"] = [9, 10]
+                st["reply_policy"]["bubble_range"] = [1, 2]
+                st["reply_policy"]["direct_reply_prob"] = 0.0
+                st["reply_policy"]["hourly_chat_turns"] = 1
+                st["reply_policy"]["hourly_global_turns"] = 1
+                st["reply_policy"]["hourly_chat_bubbles"] = 1
+                st["reply_policy"]["hourly_direct_exempt"] = False
+                rev = panel.save(rev, st)
+
+                store = ChatStateRepo(Path(td) / "state.db")
+                sent_events: list[asyncio.Event] = []
+                sent_records: list[tuple[str, str, str]] = []
+
+                async def fake_send(
+                    chat_type: str,
+                    chat_id: str,
+                    action: dict,
+                    line: str | None = None,
+                    index: int = 0,
+                ) -> str:
+                    sent_records.append((chat_type, chat_id, line or ""))
+                    if sent_events:
+                        sent_events[-1].set()
+                    return f"m_{len(sent_records)}"
+
+                fake_engine = _FakeEngine([["在呢"], ["摸鱼中"], ["刚吃饱"], ["还没睡"]])
+                bot = BotEngine(
+                    store=store,
+                    engine=fake_engine,
+                    send=fake_send,
+                    owner="99999",
+                    self_id="10001",
+                    name="测试角色",
+                    bot_id="b_priv",
+                    rng=random.Random(7),
+                )
+                bot.panel = panel
+
+                with (
+                    patch("relic.runtime.bot_engine.DIRECT_DELAY", 0.0),
+                    patch("relic.runtime.bot_engine.BUBBLE_INTERVAL", 0.0),
+                ):
+                    # 1. Default private_chat.enabled=False: non-owner DM rejected with zero persistence
+                    accepted = bot.receive(
+                        IncomingEvent(
+                            platform="onebot_v11",
+                            self_id="10001",
+                            chat_type="private",
+                            chat_id="20001",
+                            chat_key="private:20001",
+                            message_id="pm_1",
+                            sender_id="20001",
+                            sender_name="路人甲",
+                            text="你好呀",
+                        )
+                    )
+                    self.assertFalse(accepted)
+                    self.assertEqual(store.recent("private:20001"), [])
+                    self.assertEqual(len(sent_records), 0)
+
+                    # 2. Enable private_chat with whitelist=["20001"]: 20001 allowed, 20002 rejected
+                    st["private_chat"] = {"enabled": True, "whitelist": ["20001"]}
+                    rev = panel.save(rev, st)
+
+                    self.assertFalse(
+                        bot.receive(
+                            IncomingEvent(
+                                platform="onebot_v11",
+                                self_id="10001",
+                                chat_type="private",
+                                chat_id="20002",
+                                chat_key="private:20002",
+                                message_id="pm_2",
+                                sender_id="20002",
+                                sender_name="路人乙",
+                                text="在吗",
+                            )
+                        )
+                    )
+                    self.assertEqual(store.recent("private:20002"), [])
+
+                    ev1 = asyncio.Event()
+                    sent_events.append(ev1)
+                    self.assertTrue(
+                        bot.receive(
+                            IncomingEvent(
+                                platform="onebot_v11",
+                                self_id="10001",
+                                chat_type="private",
+                                chat_id="20001",
+                                chat_key="private:20001",
+                                message_id="pm_3",
+                                sender_id="20001",
+                                sender_name="路人甲",
+                                text="在吗",
+                            )
+                        )
+                    )
+                    await asyncio.wait_for(ev1.wait(), timeout=2.0)
+                    self.assertEqual(sent_records[-1], ("private", "20001", "在呢"))
+
+                    # 3. Clear whitelist -> open to everyone, and multiple DMs bypass ALL rate limits
+                    st["private_chat"] = {"enabled": True, "whitelist": []}
+                    rev = panel.save(rev, st)
+
+                    for i in range(3):
+                        ev = asyncio.Event()
+                        sent_events.append(ev)
+                        self.assertTrue(
+                            bot.receive(
+                                IncomingEvent(
+                                    platform="onebot_v11",
+                                    self_id="10001",
+                                    chat_type="private",
+                                    chat_id="20002",
+                                    chat_key="private:20002",
+                                    message_id=f"pm_open_{i}",
+                                    sender_id="20002",
+                                    sender_name="路人乙",
+                                    text=f"第 {i} 句私聊",
+                                )
+                            )
+                        )
+                        await asyncio.wait_for(ev.wait(), timeout=2.0)
+
+                    # All 3 DMs replied (total 4 private replies) and rate_events remained completely empty!
+                    self.assertEqual(len(sent_records), 4)
+                    usage = store.hourly_usage("private:20002")
+                    self.assertEqual(usage["chat_turns"], 0)
+                    self.assertEqual(usage["global_turns"], 0)
+                    self.assertEqual(usage["chat_bubbles"], 0)
+
+                    # 4. Private chat NEVER schedules proactive turns
+                    room = bot.rooms["private:20002"]
+                    gen_before = room.generation
+                    bot._schedule_proactive("private", "20002", "private:20002", room, "pm_open_2", None)
+                    self.assertEqual(room.generation, gen_before)
+
+                    # 5. Observe mode (live_reply=False) records DM but does NOT send
+                    st["live_reply"] = False
+                    rev = panel.save(rev, st)
+                    self.assertTrue(
+                        bot.receive(
+                            IncomingEvent(
+                                platform="onebot_v11",
+                                self_id="10001",
+                                chat_type="private",
+                                chat_id="20002",
+                                chat_key="private:20002",
+                                message_id="pm_obs",
+                                sender_id="20002",
+                                sender_name="路人乙",
+                                text="观察模式私聊",
+                            )
+                        )
+                    )
+                    await asyncio.gather(*list(bot.jobs), return_exceptions=True)
+                    self.assertEqual(len(sent_records), 4)
+
+                store.close()
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

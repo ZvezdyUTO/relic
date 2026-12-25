@@ -101,6 +101,7 @@ def default_settings_dict() -> dict[str, Any]:
         "live_reply": False,
         "dry_run_in_observe": False,
         "enabled_groups": [],
+        "private_chat": {"enabled": False, "whitelist": []},
         "stickers_enabled": False,
         "stickers": [],
         "persona": "",
@@ -376,6 +377,7 @@ def validate_settings(
         "live_reply",
         "dry_run_in_observe",
         "enabled_groups",
+        "private_chat",
         "stickers_enabled",
         "stickers",
         "persona",
@@ -457,6 +459,22 @@ def validate_settings(
         if s not in cleaned_targets:
             cleaned_targets.append(s)
 
+    pc = data.get("private_chat", {"enabled": False, "whitelist": []})
+    _require(type(pc) is dict and set(pc.keys()) == {"enabled", "whitelist"}, "私聊设置格式有误")
+    _require(type(pc["enabled"]) is bool, "私聊开关须为布尔值")
+    raw_wl = pc["whitelist"]
+    _require(type(raw_wl) is list and len(raw_wl) <= 500, "私聊白名单最多 500 个账号")
+    cleaned_private_wl: list[str] = []
+    for u in raw_wl:
+        _require(isinstance(u, str))
+        s = u.strip()
+        _require(
+            _target_id_valid(s, platform),
+            "私聊白名单必须为合法 QQ 号" if platform == "onebot_v11" else "私聊白名单账号格式不正确",
+        )
+        if s not in cleaned_private_wl:
+            cleaned_private_wl.append(s)
+
     reply_policy = _validate_reply_policy(data.get("reply_policy"))
     group_policies = _validate_group_policies(data.get("group_policies"), platform)
 
@@ -465,6 +483,7 @@ def validate_settings(
         "live_reply": live_reply,
         "dry_run_in_observe": dry_run_in_observe,
         "enabled_groups": cleaned_groups,
+        "private_chat": {"enabled": pc["enabled"], "whitelist": cleaned_private_wl},
         "stickers_enabled": stickers_enabled,
         "stickers": cleaned_stickers,
         "persona": persona.strip(),
@@ -560,6 +579,19 @@ def normalize_settings(
             ),
             "targets": dedup_targets[:20],
         }
+    pc = raw_data.get("private_chat")
+    if isinstance(pc, dict):
+        dedup_wl: list[str] = []
+        for x in pc.get("whitelist") or []:
+            s = str(x).strip()
+            if _target_id_valid(s, platform) and s not in dedup_wl:
+                dedup_wl.append(s)
+        base["private_chat"] = {
+            "enabled": _strict_bool(
+                pc.get("enabled"), default=False, strict=strict, field_name="private_chat.enabled"
+            ),
+            "whitelist": dedup_wl[:500],
+        }
     base["reply_policy"] = _normalize_reply_policy(raw_data.get("reply_policy"), strict=strict)
     base["group_policies"] = _normalize_group_policies(
         raw_data.get("group_policies"), platform=platform, strict=strict
@@ -584,6 +616,8 @@ class BotSettings:
     proactive_interval: int = 180
     auto_collect_enabled: bool = False
     auto_collect_targets: frozenset[str] = field(default_factory=frozenset)
+    private_chat_enabled: bool = False
+    private_chat_whitelist: frozenset[str] = field(default_factory=frozenset)
     reply_policy: dict[str, Any] = field(default_factory=default_reply_policy_dict)
     tone: str = "语气自然轻松，短句连发像真人在群里聊天。"
 
@@ -602,6 +636,8 @@ class BotSettings:
             "proactive_interval": self.proactive_interval,
             "auto_collect_enabled": self.auto_collect_enabled,
             "auto_collect_targets": self.auto_collect_targets,
+            "private_chat_enabled": self.private_chat_enabled,
+            "private_chat_whitelist": self.private_chat_whitelist,
             "reply_policy": dict(self.reply_policy),
             "tone": self.tone,
         }

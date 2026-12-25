@@ -250,6 +250,15 @@
                 </label>
               </section>
               <section class="card stack">
+                <div class="row"><h2><svg class="i"><use href="#talk"/></svg>私聊回复</h2><input type="checkbox" class="toggle" id="privateChatEnabled" aria-label="允许私聊回复"></div>
+                <p class="sub">开启后仅在收到私聊消息时回复，不主动发言，不受群聊概率、活跃时段和小时限流策略限制。跟随上方「正式开口 / 观察模式」总开关。</p>
+                <label class="field">私聊白名单（可选，留空允许所有人） <span id="privateWhitelistCount" class="num"></span>
+                  <textarea id="privateWhitelist" rows="2" maxlength="4000" placeholder="留空表示允许所有人私聊；如需限制，输入 QQ 号或账号 ID，多个用逗号或换行分隔" spellcheck="false"></textarea>
+                </label>
+                <div id="privateWhitelistList" class="tags"></div>
+                <p id="privateChatMsg" class="notice" role="status"></p>
+              </section>
+              <section class="card stack">
                 <div class="row"><h2><svg class="i"><use href="#target"/></svg>自动收集目标账号</h2><input type="checkbox" class="toggle" id="collect" aria-label="自动收集目标账号发言"></div>
                 <p class="sub">只收集白名单会话内的纯文字，跳过图片和卡片。可能保留一条前文，请先征得相关成员同意。</p>
                 <label class="field">目标账号 <span id="targetCount" class="num"></span>
@@ -276,7 +285,7 @@
               <label class="field">
                 <span class="row"><span>被 @ / 引用回复概率</span><strong id="directProbLabel" class="num">100%</strong></span>
                 <input type="range" aria-label="被 @ 回复概率" id="directProb" min="0" max="100" step="1" value="100">
-                <small>仅对群聊生效；调低后即使被 @ 也会按概率略过。管理员私聊不受影响。</small>
+                <small>仅对群聊生效；调低后即使被 @ 也会按概率略过。私聊不受影响。</small>
               </label>
               <div class="sep stack">
                 <h3>小时限流策略 <small>（滑动 60 分钟，0 表示不限）</small></h3>

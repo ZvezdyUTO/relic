@@ -295,6 +295,7 @@ class TestRuntimeConcurrency(unittest.IsolatedAsyncioTestCase):
             rev, st = p.state()
             st["enabled_groups"] = ["111111"]
             st["live_reply"] = True
+            st["quiet_hours"] = [0, 0]
             st["proactive_interval"] = 30
             p.save(rev, st)
 
