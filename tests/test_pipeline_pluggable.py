@@ -42,6 +42,26 @@ from tests.helpers import fake_text_resp, fake_tool_resp
 
 
 class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self._env_patch = patch.dict(
+            os.environ,
+            {
+                "RELIC_HARNESS_PRESET": "",
+                "RELIC_HARNESS_BIN": "",
+                "RELIC_HARNESS_PRIMARY_MODEL": "",
+                "RELIC_HARNESS_FAST_MODEL": "",
+                "RELIC_HARNESS_BACKUP_MODEL": "",
+                "RELIC_FAST_MODEL": "",
+                "RELIC_BACKUP_MODEL": "",
+                "RELIC_RELAY_BASE_URL": "",
+                "RELIC_RELAY_API_KEY": "",
+                "RELIC_RELAY_MODEL": "",
+            },
+            clear=False,
+        )
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
+
     async def test_full_corpus_prompt_dual_verification_text_recovery_and_truncation(self) -> None:
         corpus = build_corpus_catalog(
             [
@@ -602,6 +622,103 @@ E99: 摊手的猫
             self.assertNotIn("sk-abcdef1234567890", serialized)
             self.assertIn("[REDACTED]", serialized)
         await eng_sec.close()
+
+    async def test_cli_harness_stream_json_tool_rejection_quota_fallback_and_offline_guard(self) -> None:
+        import stat
+        import sys
+
+        corpus = build_corpus_catalog(["今天先这样吧", "重启试试看", "稳住别慌"])
+        with tempfile.TemporaryDirectory() as td:
+            mock_bin = Path(td) / "mock_harness.py"
+            mock_bin.write_text(
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                "model = ''\n"
+                "for i, a in enumerate(sys.argv):\n"
+                "    if a == '--model' and i + 1 < len(sys.argv):\n"
+                "        model = sys.argv[i + 1]\n"
+                "_ = sys.stdin.read()\n"
+                "if model == 'm-ok':\n"
+                "    print(json.dumps({'event':'init','conversation_id':'c1'}), flush=True)\n"
+                "    print(json.dumps({'event':'result','result':{'conversation_id':'c1','status':'SUCCESS','response':'回复1：\\n1: 今天先这样吧'}}), flush=True)\n"
+                "elif model == 'm-tool':\n"
+                "    print(json.dumps({'event':'step_update','step_update':{'step_type':'tool_call'}}), flush=True)\n"
+                "elif model == 'm-quota':\n"
+                "    print(json.dumps({'event':'result','result':{'status':'ERROR','error':'quota exceeded 429'}}), flush=True)\n",
+                encoding="utf-8",
+            )
+            mock_bin.chmod(mock_bin.stat().st_mode | stat.S_IXUSR)
+
+            # 1. Stream-JSON CLI harness succeeds on primary tier
+            with patch.dict(
+                os.environ,
+                {
+                    "RELIC_HARNESS_PRESET": "stream_json",
+                    "RELIC_HARNESS_BIN": str(mock_bin),
+                    "RELIC_HARNESS_PRIMARY_MODEL": "m-ok",
+                    "RELIC_HARNESS_FAST_MODEL": "",
+                    "RELIC_HARNESS_BACKUP_MODEL": "",
+                },
+                clear=False,
+            ):
+                eng = CharacterEngine("测试", lambda: {})
+                act, draft, _ = await eng.decide_full_corpus(
+                    [("m1", "张三", "下班了吗")],
+                    True,
+                    corpus=corpus,
+                    config={"labels": {}},
+                )
+                self.assertEqual(act["action"], "reply")
+                self.assertEqual(act["bubbles"], ["今天先这样吧"])
+                self.assertEqual(draft.tier, "primary")
+                self.assertEqual(draft.via, "model")
+                await eng.close()
+
+                # allow_models=False suppresses CLI harness completely!
+                eng_off = CharacterEngine("测试", lambda: {}, allow_models=False, rng=random.Random(1))
+                self.assertEqual(eng_off.gateway.tier_specs(), [])
+                await eng_off.close()
+
+            # 2. Primary tool-call rejected + backup quota tripped -> seamlessly falls back to panel OpenAI relay!
+            relay_fake = SimpleNamespace(
+                chat=SimpleNamespace(
+                    completions=SimpleNamespace(
+                        create=AsyncMock(return_value=fake_text_resp("回复1：\n2: 重启试试看"))
+                    )
+                ),
+                close=AsyncMock(),
+            )
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "RELIC_HARNESS_PRESET": "stream_json",
+                        "RELIC_HARNESS_BIN": str(mock_bin),
+                        "RELIC_HARNESS_PRIMARY_MODEL": "m-tool",
+                        "RELIC_HARNESS_FAST_MODEL": "",
+                        "RELIC_HARNESS_BACKUP_MODEL": "m-quota",
+                    },
+                    clear=False,
+                ),
+                patch.object(openai_compat, "make_openai_client", return_value=relay_fake),
+            ):
+                eng2 = CharacterEngine(
+                    "测试",
+                    lambda: {"rev": 1, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "relay-chat"},
+                )
+                act2, draft2, _ = await eng2.decide_full_corpus(
+                    [("m1", "张三", "报错了")],
+                    True,
+                    corpus=corpus,
+                    config={"labels": {}},
+                )
+                self.assertEqual(act2["bubbles"], ["重启试试看"])
+                self.assertEqual(draft2.tier, "relay")
+                self.assertEqual(
+                    [(a["tier"], a["status"]) for a in draft2.attempts],
+                    [("primary", "tool_call_rejected"), ("backup", "quota_exhausted"), ("relay", "ok")],
+                )
+                await eng2.close()
 
     async def test_custom_recall_route_and_post_reranker_safety_guard(self) -> None:
         with tempfile.TemporaryDirectory() as td:

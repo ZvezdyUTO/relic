@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +23,19 @@ from tests.helpers import fake_text_resp, fake_tool_resp
 
 
 class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self._env_patch = patch.dict(
+            os.environ,
+            {
+                "RELIC_HARNESS_PRESET": "",
+                "RELIC_HARNESS_BIN": "",
+                "RELIC_RELAY_BASE_URL": "",
+            },
+            clear=False,
+        )
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
+
     async def test_whitelist_privacy_observe_dry_run_isolation_and_full_decision_trace(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             panel = CharacterPanel(Path(td))

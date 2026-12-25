@@ -23,6 +23,7 @@ from relic.pipeline.decision.prompting import MAX_AVOID_PROMPT_LINES, build_full
 from relic.pipeline.decision.sampler import filter_and_draw_candidate
 from relic.pipeline.decision.verifier import parse_and_verify_candidates
 from relic.pipeline.ingestion.text_utils import retrieve_corpus_bm25, strip_leading_bot_mention
+from relic.providers.cli_harness import HarnessToolCallError
 from relic.providers.media import sticker_request
 from relic.providers.openai_compat import (
     OpenAICompatGateway,
@@ -408,6 +409,7 @@ class FullCorpusSelector:
                 tier = str(spec["tier"])
                 pool = str(spec["pool"])
                 pool_gen = int(spec.get("pool_gen", 0))
+                kind = str(spec.get("kind") or "openai")
                 model = str(spec["model"])
                 timeout = float(spec["timeout"])
                 fast_mode = bool(spec["fast_mode"])
@@ -443,15 +445,38 @@ class FullCorpusSelector:
                     )
                     t_req = time.monotonic()
                     try:
-                        resp = await self.gateway.create_text_completion(
-                            messages=messages,
-                            max_tokens=1024 if fast_mode else 2048,
-                            model=model,
-                            timeout=timeout,
-                            client_override=client,
-                        )
+                        if kind == "cli_harness":
+                            raw_content = await client.complete(
+                                messages=messages,
+                                model=model,
+                                timeout=timeout,
+                            )
+                            raw_msg = None
+                        else:
+                            resp = await self.gateway.create_text_completion(
+                                messages=messages,
+                                max_tokens=1024 if fast_mode else 2048,
+                                model=model,
+                                timeout=timeout,
+                                client_override=client,
+                            )
+                            raw_msg = resp.choices[0].message if getattr(resp, "choices", None) else None
+                            raw_content = getattr(raw_msg, "content", None) if raw_msg is not None else ""
                     except asyncio.CancelledError:
                         raise
+                    except HarnessToolCallError:
+                        req_ms = int((time.monotonic() - t_req) * 1000)
+                        attempts.append(
+                            {
+                                "tier": tier,
+                                "model": model,
+                                "elapsed_ms": req_ms,
+                                "status": "tool_call_rejected",
+                            }
+                        )
+                        last_error = "tool_call_rejected"
+                        last_detail = {"reason": "tool_call_rejected", "tier": tier}
+                        break
                     except Exception as exc:
                         req_ms = int((time.monotonic() - t_req) * 1000)
                         if is_context_length_error(exc) and not shrunk_on_ctx_err and active_corpus.total_chars > 16_000:
@@ -525,7 +550,6 @@ class FullCorpusSelector:
                         break
 
                     req_ms = int((time.monotonic() - t_req) * 1000)
-                    raw_msg = resp.choices[0].message if getattr(resp, "choices", None) else None
                     # Never treat tool calls as valid full-corpus reply output (派经 e.3).
                     if raw_msg is not None and getattr(raw_msg, "tool_calls", None):
                         attempts.append(
@@ -540,7 +564,6 @@ class FullCorpusSelector:
                         last_detail = {"reason": "tool_call_rejected", "tier": tier}
                         break
 
-                    raw_content = getattr(raw_msg, "content", None) if raw_msg is not None else ""
                     if not isinstance(raw_content, str) or not raw_content.strip():
                         attempts.append(
                             {

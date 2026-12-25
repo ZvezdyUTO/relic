@@ -19,8 +19,9 @@
    - 模型按名次输出 3 个候选（可含连发文字与最多 1 张表情包）。服务端对每一行执行「编号用来找，原文用来对」三态校验：① 编号与原文大体一致（容忍标点、全半角、轻微抄错或只抄开头）→ 一律采用语料库精确原句；② 编号错但原文唯一命中语料库 → 按原文认回库内原句；③ 均对不上 → 丢弃该行并**立即截断该候选后续句子**。
    - **避重滤除与开头抢救**：任一行命中四维避重的候选整条滤除，剩余完整候选按原始名次权重 `6:3:1` 抽签；若全部候选均命中避重，依次尝试各候选最长的无避重开头前缀并按权重抽签；仍无可用项则直接进入本地匹配兜底。
    - **纯原话多层复核**：除 `parse_and_verify_candidates` 与 `CharacterEngine.decide_full_corpus` 校验外，`BotEngine` 在发送前还在 `_reserve_lock` 下对 `panel.db` 执行 `has_exact_replies` 精确原话复核、表情包白名单复核、并发冲突占坑与备选候选切换。
-3. **六级降级链路与 Direct/Proactive 差异（`FullCorpusSelector`、`OpenAICompatGateway`）**：
+3. **六级降级链路与 Direct/Proactive 差异（`FullCorpusSelector`、`OpenAICompatGateway`、`CliHarnessClient`）**：
    - 模型无可用候选（超时、接口报错、返回为空、试图调用工具、零有效核对行或额度耗尽）时，依次尝试：① 常规请求（`primary`）→ ② 快速请求（`fast`）→ ③ 可选备用模型（`backup`）→ ④ 可选 Relay 兼容接口（`relay`）→ ⑤ 本地字词匹配（`local_match`）→ ⑥ 随机原句（`random_original`，仅 `direct`）。
+   - 若通过 `RELIC_HARNESS_*` 显式启用通用外部 CLI Harness（`relic/providers/cli_harness.py`，默认关闭），其配置的模型层优先承接 `primary` / `fast` / `backup`，面板 OpenAI 兼容模型自动退为 `relay` 兜底层；CLI 子进程固定运行在隔离空临时目录，流式解析输出并在检测到工具调用事件时立即终止进程并进入下一降级层。
    - 识别到 429 或额度耗尽错误时，`QuotaCircuitBreaker` 对对应额度池熔断（按恢复提示跳过，最长 30 分钟；切换 API 配置或密钥后立即重置）。
    - `direct` 轮次在语料非空时由六级降级兜底保证产出合法原话；`proactive` 轮次允许模型显式输出沉默，且模型全线异常时降级为静默（`via="unavailable"`）而不强行发送低置信本地匹配。
 4. **可插拔本地/混合召回与 PostReranker 安全护栏（`RetrievalPipeline`）**：

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1320" height="862" viewBox="0 0 1320 862" role="img" aria-labelledby="title description" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif">
   <title id="title">Relic v3.0 多平台解耦与单进程多角色架构</title>
-  <desc id="description">Web 控制台经 FastAPI 访问 BotManager。各角色独立运行平台无关的引擎与会话状态机，通过统一协议收发消息，共享热更新模型网关，并将配置、语料和决策追踪写入版本化数据库。</desc>
+  <desc id="description">Web 控制台通过 FastAPI 和 BotManager 管理多个角色。每个角色独享 BotEngine 和会话状态，通过平台注册表收发消息。共享模型网关支持热更新、六级降级路由和最长 30 分钟的额度熔断，可接入 OpenAI 兼容 API 或显式启用通用 CLI Harness。配置、语料与追踪按角色隔离。</desc>
   <defs>
     <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
       <circle cx="10" cy="10" r="1.1" fill="#DCE4EF"/>
@@ -38,7 +38,7 @@
   <g transform="translate(55 148) scale(0.75)"><path d="M3 18a3 3 0 0 1 3 3M3 12a9 9 0 0 1 9 9M3 6a15 15 0 0 1 15 15M3 1a20 20 0 0 1 20 20" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
   <text x="84" y="164" font-size="17" fill="#334155">SSE 实时消息流</text>
   <g transform="translate(54 180) scale(0.875)"><path d="M2 6h6v5H2ZM16 14h6v5h-6ZM8 8.5h4v8h4M12 8.5h8" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="84" y="198" font-size="17" fill="#334155">决策 Trace 面板</text>
+  <text x="84" y="198" font-size="17" fill="#334155">决策 Trace 图</text>
   <rect x="231" y="142" width="84" height="60" rx="8" fill="#FFFFFF" stroke="#A4C7FB" stroke-width="1"/>
   <circle cx="244" cy="156" r="3" fill="#2563EB"/>
   <rect x="253" y="154" width="36" height="4" rx="2" fill="#A2C2FA"/>
@@ -96,72 +96,73 @@
   <path d="M1018 364l9 5l0 -10Z" fill="#7C3AED"/>
   <text x="1078" y="354" font-size="18" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">RoomState</text>
   <text x="1078" y="382" font-size="16" fill="#334155">每个会话独立调度</text>
-  <path d="M120 437L120 476" fill="none" stroke="#059669" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M120 482l5 -9l-10 0Z" fill="#059669"/>
-  <path d="M120 431l-5 9l10 0Z" fill="#059669"/>
-  <text x="134" y="462" font-size="15" fill="#065F46" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">IncomingEvent / PlatformSender</text>
+  <path d="M64 437L64 476" fill="none" stroke="#059669" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M64 482l5 -9l-10 0Z" fill="#059669"/>
+  <path d="M64 431l-5 9l10 0Z" fill="#059669"/>
+  <text x="78" y="462" font-size="15" fill="#065F46" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">IncomingEvent / PlatformSender</text>
   <path d="M566 431L566 476" fill="none" stroke="#C46A0B" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
   <path d="M566 482l5 -9l-10 0Z" fill="#C46A0B"/>
-  <text x="580" y="462" font-size="15" fill="#92400E">模型调用</text>
+  <text x="580" y="462" font-size="15" fill="#92400E">共享模型配置</text>
   <path d="M971 437L971 476" fill="none" stroke="#526984" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
   <path d="M971 482l5 -9l-10 0Z" fill="#526984"/>
   <path d="M971 431l-5 9l10 0Z" fill="#526984"/>
   <text x="985" y="462" font-size="15" fill="#334B68">状态与 Trace 读写</text>
 
   <!-- Built-in drivers and extension point -->
-  <rect x="32" y="485" width="408" height="258" rx="14" fill="#ECFDF5" stroke="#8DE2C1" stroke-width="1.35" filter="url(#soft)"/>
+  <rect x="32" y="485" width="364" height="258" rx="14" fill="#ECFDF5" stroke="#8DE2C1" stroke-width="1.35" filter="url(#soft)"/>
   <g transform="translate(53 502) scale(1.04167)"><path d="M10 2h4q2 0 2 2v3q0 2-2 2h-4q-2 0-2-2V4q0-2 2-2ZM12 9v4M5 16v-3h14v3M2 16h6v6H2ZM16 16h6v6h-6Z" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
   <text x="90" y="523" font-size="20" fill="#065F46" font-weight="700">PlatformRegistry</text>
-  <rect x="52" y="541" width="368" height="60" rx="9" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
+  <rect x="52" y="541" width="324" height="60" rx="9" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
   <g transform="translate(67 558) scale(1.08333)"><path d="M4 3h16q2 0 2 2v4q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM4 14h16q2 0 2 2v4q0 2-2 2H4q-2 0-2-2v-4q0-2 2-2ZM6 7h1m-1 11h1M12 7h6m-6 11h6" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
   <text x="108" y="566" font-size="17" fill="#065F46" font-weight="700">OneBot v11 / NapCat 实例</text>
   <text x="108" y="589" font-size="15" fill="#475569">正向 WebSocket · HTTP 回退</text>
-  <rect x="52" y="610" width="368" height="60" rx="9" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
+  <rect x="52" y="610" width="324" height="60" rx="9" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
   <g transform="translate(67 627) scale(1.08333)"><path d="M8 6 2 12 8 18M16 6l6 6-6 6M14 3l-4 18" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
   <text x="108" y="635" font-size="17" fill="#065F46" font-weight="700">Generic Webhook 驱动</text>
   <text x="108" y="658" font-size="15" fill="#475569">签名或 Bearer 鉴权 · 异步回调</text>
-  <rect x="52" y="681" width="368" height="42" rx="9" fill="#ECFDF5" stroke="#059669" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <rect x="52" y="681" width="324" height="42" rx="9" fill="#ECFDF5" stroke="#059669" stroke-width="1.2" stroke-dasharray="5 4"/>
   <g transform="translate(69 691) scale(0.916667)"><path d="M12 5v14M5 12h14" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
   <text x="108" y="708" font-size="16" fill="#065F46" font-weight="700">可扩展 Telegram / Discord 等 IM</text>
 
-  <!-- Shared providers -->
-  <rect x="470" y="485" width="308" height="258" rx="14" fill="#FFFAEB" stroke="#F6CF7A" stroke-width="1.35" filter="url(#soft)"/>
-  <g transform="translate(490 502) scale(1.04167)"><path d="M4 12a3 3 0 1 0 0 .1ZM17 5a3 3 0 1 0 0 .1ZM17 19a3 3 0 1 0 0 .1ZM7 10.5l10-4M7 13.5l10 4" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="527" y="523" font-size="20" fill="#92400E" font-weight="700">LLMGateway</text>
-  <rect x="681" y="498" width="79" height="30" rx="8" fill="#FEEDBF"/>
-  <text x="720.5" y="518.5" font-size="15" fill="#92400E" font-weight="700" text-anchor="middle">热更新</text>
-  <text x="492" y="556" font-size="16" fill="#334155">所有角色共享模型配置</text>
-  <g transform="translate(492 577) scale(1)"><path d="M5 3H19Q22 3 22 6V15Q22 18 19 18H10L4 22V18Q2 18 2 15V6Q2 3 5 3ZM7 8h10M7 13h6" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="530" y="597" font-size="16" fill="#92400E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">Chat</text>
-  <text x="756" y="597" font-size="16" fill="#334155" text-anchor="end">对话推理</text>
-  <path d="M491 619H757" fill="none" stroke="#F6CF7A" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
-  <g transform="translate(492 628) scale(1)"><path d="M2 12Q12-4 22 12 12 28 2 12ZM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0Z" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="530" y="648" font-size="16" fill="#92400E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">Vision</text>
-  <text x="756" y="648" font-size="16" fill="#334155" text-anchor="end">图像理解</text>
-  <path d="M491 670H757" fill="none" stroke="#F6CF7A" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
-  <g transform="translate(492 679) scale(1)"><path d="M4 19V8M10 19V3M16 19V11M22 19V6" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="530" y="699" font-size="16" fill="#92400E" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">Embedding</text>
-  <text x="756" y="699" font-size="16" fill="#334155" text-anchor="end">语义向量</text>
+  <!-- Shared model access and fallback routing -->
+  <rect x="424" y="485" width="386" height="258" rx="14" fill="#FFFAEB" stroke="#F6CF7A" stroke-width="1.35" filter="url(#soft)"/>
+  <g transform="translate(445 502) scale(1.04167)"><path d="M4 12a3 3 0 1 0 0 .1ZM17 5a3 3 0 1 0 0 .1ZM17 19a3 3 0 1 0 0 .1ZM7 10.5l10-4M7 13.5l10 4" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="482" y="523" font-size="20" fill="#92400E" font-weight="700">LLMGateway</text>
+  <rect x="711" y="499" width="79" height="30" rx="8" fill="#FEEDBF"/>
+  <text x="750.5" y="520" font-size="15" fill="#92400E" font-weight="700" text-anchor="middle">热更新</text>
+  <text x="445" y="555" font-size="16" fill="#92400E" font-weight="700">六级降级路由</text>
+  <g transform="translate(620 539) scale(0.833333)"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4-1v5l3 2" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="648" y="555" font-size="16" fill="#92400E">额度熔断最长 30m</text>
+  <rect x="444" y="572" width="346" height="70" rx="9" fill="#FFFFFF" stroke="#F6CF7A" stroke-width="1"/>
+  <g transform="translate(459 593) scale(1.04167)"><path d="M5 3H19Q22 3 22 6V15Q22 18 19 18H10L4 22V18Q2 18 2 15V6Q2 3 5 3ZM7 8h10M7 13h6" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="497" y="600" font-size="17" fill="#92400E" font-weight="700">OpenAI 兼容 API</text>
+  <text x="497" y="625" font-size="15" fill="#475569">Chat / Vision / Embedding</text>
+  <rect x="444" y="653" width="346" height="70" rx="9" fill="#FFFFFF" stroke="#F6CF7A" stroke-width="1"/>
+  <g transform="translate(459 675) scale(1.04167)"><path d="M4 3h16q2 0 2 2v14q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM6 8l4 4-4 4m7 0h5" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="497" y="681" font-size="17" fill="#92400E" font-weight="700">可选通用 CLI Harness</text>
+  <rect x="703" y="663" width="76" height="24" rx="6" fill="#FEEDBF"/>
+  <text x="741" y="680" font-size="14" fill="#92400E" font-weight="700" text-anchor="middle">默认关闭</text>
+  <text x="497" y="706" font-size="15" fill="#475569">claude / codex / gemini / stream_json</text>
 
   <!-- Storage and migrations -->
-  <rect x="808" y="485" width="480" height="258" rx="14" fill="#F6F9FC" stroke="#C0CFDF" stroke-width="1.35" filter="url(#soft)"/>
-  <g transform="translate(829 502) scale(1.04167)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="866" y="523" font-size="20" fill="#334B68" font-weight="700">版本化隔离存储</text>
+  <rect x="838" y="485" width="450" height="258" rx="14" fill="#F6F9FC" stroke="#C0CFDF" stroke-width="1.35" filter="url(#soft)"/>
+  <g transform="translate(859 502) scale(1.04167)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="896" y="523" font-size="20" fill="#334B68" font-weight="700">版本化隔离存储</text>
   <rect x="1075" y="498" width="193" height="30" rx="8" fill="#E6EFF8"/>
   <text x="1171.5" y="518.5" font-size="15" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">schema_migrations</text>
-  <g transform="translate(831 547) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="862" y="566" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">registry.db</text>
-  <text x="1009" y="566" font-size="16" fill="#334155">全局角色注册与账号绑定</text>
-  <path d="M830 582H1266" fill="none" stroke="#C0CFDF" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
-  <g transform="translate(831 597) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="862" y="616" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">panel.db</text>
-  <text x="1009" y="616" font-size="16" fill="#334155">角色配置、语料与人物记忆</text>
-  <path d="M830 632H1266" fill="none" stroke="#C0CFDF" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
-  <g transform="translate(831 647) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="862" y="666" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">state.db</text>
-  <text x="1009" y="666" font-size="16" fill="#334155">会话历史与可观测数据</text>
-  <rect x="829" y="683" width="438" height="40" rx="8" fill="#FFFFFF" stroke="#C0CFDF" stroke-width="1"/>
-  <text x="1048" y="708" font-size="15" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" text-anchor="middle">event_logs · decision_traces · telemetry</text>
+  <g transform="translate(861 547) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="892" y="566" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">registry.db</text>
+  <text x="1030" y="566" font-size="16" fill="#334155">全局角色注册与账号绑定</text>
+  <path d="M860 582H1266" fill="none" stroke="#C0CFDF" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <g transform="translate(861 597) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="892" y="616" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">panel.db</text>
+  <text x="1030" y="616" font-size="16" fill="#334155">角色配置、语料与人物记忆</text>
+  <path d="M860 632H1266" fill="none" stroke="#C0CFDF" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <g transform="translate(861 647) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="892" y="666" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">state.db</text>
+  <text x="1030" y="666" font-size="16" fill="#334155">会话历史与可观测数据</text>
+  <rect x="859" y="683" width="408" height="40" rx="8" fill="#FFFFFF" stroke="#C0CFDF" stroke-width="1"/>
+  <text x="1063" y="708" font-size="15" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" text-anchor="middle">event_logs · decision_traces · telemetry</text>
 
   <!-- Account isolation -->
   <rect x="32" y="770" width="1256" height="66" rx="12" fill="#FFFFFF" stroke="#C0CFDF" stroke-width="1.2" filter="url(#soft)"/>

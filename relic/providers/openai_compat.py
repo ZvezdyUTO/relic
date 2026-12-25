@@ -15,6 +15,7 @@ from typing import Any, Callable, Iterator
 
 import httpx
 
+from relic.providers.cli_harness import load_cli_harness_specs_from_env
 from relic.providers.media import VISION_PROMPT, parse_vision_labels
 
 _ENV_ISOLATION_LOCK = threading.Lock()
@@ -297,12 +298,48 @@ class OpenAICompatGateway:
         return self._relay_client, model
 
     def tier_specs(self) -> list[dict[str, Any]]:
-        """Build the ordered model fallback chain: primary -> fast -> optional backup -> optional relay."""
+        """Build the ordered model fallback chain: optional CLI harness -> OpenAI primary/fast/backup -> relay."""
         if not self.allow_models:
             return []
         cfg, client = self.refresh()
         chat_model = str(cfg.get("chat_model") or "").strip()
         specs: list[dict[str, Any]] = []
+
+        harness_specs = load_cli_harness_specs_from_env(env_float=_env_float)
+        if harness_specs:
+            for hs in harness_specs:
+                pool = str(hs["pool"])
+                specs.append({**hs, "pool_gen": self.quota_breaker.generation(pool)})
+            # When a CLI harness leads, the panel OpenAI-compatible model acts as the relay fallback tier.
+            if client and chat_model:
+                specs.append(
+                    {
+                        "tier": "relay",
+                        "pool": "primary",
+                        "pool_gen": self.quota_breaker.generation("primary"),
+                        "kind": "openai",
+                        "client": client,
+                        "model": chat_model,
+                        "timeout": _env_float("RELIC_RELAY_TIMEOUT", 180.0),
+                        "fast_mode": False,
+                    }
+                )
+            relay_client, relay_model = self.relay_snapshot()
+            if relay_client and relay_model:
+                specs.append(
+                    {
+                        "tier": "relay",
+                        "pool": "relay",
+                        "pool_gen": self.quota_breaker.generation("relay"),
+                        "kind": "openai",
+                        "client": relay_client,
+                        "model": relay_model,
+                        "timeout": _env_float("RELIC_RELAY_TIMEOUT", 180.0),
+                        "fast_mode": False,
+                    }
+                )
+            return specs
+
         if client and chat_model:
             primary_to = _env_float("RELIC_PRIMARY_TIMEOUT", 120.0)
             fast_to = _env_float("RELIC_FAST_TIMEOUT", 45.0)
@@ -313,6 +350,7 @@ class OpenAICompatGateway:
                     "tier": "primary",
                     "pool": "primary",
                     "pool_gen": self.quota_breaker.generation("primary"),
+                    "kind": "openai",
                     "client": client,
                     "model": chat_model,
                     "timeout": primary_to,
@@ -324,6 +362,7 @@ class OpenAICompatGateway:
                     "tier": "fast",
                     "pool": fast_pool,
                     "pool_gen": self.quota_breaker.generation(fast_pool),
+                    "kind": "openai",
                     "client": client,
                     "model": fast_model,
                     "timeout": fast_to,
@@ -337,6 +376,7 @@ class OpenAICompatGateway:
                         "tier": "backup",
                         "pool": "backup",
                         "pool_gen": self.quota_breaker.generation("backup"),
+                        "kind": "openai",
                         "client": client,
                         "model": backup_model,
                         "timeout": _env_float("RELIC_BACKUP_TIMEOUT", 60.0),
@@ -350,6 +390,7 @@ class OpenAICompatGateway:
                     "tier": "relay",
                     "pool": "relay",
                     "pool_gen": self.quota_breaker.generation("relay"),
+                    "kind": "openai",
                     "client": relay_client,
                     "model": relay_model,
                     "timeout": _env_float("RELIC_RELAY_TIMEOUT", 180.0),
@@ -379,6 +420,11 @@ class OpenAICompatGateway:
 
     @property
     def chat_model(self) -> str:
+        if not self.allow_models:
+            return ""
+        harness_specs = load_cli_harness_specs_from_env(env_float=_env_float)
+        if harness_specs:
+            return str(harness_specs[0].get("model") or "")
         cfg, client = self.refresh()
         return str(cfg.get("chat_model") or "") if client else ""
 
