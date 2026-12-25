@@ -10,6 +10,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from relic import APP_VERSION
+from relic.domain.harness import HARNESS_PRESETS
+from relic.providers.cli_harness import probe_cli_harness
 from relic.storage.registry_repo import url_origin
 from relic.web.deps import WebContext
 from relic.web.security import read_json_bounded
@@ -69,6 +71,42 @@ def build_system_router(ctx: WebContext) -> APIRouter:
             }
 
         return await asyncio.to_thread(_collect)
+
+    async def harness_state() -> dict[str, Any]:
+        cfg = await asyncio.to_thread(ctx.reg.get_api_config)
+        return {"config": cfg["harness"], "runtime": await ctx.manager.harness_runtime_summary(cfg)}
+
+    @router.get("/api/harness")
+    async def get_harness() -> dict[str, Any]:
+        return {**await harness_state(), "presets": HARNESS_PRESETS}
+
+    @router.post("/api/harness")
+    async def save_harness(request: Request) -> Any:
+        body = await read_json_bounded(request)
+        try:
+            if body.get("reset_to_env") is True and len(body) == 1:
+                await asyncio.to_thread(ctx.reg.reset_harness_config)
+            else:
+                if "enabled" not in body:
+                    raise ValueError("请明确指定是否启用 Harness")
+                await asyncio.to_thread(ctx.reg.save_harness_config, body)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return {**await harness_state(), "api": await asyncio.to_thread(ctx.reg.api_config_public)}
+
+    @router.post("/api/harness/test")
+    async def test_harness(request: Request) -> Any:
+        body = await read_json_bounded(request)
+        try:
+            cfg = body or await asyncio.to_thread(ctx.reg.get_harness_config)
+            return await probe_cli_harness(cfg)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @router.post("/api/harness/reset-sessions")
+    async def reset_harness_sessions(request: Request) -> dict[str, Any]:
+        await read_json_bounded(request)
+        return {"ok": True, "closed": await ctx.manager.reset_harness_sessions()}
 
     @router.get("/api/api-config")
     async def get_api_config() -> dict[str, Any]:

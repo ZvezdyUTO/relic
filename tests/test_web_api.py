@@ -6,12 +6,14 @@ import base64
 import hashlib
 import hmac
 import json
+import os
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -19,6 +21,7 @@ from relic.platforms.onebot.driver import OneBotV11Driver
 from relic.platforms.onebot.sender import OneBotSender
 from relic.platforms.registry import PlatformRegistry
 from relic.platforms.webhook.driver import GenericWebhookDriver, PassiveWebhookConnection
+from relic.providers.openai_compat import OpenAICompatGateway
 from relic.storage.registry_repo import RegistryRepo
 from relic.web.app_factory import create_app
 from tests.helpers import MUT_HEADERS, ORIGIN, make_png_bytes
@@ -485,3 +488,183 @@ class TestWebApi(unittest.TestCase):
                 self.assertEqual(applied.status_code, 200)
                 self.assertEqual(applied.json()["corpus_mode"], "solo")
                 self.assertEqual(applied.json()["pairs_added"], 2)
+
+
+class TestHarnessApi(unittest.TestCase):
+    def setUp(self) -> None:
+        self.enterContext(patch.dict(os.environ, {"PATH": os.environ.get("PATH", "")}, clear=True))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.reg = RegistryRepo(self.root)
+        self.app = create_app(self.reg, ORIGIN, platforms=_make_offline_platforms(), admin_token="test-admin")
+        self.http = self.enterContext(TestClient(self.app, base_url=ORIGIN))
+        self.http.headers["X-Admin-Token"] = "test-admin"
+        self.draft = {
+            "enabled": True, "preset": "generic", "binary": sys.executable,
+            "primary_model": "model-a", "fast_model": "model-b", "backup_model": "model-c",
+            "primary_pool": "shared", "backup_pool": "reserve",
+            "extra_args": "-c 'import sys, os; assert not os.listdir(); "
+                          "assert \"只回复 OK\" in sys.stdin.read(); print(\"OK\")'",
+        }
+
+    def post(self, body, suffix=""):
+        return self.http.post("/api/harness" + suffix, json=body, headers=MUT_HEADERS)
+
+    def test_disabled_env_panel_override_and_atomic_reset(self) -> None:
+        initial = self.http.get("/api/harness").json()
+        self.assertEqual(initial["config"]["source"], "disabled")
+        self.assertEqual(initial["config"]["session_max_turns"], 24)
+        self.assertCountEqual(initial["presets"], ["stream_json", "claude", "codex", "gemini", "generic"])
+        self.assertEqual(initial["runtime"]["tiers"], [])
+        self.assertEqual(initial["runtime"]["bot_count"], 0)
+        os.environ.update(RELIC_HARNESS_BIN=sys.executable, RELIC_HARNESS_PRIMARY_MODEL="from-env")
+        before = self.http.get("/api/harness").json()
+        self.assertEqual(before["config"]["source"], "env")
+        self.assertEqual(before["runtime"]["tiers"][0]["model"], "from-env")
+        path = self.root / "harness_config.json"
+        with patch("relic.storage.registry_repo.os.replace", wraps=os.replace) as replace:
+            saved = self.post(self.draft).json()
+            self.assertEqual(replace.call_args.args[1], path)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(saved["config"]["source"], "panel")
+        self.assertEqual(saved["config"], RegistryRepo(self.root).get_api_config()["harness"])
+        self.assertEqual(saved["api"]["harness"]["source"], "panel")
+        self.assertNotIn("extra_args", self.http.get("/api/overview").json()["api"]["harness"])
+        self.assertEqual([r["pool"] for r in saved["runtime"]["tiers"]], ["shared", "shared", "reserve"])
+        off = self.post({"enabled": False}).json()
+        self.assertEqual(off["config"]["rev"], saved["config"]["rev"] + 1)
+        self.assertEqual(off["runtime"]["tiers"], [])
+        self.assertEqual(off["config"]["source"], "panel")
+        reset = self.post({"reset_to_env": True}).json()
+        self.assertFalse(path.exists())
+        self.assertEqual(reset["config"], before["config"])
+        self.assertEqual(reset["runtime"]["tiers"], before["runtime"]["tiers"])
+
+    def test_validation_and_security_leave_previous_file_intact(self) -> None:
+        self.assertEqual(self.post(self.draft).status_code, 200)
+        saved = self.reg.get_harness_config()
+        for field, value in (
+            ("enabled", 1), ("preset", "other"), ("preset", []), ("session_mode", "warm"),
+            ("binary", ""), ("binary", "bad\x00name"), ("session_max_turns", True),
+            ("session_max_turns", 0), ("session_max_turns", 201), ("session_max_turns", 5.0),
+            ("primary_model", "a" * 2000), ("backup_pool", 9), ("fast_pool", "a\nb"),
+            ("extra_args", "'"), ("cleanup_args", '"'), ("extra_args", "x" * 5000),
+            ("reset_to_env", "true"), ("other", "bad"),
+        ):
+            with self.subTest(field=field, value=str(value)[:20]):
+                self.assertEqual(self.post({**self.draft, field: value}).status_code, 400)
+        self.assertEqual(self.post({"cleanup_args": "'"}, "/test").status_code, 400)
+        self.assertEqual(self.reg.get_harness_config(), saved)
+        self.assertEqual(self.http.get("/api/harness", headers={"X-Admin-Token": ""}).status_code, 401)
+        for suffix in ("", "/test", "/reset-sessions"):
+            self.assertEqual(self.http.post("/api/harness" + suffix, json={}).status_code, 403)
+            self.assertEqual(self.post([], suffix).status_code, 400)
+        with patch("relic.storage.registry_repo.os.replace", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.reg.save_harness_config({"enabled": False})
+        self.assertEqual(self.reg.get_harness_config(), saved)
+        self.assertFalse(list(self.root.glob(".harness-*")))
+
+    def test_probe_is_isolated_and_does_not_save_or_fallback(self) -> None:
+        probe = self.post(self.draft, "/test").json()
+        self.assertTrue(probe["ok"], probe)
+        self.assertEqual(probe["reply"], "OK")
+        self.assertGreaterEqual(probe["latency_ms"], 0)
+        self.assertEqual(probe["resolved_binary"], sys.executable)
+        self.assertEqual(self.reg.get_harness_config()["source"], "disabled")
+        self.assertEqual(self.post(self.draft).status_code, 200)
+        self.assertTrue(self.post({}, "/test").json()["ok"])
+        missing = self.post({**self.draft, "binary": str(self.root / "absent")}, "/test").json()
+        self.assertFalse(missing["ok"])
+        self.assertTrue(missing["error"])
+        with patch("relic.providers.cli_harness.CliHarnessClient.complete", side_effect=TimeoutError) as call:
+            timeout = self.post({}, "/test").json()
+            self.assertFalse(timeout["ok"])
+            self.assertEqual(call.call_args.kwargs["timeout"], 30)
+            self.assertNotIn("session_key", call.call_args.kwargs)
+        self.assertEqual(self.post({}, "/reset-sessions").json(), {"ok": True, "closed": 0})
+
+    def test_probe_of_persistent_draft_never_starts_a_worker_or_cleanup(self) -> None:
+        command = self.root / "stream"
+        command.write_text(
+            "#!/usr/bin/env python3\nimport sys, json\n"
+            "assert '--model' not in sys.argv and 'text' in sys.argv\n"
+            "assert '只回复 OK' in sys.stdin.read()\n"
+            "print(json.dumps({'event':'result','result':{'response':'OK','conversation_id':'temp'}}))\n",
+            encoding="utf-8",
+        )
+        command.chmod(0o700)
+        draft = {
+            "enabled": True, "preset": "stream_json", "session_mode": "persistent",
+            "binary": str(command), "cleanup_args": "remove {conversation_id}",
+        }
+        with patch("relic.providers.cli_harness.CliHarnessClient._schedule_cleanup") as cleanup:
+            result = self.post(draft, "/test").json()
+            self.assertEqual(result["reply"], "OK", result)
+            cleanup.assert_not_called()
+        self.assertFalse((self.root / "harness_config.json").exists())
+
+    def test_gateway_reloads_without_api_revision_change(self) -> None:
+        os.environ.update(RELIC_HARNESS_BIN=sys.executable, RELIC_HARNESS_PRIMARY_MODEL="initial")
+        self.reg.save_api_config("https://example.org/v1", "secret", "relay-model", "")
+        gateway = OpenAICompatGateway(self.reg.get_api_config)
+        self.addCleanup(self.http.portal.call, gateway.close)
+        self.assertEqual(gateway.chat_model, "initial")
+        saved = self.post(self.draft).json()
+        self.assertNotIn("secret", json.dumps(saved))
+        self.assertEqual(gateway.chat_model, "model-a")
+        routes = gateway.routing_snapshot()["tiers"]
+        self.assertEqual([r["tier"] for r in routes], ["primary", "fast", "backup", "relay"])
+        self.assertTrue(all("client" not in r for r in routes))
+        gateway.quota_breaker.trip("shared", 120, "quota")
+        self.assertTrue(gateway.routing_snapshot()["tiers"][1]["circuit_open"])
+        self.post({**self.draft, "primary_model": "updated"})
+        self.assertEqual(gateway.chat_model, "updated")
+        self.assertFalse(gateway.routing_snapshot()["tiers"][0]["circuit_open"])
+        self.post({"enabled": False})
+        self.assertEqual(gateway.chat_model, "relay-model")
+        self.assertEqual(gateway.routing_snapshot()["tiers"][0]["kind"], "openai")
+        self.post({"reset_to_env": True})
+        self.assertEqual(gateway.chat_model, "initial")
+
+    def test_live_workers_and_per_bot_circuits(self) -> None:
+        binary = self.root / "worker"
+        binary.write_text(
+            "#!/usr/bin/env python3\nimport sys, json\nfor line in sys.stdin:\n"
+            "    print(json.dumps({'event':'result','result':{'response':'OK',"
+            "'conversation_id':'12345678-keep-private'}}), flush=True)\n",
+            encoding="utf-8",
+        )
+        binary.chmod(0o700)
+        self.post({
+            "enabled": True, "preset": "stream_json", "binary": str(binary),
+            "primary_model": "model-a", "session_mode": "persistent", "session_max_turns": 7,
+        })
+        manager = self.app.state.manager
+
+        async def warm(bot_id):
+            await manager.start_bot(bot_id)
+            gateway = manager.runtimes[bot_id].eng.gateway
+            spec = gateway.tier_specs()[0]
+            await spec["client"].complete(
+                messages=[{"role": "user", "content": "test"}], model=spec["model"],
+                timeout=10, session_key=bot_id + ":room",
+            )
+            if bot_id == "bot_b":
+                gateway.quota_breaker.trip(spec["pool"], 300, "quota")
+
+        for bid in ("bot_a", "bot_b"):
+            self.reg.register(bid, bid, platform="generic_webhook")
+            self.http.portal.call(warm, bid)
+        live = self.http.get("/api/harness").json()["runtime"]
+        self.assertEqual(live["bot_count"], 2)
+        self.assertTrue(live["tiers"][0]["circuit_open"])
+        self.assertEqual([b["bot_id"] for b in live["tiers"][0]["open_bots"]], ["bot_b"])
+        self.assertNotIn("keep-private", json.dumps(live))
+        self.assertEqual(len(live["active_sessions"]), 2)
+        for worker in live["active_sessions"]:
+            self.assertTrue(worker["alive"])
+            self.assertEqual((worker["turns"], worker["max_turns"]), (1, 7))
+            self.assertEqual(worker["conv_id_short"], "12345678")
+        self.assertEqual(self.post({}, "/reset-sessions").json(), {"ok": True, "closed": 2})
+        self.assertEqual(self.http.get("/api/harness").json()["runtime"]["active_sessions"], [])
+        self.assertEqual(self.post({}, "/reset-sessions").json()["closed"], 0)

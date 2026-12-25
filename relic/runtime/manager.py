@@ -15,7 +15,9 @@ from relic.observability.logger import get_logger
 from relic.pipeline.decision.coordinator import CharacterEngine
 from relic.platforms.onebot.webui import NapCatWebUIClient
 from relic.platforms.registry import PlatformRegistry, DEFAULT_PLATFORM_REGISTRY
+from relic.providers.cli_harness import resolve_harness_binary
 from relic.providers.media import VisionRecognizer
+from relic.providers.openai_compat import OpenAICompatGateway
 from relic.runtime.bot_engine import BotEngine
 from relic.runtime.jobs import EnrichmentJob
 from relic.storage.chat_state_repo import ChatStateRepo
@@ -563,6 +565,43 @@ class BotManager:
             except Exception as exc:
                 log.warning("auto card loop error: %s", type(exc).__name__)
             await asyncio.sleep(10)
+
+    async def harness_runtime_summary(self, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+        if cfg is None:
+            cfg = await asyncio.to_thread(self.reg.get_api_config)
+        resolved = await asyncio.to_thread(resolve_harness_binary, cfg["harness"])
+        sessions = []
+        tiers: dict[tuple[str, str, str], dict[str, Any]] = {}
+        # Worker state and client retirement belong to the runtime event loop.
+        for bot_id, rt in self.runtimes.items():
+            snapshot = rt.eng.gateway.routing_snapshot(cfg)
+            identity = {"bot_id": bot_id, "bot_name": rt.eng.name}
+            sessions.extend({**s, **identity} for s in snapshot["active_sessions"])
+            for tier in snapshot["tiers"]:
+                key = (tier["tier"], tier["pool"], tier["model"])
+                row = tiers.setdefault(key, {**tier, "open_bots": []})
+                if tier["circuit_open"]:
+                    row["open_bots"].append({
+                        **identity, "remaining_sec": tier["circuit_remaining_sec"],
+                        "reason": tier["circuit_reason"],
+                    })
+                    if not row["circuit_open"] or tier["circuit_remaining_sec"] > row["circuit_remaining_sec"]:
+                        row.update(tier)
+        routes = list(tiers.values())
+        if not self.runtimes:
+            preview = OpenAICompatGateway(lambda: cfg)
+            try:
+                routes = preview.routing_snapshot()["tiers"]
+            finally:
+                await preview.close()
+        return {
+            "resolved_binary": resolved, "executable_ok": bool(resolved),
+            "tiers": routes, "active_sessions": sessions, "bot_count": len(self.runtimes),
+        }
+
+    async def reset_harness_sessions(self) -> int:
+        gateways = [rt.eng.gateway for rt in self.runtimes.values()]
+        return sum(await asyncio.gather(*(gw.reset_harness_sessions() for gw in gateways)))
 
     def runtime_summary(self, bot_id: str) -> dict[str, Any]:
         bid = self._norm_id(bot_id)

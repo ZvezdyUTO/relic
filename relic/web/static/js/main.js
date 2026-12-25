@@ -12,6 +12,7 @@ import {
 } from "./api.js";
 import { $, badge, button, dot, feedback, first, format, formData, node, onSubmit, qqRe, toast } from "./dom.js";
 import { initMemory, paintMemoryControls, refreshJob, updateJobControls } from "./tabs/memory.js";
+import { initModels, refreshHarness } from "./tabs/models.js";
 import { initMonitor, refreshMonitorAll, startMonitorStream, stopMonitorStream } from "./tabs/monitor.js";
 import { buildBotPayloadFromForm, initRules, syncPlatformFieldGroups, validateConnectionForm } from "./tabs/rules.js";
 import { chatHint, initChat } from "./tabs/sandbox.js";
@@ -33,14 +34,14 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") menu(false
 
 function canLeave() {
   const session = getActiveSession();
-  if (session?.saving || apiBusy || creating) { toast("请等待保存完成"); return false; }
-  return !(session?.dirty || session?.connectionDirty || session?.webDirty || apiDirty) ||
+  if (session?.saving || session?.harnessBusy || apiBusy || creating) { toast("请等待保存完成"); return false; }
+  return !(session?.dirty || session?.connectionDirty || session?.webDirty || session?.harnessDirty || apiDirty) ||
     confirm("有未保存的更改。放弃这些更改并离开吗？");
 }
 
 window.addEventListener("beforeunload", (e) => {
   const session = getActiveSession();
-  if (session?.dirty || session?.saving || session?.connectionDirty || session?.webDirty || apiDirty || creating) {
+  if (session?.dirty || session?.saving || session?.connectionDirty || session?.webDirty || session?.harnessDirty || apiDirty || creating) {
     e.preventDefault();
     e.returnValue = "";
   }
@@ -85,8 +86,8 @@ function navigate(view, id = "") {
   $("launch").hidden = view !== "empty";
   $("problem").hidden = $("savebar").hidden = $("roleActions").hidden = true;
   $("renameRole").hidden = true;
-  $("roleTitle").textContent = view === "api" ? "全局设置" : "Relic";
-  $("identity").textContent = view === "api" ? "适用于所有角色" : view === "empty" ? "多平台纯原话记忆体控制台" : "正在加载角色…";
+  $("roleTitle").textContent = view === "api" ? "模型接入与推理引擎" : "Relic";
+  $("identity").textContent = view === "api" ? "全局设置 · 所有角色共享，保存后自动生效" : view === "empty" ? "多平台纯原话记忆体控制台" : "正在加载角色…";
   $("toast").textContent = "";
   window.scrollTo(0, 0);
   renderRoles();
@@ -107,8 +108,8 @@ const platformShort = (p) => p === "generic_webhook" ? "Webhook" : "QQ";
 function renderRoles() {
   const session = getActiveSession();
   $("roleCount").textContent = String(bots.length).padStart(2, "0");
-  $("models").setAttribute("aria-current", session?.view === "api");
-  $("modelDot").className = config.ready ? "dot good" : "dot";
+  $("navApi").setAttribute("aria-current", session?.view === "api");
+  $("modelDot").className = config.ready || config.harness?.enabled ? "dot good" : "dot";
   const rows = bots.map((bot) => {
     const role = button(null, () => selectRole(bot.bot_id), "role");
     role.setAttribute("aria-current", session?.id === bot.bot_id);
@@ -158,14 +159,15 @@ async function overview(preferredId) {
     $("version").textContent = "v" + result.version;
     $("serverDot").className = "dot good";
     $("serverState").textContent = "服务在线";
-    $("modelDot").className = config.ready ? "dot good" : "dot";
+    $("modelDot").className = config.ready || config.harness?.enabled ? "dot good" : "dot";
     if (changed) renderRoles();
     const session = getActiveSession();
     if (preferredId || !session || (session.view === "empty" && bots.length)) {
       if (bots.length) selectRole(preferredId || bots[0].bot_id, true);
       else navigate("empty");
-    } else if (session.view === "api" && !apiDirty && !apiBusy) {
+    } else if (session.view === "api") {
       paintConfig(config);
+      if (!document.hidden) refreshHarness(session);
     } else if (session.bot) {
       const bot = bots.find((item) => item.bot_id === session.id);
       if (bot) {
@@ -393,10 +395,15 @@ function paintConfig(api) {
   badge("apiBadge", ready.length ? ready.join(" · ") + " 已配置" : "尚未配置", ready.length ? "good" : "");
 }
 
-$("models").onclick = () => {
+$("navApi").onclick = () => {
   if (getActiveSession()?.view === "api") return menu(false);
   if (!canLeave()) return;
   const s = navigate("api");
+  initModels(s, (api) => {
+    overviewSeq++;
+    config = api;
+    renderRoles();
+  });
   run(s, $("apiForm"), "apiMsg", async () => {
     config = await request("api-config", { scope: s });
     paintConfig(config);
@@ -440,6 +447,7 @@ async function modelAction(test) {
       $("apiDraft").textContent = "";
       paintConfig(config);
       renderRoles();
+      refreshHarness(s);
       feedback("apiMsg", "模型配置已更新，所有角色下次调用时生效。", "good");
     }
   });

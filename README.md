@@ -38,7 +38,7 @@ Relic v3.0 采用清晰的 8 层模块化包结构（`relic/`），将**消息�
 - **包分层结构**
   - `relic.domain`：零外部依赖的强类型领域实体、平台无关事件 `IncomingEvent`、版本化配置 Schema 与扩展协议（`PlatformDriver`、`ChatLogParser`、`RecallRoute`、`PostReranker`、`ReplySelector`）。
   - `relic.platforms`：`PlatformRegistry` 多平台驱动注册表。内置 **`onebot_v11`**（NapCat 正向 WS + HTTP 回退 + WebUI 扫码/快登 + 跨群边界校验回溯 + SSRF 安全媒体下载）与 **`generic_webhook`**（HMAC-SHA256 / Bearer 鉴权入站 + HTTP 异步回调出站），未来接入 Telegram / Discord 等平台只需新增一个 `PlatformDriver`。
-  - `relic.providers`：热更新的 OpenAI 兼容模型网关（`OpenAICompatGateway`，内置六级降级路由与 30 分钟额度熔断）、可选的**通用外部 CLI Harness 接口**（`CliHarnessClient`，默认关闭，支持通过环境变量接入 `claude` / `codex` / `gemini` / `stream_json` 等主流命令行代理，并在隔离空目录与零工具护栏下运行）以及本地媒体/视觉缓存处理。
+  - `relic.providers`：热更新的 OpenAI 兼容模型网关（`OpenAICompatGateway`，内置六级降级路由与 30 分钟额度熔断）、可选的**通用外部 CLI Harness 接口**（`CliHarnessClient`，默认关闭，支持通过控制台或环境变量接入 `claude` / `codex` / `gemini` / `stream_json` 等主流命令行代理，并在隔离空目录与零工具护栏下运行）以及本地媒体/视觉缓存处理。
   - `relic.storage`：基于 `schema_migrations` 显式版本迁移机制的职责分离存储层（`RegistryRepo`、`SettingsRepo`、`CorpusRepo`、`PersonaRepo`、`ChatStateRepo`、`ObservabilityRepo`），支持无版本号旧库自动无损平滑升级并拒绝降级。
   - `relic.pipeline`：可插拔的离线语料解析（`ParserRegistry`）、本地/混合召回库（`RecallRouteRegistry` + `PostReranker`）与全量语料「只挑不写」在线决策管线（`DecisionCoordinator`、`CorpusCatalog`、`FullCorpusSelector`、`verifier`、`sampler`）。
   - `relic.observability`：上下文感知结构化日志、SSE 实时事件总线 `ObservabilityHub` 与全链路追踪构建器 `TurnTraceBuilder`。
@@ -72,7 +72,8 @@ Relic v3.0 采用清晰的 8 层模块化包结构（`relic/`），将**消息�
    - 命中四维避重的候选整条滤除，剩余完整候选按原始名次权重 **`6:3:1`** 加权抽签（全灭时启用最长无避重开头前缀抢救）；同时保留其余合法候选作为发前并发冲突的备选队列。
 5. **六级降级链与可选 CLI Harness 接入（`OpenAICompatGateway`、`CliHarnessClient`）**
    - 当主模型超时、异常、返回零有效候选、试图调用工具或触发额度熔断时，自动按顺序降级：**① 常规主模型（`primary`）→ ② 快速模型（`fast`）→ ③ 备用模型（`backup`）→ ④ Relay 兼容接口（`relay`）→ ⑤ 本地字词匹配（`local_match`）→ ⑥ 随机原句（`random_original`，仅 `direct`）**，并内置按额度池隔离的 30 分钟熔断器。
-   - 默认通过控制台配置任意 OpenAI 兼容 API 即可运行；如需复用本地/自托管 CLI Agent（如 `claude`、`codex`、`gemini` 或通用 `stream_json` CLI），只需在本地 `.env` 中按 `.env.example` 配置 `RELIC_HARNESS_*` 即可无缝接入（默认关闭，空目录隔离且严禁工具调用）。
+   - 在「模型与接入」配置 OpenAI 兼容 API，或启用外部 CLI 优先选句。点击路由层级可查看超时、额度池与受熔断影响的角色。测试连接使用当前草稿，不保存配置。
+   - CLI 默认关闭。控制台保存的配置优先于 `RELIC_HARNESS_*`，包括显式关闭。选择「恢复跟随环境变量」即可移除覆盖。只向可信管理员开放控制台，测试和推理都会以服务账号的权限运行指定命令。
 6. **发前占坑、拟人混合连发与全链路可观测性（`relic.runtime`、`relic.observability`）**
    - 外发前在 `_reserve_lock` 下再次核对 `panel.db` 精确原话与表情包白名单，并完成并发冲突占坑或自动切换备选候选；按字数拟人打字停顿逐条发送文字与表情包，被叫停或抢占即刻终止后续气泡。
    - **实时消息与事件流（`event_logs`）**：仅对已启用白名单的会话记录入站与调度去向（未开启白名单的群零消息/零日志落盘，保护隐私）。

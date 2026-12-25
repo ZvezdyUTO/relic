@@ -16,6 +16,7 @@
     <rect x="6" y="6" width="28" height="28" rx="6" fill="currentColor"/>
     <path d="M13 29V11h10l4 4v6l-4 3 5 5h-6l-6-7h5l2-2v-3l-2-2h-4v14Z" fill="#10302d"/>
   </symbol>
+  <symbol id="terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
   <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="x" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
   <symbol id="menuIcon" viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></symbol>
@@ -39,7 +40,7 @@
   <nav id="roles" aria-label="切换角色"></nav>
   <button id="newRole"><svg class="i"><use href="#plus"/></svg>新建角色</button>
   <div class="railfoot">
-    <button id="models"><svg class="i"><use href="#sliders"/></svg>模型与 API<span id="modelDot" class="dot"></span></button>
+    <button id="navApi"><span id="models" class="flex"><svg class="i"><use href="#sliders"/></svg>模型与接入</span><span id="modelDot" class="dot"></span></button>
     <div class="row"><span>RELIC <span id="version"></span></span><span class="flex"><i class="dot" id="serverDot"></i><span id="serverState">连接中</span></span></div>
   </div>
 </aside>
@@ -462,20 +463,114 @@
       </section>
     </div>
 
-    <section id="shared" class="card stack" hidden>
-      <div class="row wrap"><h2><svg class="i"><use href="#sliders"/></svg>模型与 API</h2><span id="apiBadge" class="tag"></span></div>
-      <p class="sub">所有角色共享此 OpenAI 兼容接口。若通过环境变量配置了可选的 CLI Harness，选句时会优先使用它，此接口作为中继备用（Relay）。没有可用模型时，角色仍可从本地语料中选择原话。</p>
-      <form class="stack" autocomplete="off" id="apiForm">
-        <label class="field">API Base URL<input id="apiBase" maxlength="300" spellcheck="false" placeholder="https://api.openai.com/v1"></label>
-        <label class="field">API Key <span class="num" id="keyHint"></span><input type="password" id="apiKey" maxlength="512" autocomplete="off" placeholder="留空保留原 Key"></label>
-        <label class="check"><input type="checkbox" id="clearKey">保存时清空 Key</label>
-        <label class="field">对话模型<input id="apiModel" maxlength="120" placeholder="输入模型名称"><small>用于从全量去重语料中挑选原话、提炼人物记忆及生成语义卡。候选回复须经编号与原文双重核对。</small></label>
-        <label class="field">视觉识图模型 · 可选<input id="apiVision" maxlength="120" placeholder="留空关闭识图"><small>开启后角色可读取会话图片安全标签。</small></label>
-        <label class="field">语义向量模型 · 可选<input id="apiEmbedding" maxlength="120" placeholder="留空关闭向量生成"><small>填写后可在「语料 &amp; 人物记忆」中生成向量索引。</small></label>
-        <p class="sub">更换接口域名或端口需重新填写 Key。测试仅调用对话模型，不会保存配置。</p>
-        <div class="actions"><button class="primary">保存配置</button><button type="button" id="testApi">测试连接</button><small id="apiDraft"></small></div>
-        <p id="apiMsg" class="notice" role="status"></p>
-      </form>
+    <section id="shared" class="stack" hidden>
+      <section class="card stack routing" aria-labelledby="routeTitle">
+        <div class="row wrap">
+          <h2 id="routeTitle"><svg class="i"><use href="#pulse"/></svg>实时推理路由</h2>
+          <div class="actions">
+            <small id="routeTime" class="num">正在读取状态…</small>
+            <button type="button" class="thin" id="refreshHarness"><svg class="i"><use href="#sync"/></svg>刷新状态</button>
+          </div>
+        </div>
+        <div class="route-health">
+          <span id="engineBadge" class="tag"></span>
+          <span id="sourceBadge" class="tag"></span>
+          <span id="modeBadge" class="tag"></span>
+          <span id="binaryBadge" class="tag"></span>
+          <code id="binaryPath"></code>
+        </div>
+        <div class="stack route-map">
+          <ol id="tierChain" aria-label="按顺序尝试的六级降级链"></ol>
+          <div id="routeDetail" class="sub"></div>
+        </div>
+        <section id="workerPane" class="stack sep" hidden>
+          <div class="row wrap">
+            <h3 class="flex">常驻会话 <span id="workerCount" class="tag"></span></h3>
+            <button type="button" class="danger" id="recycleWorkers">回收全部常驻会话</button>
+          </div>
+          <div class="worker-table">
+            <table aria-label="各角色的常驻会话">
+              <thead><tr><th>角色</th><th>群聊 / 会话</th><th>模型</th><th>轮数</th><th>空闲时长</th><th>状态</th></tr></thead>
+              <tbody id="workerRows"></tbody>
+            </table>
+          </div>
+        </section>
+        <p id="routeMsg" class="notice" role="status"></p>
+      </section>
+
+      <div class="model-forms">
+        <form class="card stack" id="harnessForm" autocomplete="off" inert>
+          <div class="row wrap">
+            <h2><svg class="i"><use href="#terminal"/></svg>外部 CLI Agent Harness</h2>
+            <label class="check"><span id="enableLabel">启用</span><input class="toggle" type="checkbox" name="enabled" aria-label="启用外部 CLI Harness"></label>
+          </div>
+          <p class="sub">可选。启用后优先接管对话选句。仅使用可信命令，测试和推理都会在服务器上执行。</p>
+          <div class="stack field-group">
+            <div class="command-grid">
+              <label class="field">CLI 预设<select name="preset" aria-describedby="presetHint"></select></label>
+              <label class="field">可执行命令或路径<input name="binary" maxlength="1024" spellcheck="false"></label>
+            </div>
+            <small id="presetHint"></small>
+          </div>
+          <div class="mode-grid">
+            <label class="field">会话模式<select name="session_mode">
+              <option value="oneshot">单次调用 oneshot</option>
+              <option value="persistent">常驻会话 persistent（按群保记忆 + 缓存加速）</option>
+            </select></label>
+            <label class="field">最大轮数<input type="number" name="session_max_turns" min="1" max="200" required value="24"></label>
+          </div>
+          <div class="model-trio">
+            <label class="field">主力模型 <span>primary</span><input name="primary_model" maxlength="160" placeholder="预设默认值"></label>
+            <label class="field">快速模型 <span>fast</span><input name="fast_model" maxlength="160" placeholder="留空跳过"></label>
+            <label class="field">备用模型 <span>backup</span><input name="backup_model" maxlength="160" placeholder="留空跳过"></label>
+          </div>
+          <details class="harness-advanced">
+            <summary><svg class="i"><use href="#sliders"/></svg>高级选项<small>额度池与命令参数</small></summary>
+            <div class="stack">
+              <div class="model-trio">
+                <label class="field">主力额度池<input name="primary_pool" maxlength="80" placeholder="harness_primary"></label>
+                <label class="field">快速额度池<input name="fast_pool" maxlength="80" placeholder="跟随主力"></label>
+                <label class="field">备用额度池<input name="backup_pool" maxlength="80" placeholder="harness_backup"></label>
+              </div>
+              <small>相同池名共享熔断状态。额度用尽时，同一角色会暂时跳过这个池中的所有模型。</small>
+              <label class="field">额外启动参数<input name="extra_args" maxlength="4096" placeholder="按空格分隔，可用引号包裹" spellcheck="false"></label>
+              <label class="field">会话清理参数<input name="cleanup_args" maxlength="4096" placeholder="可用 {conversation_id} 引用会话" spellcheck="false"></label>
+              <small>参数在控制台可见，请勿填写密钥。</small>
+            </div>
+          </details>
+          <div class="actions">
+            <button class="primary">保存 Harness 配置</button>
+            <button type="button" id="testHarness">测试 Harness 连接</button>
+            <button type="button" id="resetHarness" class="bare" hidden>恢复跟随环境变量</button>
+            <small id="harnessDraft" class="gold"></small>
+          </div>
+          <p id="harnessMsg" class="notice" role="status"></p>
+        </form>
+
+        <form class="card stack" autocomplete="off" id="apiForm">
+          <div class="row wrap">
+            <h2><svg class="i"><use href="#cable"/></svg>OpenAI 兼容 API</h2>
+            <span class="tag" id="apiRole"></span>
+          </div>
+          <p class="sub">默认用于对话选句。CLI 接管后，仍可提供 Relay 兜底、识图和向量服务。</p>
+          <label class="field">API Base URL<input id="apiBase" maxlength="300" spellcheck="false" placeholder="https://api.openai.com/v1"></label>
+          <div class="stack field-group">
+            <label class="field">API Key <span class="num" id="keyHint"></span><input type="password" id="apiKey" maxlength="512" autocomplete="off" placeholder="留空保留原 Key"></label>
+            <label class="check"><input type="checkbox" id="clearKey">保存时清空 Key</label>
+          </div>
+          <label class="field">对话模型<input id="apiModel" maxlength="120" placeholder="输入模型名称"></label>
+          <div class="pair">
+            <label class="field">视觉识图模型 · 可选<input id="apiVision" maxlength="120" placeholder="留空关闭识图"></label>
+            <label class="field">语义向量模型 · 可选<input id="apiEmbedding" maxlength="120" placeholder="留空关闭向量生成"></label>
+          </div>
+          <small>更换域名或端口需重新填写 Key。测试只调用对话模型，不会保存设置。</small>
+          <div class="actions">
+            <button class="primary">保存 API 配置</button><button type="button" id="testApi">测试连接</button>
+            <span id="apiBadge" class="tag"></span><small id="apiDraft" class="gold"></small>
+          </div>
+          <p id="apiMsg" class="notice" role="status"></p>
+        </form>
+      </div>
     </section>
   </div>
   <div class="row" id="savebar" hidden>

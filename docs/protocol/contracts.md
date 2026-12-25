@@ -43,5 +43,8 @@
 
 - **统一安全头**：正常响应与经 `HTTPException` 处理器返回的错误响应携带 `Cache-Control: no-store`、`Content-Security-Policy`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`（未捕获的 500 异常绕过该中间件注入）。
 - **CSRF 与鉴权门禁**：所有请求校验 `Host == expected_host`；除 Webhook 入站端点外，所有 `POST`/`PUT`/`DELETE` 要求 `X-Relic: 1` 且若带 `Origin` 则须严格等于服务 origin；启用 `RELIC_ADMIN_TOKEN` 后所有 `/api/` 端点要求 `X-Admin-Token`（恒定时间比较）。
+- **CLI 接入权限**：`/api/harness` 遵循控制台鉴权。拥有配置或测试权限的用户可以指定服务器执行的命令和参数，部署时应限制控制台访问并设置 `RELIC_ADMIN_TOKEN`。临时空目录只隔离工作目录，进程仍继承服务账号权限。启动与清理参数会在配置页回显，凭据应交由 CLI 自身管理。
+- **覆盖与探测**：`POST /api/harness` 原子替换数据目录内权限为 `0600` 的 `harness_config.json`。覆盖期间显式关闭仍优先于环境变量，提交 `reset_to_env=true` 删除覆盖文件。运行中的角色下次选句时读取生效配置。`POST /api/harness/test` 使用草稿或已保存配置进行独立单次探测，不修改配置、常驻会话或熔断状态。
+- **路由与会话**：`GET /api/harness` 按调用顺序列出已配置的模型层，多个中继可同属一层。本地匹配与随机原句由选句器负责。熔断按角色和额度池隔离，汇总展示最长剩余时间与受影响角色。回收常驻会话会等待当前轮次结束，保留可供下次恢复的会话标识。
 - **乐观锁冲突**：角色设置更新接口校验 `rev`，版本不匹配时拒绝写入并返回 HTTP 409，调用方须重新拉取后重试。
 - **SSE 实时流**：`/api/bots/{bot_id}/stream` 通过 `BotLiveBus` 推送 JSON 事件帧与周期心跳。订阅队列满时丢弃最旧事件（有损实时通知）。普通暂停与重启复用已有 `BotLiveBus`，不关闭旧连接；删除角色调用 `obs_hub.remove()` 投递 `None` 哨兵关闭订阅；`stop_all()` 当前不显式关闭所有 bus。

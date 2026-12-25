@@ -1,6 +1,6 @@
 """Generic pluggable CLI agent harness provider (unconfigured by default; supports mainstream & custom CLIs).
 
-Supported built-in presets (opt-in via RELIC_HARNESS_PRESET + RELIC_HARNESS_BIN / RELIC_HARNESS_* env vars):
+Supported built-in presets (opt-in via panel or RELIC_HARNESS_* environment variables):
 - `claude`: Claude Code CLI (`claude -p --output-format stream-json --verbose --model <model>`)
 - `codex`: OpenAI Codex CLI (`codex exec --model <model> -`)
 - `gemini`: Gemini CLI (`gemini --model <model> --output-format json`)
@@ -24,6 +24,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
+
+from relic.domain.harness import harness_from_env, validate_harness_config
 
 _TOOL_EVENT_TYPES = frozenset(
     {
@@ -603,10 +605,7 @@ class _PersistentHarnessSession:
         await _terminate_process(self.proc)
         if self.stderr_task is not None and not self.stderr_task.done():
             self.stderr_task.cancel()
-            try:
-                await self.stderr_task
-            except Exception:
-                pass
+            await asyncio.gather(self.stderr_task, return_exceptions=True)
         try:
             self.tmpdir.cleanup()
         except Exception:
@@ -640,6 +639,17 @@ class CliHarnessClient:
         self._key_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._pool_lock = asyncio.Lock()
         self._spawning_count: int = 0
+
+    def sessions_snapshot(self) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        return [
+            {
+                "session_key": s.session_key, "model": s.model, "turns": s.turns,
+                "max_turns": self.session_max_turns, "idle_sec": max(0, int(now - s.last_used)),
+                "alive": s.alive(), "resumed": s.resumed, "conv_id_short": s.conv_id[:8],
+            }
+            for s in self._sessions.values()
+        ]
 
     def _supports_persistent(self) -> bool:
         return (
@@ -1073,6 +1083,22 @@ class CliHarnessClient:
                 if conv_id and self.cleanup_args:
                     self._schedule_cleanup(conv_id)
 
+    async def reset_sessions(self) -> int:
+        """Drain current turns under their per-key locks, preserving saved IDs for resume."""
+        async def drain(key: tuple[str, str], lock: asyncio.Lock) -> int:
+            async with lock:
+                session = self._sessions.pop(key, None)
+                if session is None:
+                    return 0
+                await session.close()
+                return 1
+
+        workers = [
+            drain(key, lock) for key, lock in self._key_locks.items()
+            if key in self._sessions or lock.locked()
+        ]
+        return sum(await asyncio.gather(*workers))
+
     async def close(self) -> None:
         """Close all persistent worker processes on shutdown/reload while preserving saved session IDs for resume."""
         sessions = list(self._sessions.values())
@@ -1082,27 +1108,32 @@ class CliHarnessClient:
             await sess.close()
 
 
-def harness_env_signature() -> tuple[str, ...]:
-    """Snapshot of RELIC_HARNESS_* env vars so OpenAICompatGateway can cache & reuse persistent CliHarnessClient."""
-    return tuple(
-        (os.getenv(k) or "").strip()
-        for k in (
-            "RELIC_HARNESS_PRESET",
-            "RELIC_HARNESS_BIN",
-            "RELIC_HARNESS_ARGS",
-            "RELIC_HARNESS_CLEANUP_ARGS",
-            "RELIC_HARNESS_SESSION_MODE",
-            "RELIC_HARNESS_SESSION_MAX_TURNS",
-            "RELIC_HARNESS_SESSION_IDLE_S",
-            "RELIC_HARNESS_MAX_SESSIONS",
-            "RELIC_HARNESS_PRIMARY_MODEL",
-            "RELIC_HARNESS_FAST_MODEL",
-            "RELIC_HARNESS_BACKUP_MODEL",
-            "RELIC_HARNESS_PRIMARY_POOL",
-            "RELIC_HARNESS_FAST_POOL",
-            "RELIC_HARNESS_BACKUP_POOL",
-        )
+def _effective_harness(harness_cfg: dict[str, Any] | None) -> dict[str, Any]:
+    if harness_cfg and harness_cfg.get("source") == "panel":
+        return harness_cfg
+    return harness_from_env(os.environ)
+
+
+def harness_config_signature(harness_cfg: dict[str, Any] | None = None) -> tuple[str, ...]:
+    cfg = _effective_harness(harness_cfg)
+    return (
+        *(f"{key}={cfg[key]}" for key in sorted(cfg) if key != "rev"),
+        os.getenv("RELIC_HARNESS_SESSION_IDLE_S", ""),
+        os.getenv("RELIC_HARNESS_MAX_SESSIONS", ""),
     )
+
+
+def harness_env_signature() -> tuple[str, ...]:
+    return harness_config_signature()
+
+
+def resolve_harness_binary(cfg: dict[str, Any]) -> str:
+    preset = DEFAULT_HARNESS_PRESETS.get(cfg.get("preset", ""))
+    if not preset:
+        return ""
+    binary = cfg.get("binary") or preset.default_bin
+    resolved = shutil.which(binary) if binary else None
+    return os.path.abspath(resolved) if resolved else ""
 
 
 def _env_bounded_int(name: str, default: int, *, lo: int, hi: int) -> int:
@@ -1111,7 +1142,7 @@ def _env_bounded_int(name: str, default: int, *, lo: int, hi: int) -> int:
         return default
     try:
         return max(lo, min(hi, int(float(raw))))
-    except ValueError:
+    except (ValueError, OverflowError):
         return default
 
 
@@ -1132,53 +1163,41 @@ def load_cli_harness_specs_from_env(
     *,
     env_float: Callable[[str, float], float],
     client_override: CliHarnessClient | None = None,
+    harness_cfg: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build optional CLI harness tier specs from RELIC_HARNESS_* env vars (disabled by default)."""
-    preset_name = (os.getenv("RELIC_HARNESS_PRESET") or "").strip().lower()
-    raw_bin = (os.getenv("RELIC_HARNESS_BIN") or "").strip()
-    if not preset_name and not raw_bin:
+    """A saved override replaces the entire environment configuration, even when disabled."""
+    cfg = _effective_harness(harness_cfg)
+    if not cfg.get("enabled"):
         return []
-
-    preset = DEFAULT_HARNESS_PRESETS.get(preset_name or "generic")
-    if preset is None:
-        return []
-
-    binary = raw_bin or preset.default_bin
-    if not binary:
-        return []
-    resolved = shutil.which(binary) or (binary if os.path.isfile(binary) and os.access(binary, os.X_OK) else "")
+    resolved = resolve_harness_binary(cfg)
     if not resolved:
         return []
-
-    if client_override is not None:
-        client = client_override
-    else:
-        extra_raw = (os.getenv("RELIC_HARNESS_ARGS") or "").strip()
-        extra_args = shlex.split(extra_raw) if extra_raw else []
-        cleanup_raw = (os.getenv("RELIC_HARNESS_CLEANUP_ARGS") or "").strip()
-        cleanup_args = shlex.split(cleanup_raw) if cleanup_raw else []
-        session_mode = (os.getenv("RELIC_HARNESS_SESSION_MODE") or "oneshot").strip().lower()
-        max_turns = _env_bounded_int("RELIC_HARNESS_SESSION_MAX_TURNS", 24, lo=1, hi=200)
-        idle_s = _env_bounded_float("RELIC_HARNESS_SESSION_IDLE_S", 1800.0, lo=60.0, hi=86400.0)
-        max_sessions = _env_bounded_int("RELIC_HARNESS_MAX_SESSIONS", 16, lo=1, hi=64)
+    preset = DEFAULT_HARNESS_PRESETS[cfg["preset"]]
+    client = client_override
+    if client is None or client.binary != resolved:
+        try:
+            extra_args = shlex.split(cfg.get("extra_args", ""))
+            cleanup_args = shlex.split(cfg.get("cleanup_args", ""))
+        except ValueError:
+            return []
         client = CliHarnessClient(
             preset=preset,
             binary=resolved,
             extra_args=extra_args,
             cleanup_args=cleanup_args,
-            session_mode=session_mode,
-            session_max_turns=max_turns,
-            session_idle_s=idle_s,
-            max_sessions=max_sessions,
+            session_mode=cfg.get("session_mode", "oneshot"),
+            session_max_turns=cfg.get("session_max_turns", 24),
+            session_idle_s=_env_bounded_float("RELIC_HARNESS_SESSION_IDLE_S", 1800.0, lo=60, hi=86400),
+            max_sessions=_env_bounded_int("RELIC_HARNESS_MAX_SESSIONS", 16, lo=1, hi=64),
         )
 
-    primary_model = (os.getenv("RELIC_HARNESS_PRIMARY_MODEL") or "").strip()
-    fast_model = (os.getenv("RELIC_HARNESS_FAST_MODEL") or "").strip()
-    backup_model = (os.getenv("RELIC_HARNESS_BACKUP_MODEL") or "").strip()
-
-    primary_pool = (os.getenv("RELIC_HARNESS_PRIMARY_POOL") or "harness_primary").strip()
-    fast_pool = (os.getenv("RELIC_HARNESS_FAST_POOL") or primary_pool).strip()
-    backup_pool = (os.getenv("RELIC_HARNESS_BACKUP_POOL") or "harness_backup").strip()
+    # A blank panel input lets the CLI choose its default. Preserve legacy env-only model labels.
+    primary_model = cfg.get("primary_model") or (preset.preset_id if cfg["source"] == "env" else "")
+    fast_model = cfg.get("fast_model")
+    backup_model = cfg.get("backup_model")
+    primary_pool = cfg.get("primary_pool") or "harness_primary"
+    fast_pool = cfg.get("fast_pool") or primary_pool
+    backup_pool = cfg.get("backup_pool") or "harness_backup"
 
     primary_to = env_float("RELIC_PRIMARY_TIMEOUT", 120.0)
     fast_to = env_float("RELIC_FAST_TIMEOUT", 45.0)
@@ -1190,7 +1209,7 @@ def load_cli_harness_specs_from_env(
             "pool": primary_pool,
             "kind": "cli_harness",
             "client": client,
-            "model": primary_model or preset.preset_id,
+            "model": primary_model,
             "timeout": primary_to,
             "fast_mode": False,
         }
@@ -1220,3 +1239,42 @@ def load_cli_harness_specs_from_env(
             }
         )
     return specs
+
+
+async def probe_cli_harness(harness_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Probe only the draft command. Never reuse live workers, spawn cleanup or fall back to a relay."""
+    start = time.monotonic()
+    draft = harness_cfg if harness_cfg is not None else harness_from_env(os.environ)
+    cfg = validate_harness_config(draft)
+    model = cfg["primary_model"] or (cfg["preset"] if draft.get("source") == "env" else "")
+    resolved = await asyncio.to_thread(resolve_harness_binary, cfg)
+    reply = error = ""
+    if not resolved:
+        error = "未找到可执行文件，请检查命令、路径和执行权限。"
+    else:
+        client = CliHarnessClient(
+            preset=DEFAULT_HARNESS_PRESETS[cfg["preset"]], binary=resolved,
+            extra_args=shlex.split(cfg["extra_args"]),
+        )
+        try:
+            async with asyncio.timeout(30):
+                reply = await client.complete(
+                    messages=[{"role": "user", "content": "只回复 OK"}],
+                    model=model, timeout=30,
+                )
+            if not reply.strip():
+                error = "命令未返回文本。"
+        except TimeoutError:
+            error = "连接超时（30 秒）。"
+        except HarnessToolCallError:
+            error = "已阻止工具调用。"
+        except HarnessQuotaError:
+            error = "额度耗尽或请求受限。"
+        except Exception as exc:
+            error = f"命令执行失败（{type(exc).__name__}）"
+        finally:
+            await client.close()
+    return {
+        "ok": not error, "latency_ms": round((time.monotonic() - start) * 1000),
+        "reply": reply[:500], "resolved_binary": resolved, "error": error,
+    }

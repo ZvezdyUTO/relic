@@ -17,7 +17,7 @@ import httpx
 
 from relic.providers.cli_harness import (
     CliHarnessClient,
-    harness_env_signature,
+    harness_config_signature,
     load_cli_harness_specs_from_env,
 )
 from relic.providers.media import VISION_PROMPT, parse_vision_labels
@@ -221,7 +221,6 @@ class OpenAICompatGateway:
         self.allow_models = bool(allow_models)
         self._cached_sig: tuple[Any, ...] | None = None
         self._client: Any = None
-        self._cfg: dict[str, Any] = {}
         self._relay_sig: tuple[str, str, str] | None = None
         self._relay_client: Any = None
         self._harness_sig: tuple[str, ...] | None = None
@@ -254,10 +253,11 @@ class OpenAICompatGateway:
             except Exception:
                 pass
 
-    def refresh(self) -> tuple[dict[str, Any], Any]:
+    def refresh(self, cfg: dict[str, Any] | None = None) -> tuple[dict[str, Any], Any]:
         if not self.allow_models:
             return {}, None
-        cfg = self.api_provider() if callable(self.api_provider) else {}
+        if cfg is None:
+            cfg = self.api_provider() if callable(self.api_provider) else {}
         sig = (
             cfg.get("rev"),
             cfg.get("base_url", ""),
@@ -268,7 +268,6 @@ class OpenAICompatGateway:
         )
         if sig != self._cached_sig:
             self._cached_sig = sig
-            self._cfg = dict(cfg)
             self.quota_breaker.reset("primary")
             self.quota_breaker.reset("fast")
             self.quota_breaker.reset("backup")
@@ -281,7 +280,7 @@ class OpenAICompatGateway:
                 self._client = make_openai_client(
                     cfg["api_key"], cfg["base_url"], timeout=DEFAULT_CLIENT_TIMEOUT
                 )
-        return dict(self._cfg), self._client
+        return dict(cfg), self._client
 
     def relay_snapshot(self) -> tuple[Any, str]:
         """Return optional (relay_client, relay_model) configured via RELIC_RELAY_* env vars."""
@@ -303,37 +302,31 @@ class OpenAICompatGateway:
                 )
         return self._relay_client, model
 
-    def tier_specs(self) -> list[dict[str, Any]]:
-        """Build the ordered model fallback chain: optional CLI harness -> OpenAI primary/fast/backup -> relay."""
+    def _harness_specs(self, override: dict[str, Any] | None) -> list[dict[str, Any]]:
+        sig = harness_config_signature(override)
+        old = self._harness_client
+        specs = load_cli_harness_specs_from_env(
+            env_float=_env_float, harness_cfg=override,
+            client_override=old if sig == self._harness_sig else None,
+        )
+        client = specs[0]["client"] if specs else None
+        if client is not old:
+            self._schedule_retire(old)
+            if self._harness_sig is not None:
+                for pool in {spec["pool"] for spec in specs}:
+                    self.quota_breaker.reset(pool)
+            self._harness_client = client
+        self._harness_sig = sig
+        return specs
+
+    def tier_specs(self, cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Build the ordered model fallback chain for inference and the console."""
         if not self.allow_models:
             return []
-        cfg, client = self.refresh()
+        cfg, client = self.refresh(cfg)
         chat_model = str(cfg.get("chat_model") or "").strip()
         specs: list[dict[str, Any]] = []
-
-        sig = harness_env_signature()
-        if sig != self._harness_sig or (self._harness_client is None and (sig[0] or sig[1])):
-            old_harness = self._harness_client
-            self._harness_client = None
-            if old_harness is not None:
-                self._schedule_retire(old_harness)
-            fresh_specs = load_cli_harness_specs_from_env(env_float=_env_float)
-            if fresh_specs:
-                self._harness_sig = sig
-                self._harness_client = fresh_specs[0]["client"]
-                harness_specs = fresh_specs
-            else:
-                self._harness_sig = sig if not (sig[0] or sig[1]) else None
-                harness_specs = []
-        else:
-            harness_specs = (
-                load_cli_harness_specs_from_env(
-                    env_float=_env_float,
-                    client_override=self._harness_client,
-                )
-                if self._harness_client is not None
-                else []
-            )
+        harness_specs = self._harness_specs(cfg.get("harness"))
         if harness_specs:
             for hs in harness_specs:
                 pool = str(hs["pool"])
@@ -449,36 +442,38 @@ class OpenAICompatGateway:
             except Exception:
                 pass
 
+    def _harness_clients(self) -> list[CliHarnessClient]:
+        # During hot reload, in-flight turns can still own workers on the previous client.
+        clients = [c for c in self._retired_clients.values() if isinstance(c, CliHarnessClient)]
+        if self._harness_client is not None:
+            clients.append(self._harness_client)
+        return clients
+
+    async def reset_harness_sessions(self) -> int:
+        counts = await asyncio.gather(*(c.reset_sessions() for c in self._harness_clients()))
+        return sum(counts)
+
+    def routing_snapshot(self, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+        tiers = []
+        for spec in self.tier_specs(cfg):
+            opened, remaining, reason = self.quota_breaker.is_open(spec["pool"])
+            tiers.append({
+                **{k: spec[k] for k in ("tier", "kind", "model", "pool", "timeout")},
+                "circuit_open": opened, "circuit_remaining_sec": remaining, "circuit_reason": reason,
+            })
+        return {
+            "tiers": tiers,
+            "active_sessions": [s for c in self._harness_clients() for s in c.sessions_snapshot()],
+        }
+
     @property
     def chat_model(self) -> str:
         if not self.allow_models:
             return ""
-        sig = harness_env_signature()
-        if sig != self._harness_sig or (self._harness_client is None and (sig[0] or sig[1])):
-            old_harness = self._harness_client
-            self._harness_client = None
-            if old_harness is not None:
-                self._schedule_retire(old_harness)
-            fresh_specs = load_cli_harness_specs_from_env(env_float=_env_float)
-            if fresh_specs:
-                self._harness_sig = sig
-                self._harness_client = fresh_specs[0]["client"]
-                harness_specs = fresh_specs
-            else:
-                self._harness_sig = sig if not (sig[0] or sig[1]) else None
-                harness_specs = []
-        else:
-            harness_specs = (
-                load_cli_harness_specs_from_env(
-                    env_float=_env_float,
-                    client_override=self._harness_client,
-                )
-                if self._harness_client is not None
-                else []
-            )
-        if harness_specs:
-            return str(harness_specs[0].get("model") or "")
         cfg, client = self.refresh()
+        harness_specs = self._harness_specs(cfg.get("harness"))
+        if harness_specs:
+            return str(harness_specs[0]["model"])
         return str(cfg.get("chat_model") or "") if client else ""
 
     @property

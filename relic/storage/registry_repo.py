@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
+from relic.domain.harness import harness_from_env, validate_harness_config
 from relic.domain.settings import BOT_ID_RE, GENERIC_USER_ID_RE, QQ_ID_RE
 from relic.storage.migrations import Migration, current_schema_version, exec_ddl_statements, run_migrations
 from relic.storage.panel import CharacterPanel
@@ -189,7 +192,9 @@ REGISTRY_MIGRATIONS = [
 
 class RegistryRepo:
     def __init__(self, folder: Path | str, *, platforms: Any = None) -> None:
-        self.folder = Path(folder)
+        self.root = self.folder = Path(folder)
+        self._harness_path = self.root / "harness_config.json"
+        self._harness_lock = threading.Lock()
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._platforms = platforms
         self.pool = SQLitePool(
@@ -661,7 +666,40 @@ class RegistryRepo:
             "embedding_model": (os.getenv(prefix + "EMBEDDING_MODEL") or "").strip(),
         }
 
+    def get_harness_config(self) -> dict[str, Any]:
+        try:
+            raw = self._harness_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return harness_from_env(os.environ)
+        data = json.loads(raw)
+        return {**validate_harness_config(data), "source": "panel", "rev": data["rev"]}
+
+    def save_harness_config(self, values: dict[str, Any]) -> dict[str, Any]:
+        cfg = validate_harness_config(values)
+        with self._harness_lock:
+            rev = self.get_harness_config()["rev"] + 1
+            data = {**cfg, "source": "panel", "rev": rev}
+            fd, name = tempfile.mkstemp(dir=self.root, prefix=".harness-")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+                    os.fchmod(tmp.fileno(), 0o600)
+                    json.dump(data, tmp, ensure_ascii=False)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                os.replace(name, self._harness_path)
+            finally:
+                Path(name).unlink(missing_ok=True)
+            return data
+
+    def reset_harness_config(self) -> dict[str, Any]:
+        with self._harness_lock:
+            self._harness_path.unlink(missing_ok=True)
+            return self.get_harness_config()
+
     def get_api_config(self) -> dict[str, Any]:
+        return {**self._api_settings(), "harness": self.get_harness_config()}
+
+    def _api_settings(self) -> dict[str, Any]:
         with self.db() as db:
             row = db.execute("SELECT * FROM api_config WHERE id=1").fetchone()
         if row and row["configured"]:
@@ -680,6 +718,9 @@ class RegistryRepo:
         cfg = self.get_api_config()
         return {
             "rev": cfg["rev"],
+            "harness": {key: cfg["harness"][key] for key in (
+                "source", "rev", "enabled", "preset", "session_mode",
+            )},
             "base_url": cfg["base_url"],
             "has_api_key": bool(cfg["api_key"]),
             "api_key_masked": mask_key(cfg["api_key"]),

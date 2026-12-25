@@ -8,7 +8,7 @@ Relic 是单进程、多角色、多平台的纯原话记忆体（Engram）运�
 
 - `relic/domain`：零外部依赖的核心实体（`relic/domain/models.py`）、平台无关事件（`relic/domain/events.py`）、配置 Schema（`relic/domain/settings.py`）、Trace 模型（`relic/domain/trace.py`）与扩展协议（`relic/domain/ports.py`）。不得 import 其他任何层。
 - `relic/storage`：三类 SQLite 仓库与显式迁移框架（`relic/storage/migrations.py`）。当前实现中 `corpus_repo.py` 复用 `relic/pipeline/ingestion/text_utils.py` 做分词、`registry_repo.py` 延迟导入 `relic/platforms/registry.py` 做配置校验；除此之外不引入向上的运行时或 Web 依赖。
-- `relic/providers`：OpenAI 兼容网关（`relic/providers/openai_compat.py`）、可选通用外部 CLI Harness 适配接口（`relic/providers/cli_harness.py`，默认关闭，供自托管部署通过环境变量接入主流命令行模型并在沙箱空目录与零工具护栏下参与多级降级）与本地图片/表情包安全处理及进程内 300 秒视觉描述缓存（`relic/providers/media.py`）。
+- `relic/providers`：OpenAI 兼容网关（`relic/providers/openai_compat.py`）、可选通用外部 CLI Harness 适配接口（`relic/providers/cli_harness.py`，默认关闭，通过控制台或环境变量接入命令行模型，在临时空目录运行，检测到工具调用事件时终止推理）与本地图片/表情包安全处理及进程内 300 秒视觉描述缓存（`relic/providers/media.py`）。
 - `relic/platforms`：多平台驱动与注册表（`relic/platforms/registry.py`），将具体 IM 协议归一为 `IncomingEvent` 并承接出站 `PlatformSender`，禁止反向依赖 `relic/runtime`、`relic/pipeline` 或 `relic/web`。
 - `relic/pipeline`：离线语料解析/画像（`relic/pipeline/ingestion/`）、可插拔本地/混合召回库（`relic/pipeline/retrieval/service.py`）、全量语料「只挑不写」在线决策编排（`relic/pipeline/decision/coordinator.py`、`relic/pipeline/decision/selector.py`、`relic/pipeline/decision/verifier.py`）。
 - `relic/observability`：上下文日志（`relic/observability/logger.py`）、线程安全 SSE 实时总线（`relic/observability/bus.py`）与四阶段追踪构建器（`relic/observability/tracer.py`）。
