@@ -9,11 +9,6 @@
   <em>"A thing of beauty — I know — will never fade away."</em>
 </p>
 
-<p align="center">
-  <strong>Clone someone from their chat logs and reply strictly with their real past quotes.</strong><br />
-  自动克隆某个人，所有回复只用他说过的原话。
-</p>
-
 ---
 
 > *“他们说，人死了就什么都不剩了。荒坂说，只要把神经突触扫进芯片，你就能在神舆里永生——哪怕只剩下一段被反复回放的意识印迹。”*
@@ -22,7 +17,9 @@
 
 在夜之城，**Relic** 是一块用来承载人类数字化意识（**Engram / 记忆体**）的实验性生物芯片；在你的本地服务器上，**Relic** 将真实历史聊天记录导入本地数据库，提炼出人格画像与语义索引，并在多平台会话中**严格只使用本人真正说过的话**进行 2～5 句自然连发，同时将每一次收发消息与四阶段模型推理完整记录为可回放的 **Decision Trace**。
 
-拒绝自由编造，拒绝塑料角色扮演。每一次回应，都来自本人真实留下的原话。
+每一次回应，都来自本人真实留下的原话。
+
+See? I am real...
 
 ---
 
