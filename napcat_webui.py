@@ -117,12 +117,10 @@ class NapCatWebUIClient:
             need_reauth = resp.status_code == 401
             if not need_reauth and resp.status_code == 200:
                 data = resp.json()
-                if (
-                    isinstance(data, dict)
-                    and data.get("code") == -1
-                    and "token" in str(data.get("message", "")).lower()
-                ):
-                    need_reauth = True
+                # NapCat also reports expired credentials in an HTTP 200 response.
+                if isinstance(data, dict) and data.get("code") == -1:
+                    message = str(data.get("message", "")).strip().lower()
+                    need_reauth = message == "unauthorized" or "token" in message
             if need_reauth and token:
                 cred = await self._webui_auth(base, token, force=True)
                 headers["Authorization"] = f"Bearer {cred}"

@@ -80,6 +80,54 @@ def free_port():
         return s.getsockname()[1]
 
 
+class NapCatAuthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_webui_reauth(self):
+        import httpx
+        from napcat_webui import NapCatWebUIClient
+
+        base = "http://127.0.0.1:6199"
+        client = NapCatWebUIClient()
+        requests = []
+
+        def respond(request):
+            requests.append((request.url.path, request.headers.get("Authorization")))
+            if request.url.path == "/api/auth/login":
+                credential = "old" if len(requests) == 1 else "new"
+                return httpx.Response(200, json={"code": 0, "data": {"Credential": credential}})
+            if request.url.path.endswith("/RefreshQRcode") and request.headers.get("Authorization") == "Bearer new":
+                return httpx.Response(200, json={"code": 0, "data": {"ok": True}})
+            return httpx.Response(200, json={"code": -1, "message": "Unauthorized"})
+
+        make_client = httpx.AsyncClient
+
+        def mock_client(**kwargs):
+            return make_client(transport=httpx.MockTransport(respond), **kwargs)
+
+        with patch("napcat_webui.httpx.AsyncClient", side_effect=mock_client):
+            await client._webui_auth(base, "secret")
+            result = await client._webui_post(base, "secret", "QQLogin/RefreshQRcode")
+            self.assertEqual(result, {"ok": True})
+            self.assertEqual(
+                requests,
+                [
+                    ("/api/auth/login", None),
+                    ("/api/QQLogin/RefreshQRcode", "Bearer old"),
+                    ("/api/auth/login", None),
+                    ("/api/QQLogin/RefreshQRcode", "Bearer new"),
+                ],
+            )
+            with self.assertRaisesRegex(RuntimeError, "Unauthorized"):
+                await client._webui_post(base, "secret", "QQLogin/CheckLoginStatus")
+            self.assertEqual(
+                requests[4:],
+                [
+                    ("/api/QQLogin/CheckLoginStatus", "Bearer new"),
+                    ("/api/auth/login", None),
+                    ("/api/QQLogin/CheckLoginStatus", "Bearer new"),
+                ],
+            )
+
+
 class QQBotTunerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
