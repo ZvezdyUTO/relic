@@ -219,6 +219,7 @@ class CharacterEngine:
         avoid_sticker_ids: set[str] | None = None,
         opponent_text_hashes: set[str] | None = None,
         plan: RetrievalPlan | None = None,
+        on_progress: Callable[[str, str], None] | None = None,
     ) -> tuple[dict[str, Any], DraftDecision, CriticReport]:
         eff_cfg = dict(config or {})
         resolved_options = {"reply"} if direct else (set(options or ()) & {"reply"})
@@ -275,6 +276,7 @@ class CharacterEngine:
                 stk_catalog,
                 panel=panel,
                 prompt_corpus=prompt_corpus,
+                on_progress=on_progress,
             )
             corpus_map = {str(cid): {"id": cid, "reply": rep} for cid, rep in corpus.entries}
         else:
@@ -600,6 +602,11 @@ class DecisionCoordinator:
                 avoid_text_hashes=prepared.avoid_text_hashes,
                 avoid_sticker_ids=prepared.avoid_sticker_ids,
                 opponent_text_hashes=prepared.opponent_text_hashes,
+                on_progress=(
+                    (lambda m, d: tracer.mark_stage("selecting", model=m, detail=d))
+                    if tracer is not None
+                    else None
+                ),
             )
         else:
             # Compatibility path for custom / mock engines in tests

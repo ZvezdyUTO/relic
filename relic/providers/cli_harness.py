@@ -481,9 +481,22 @@ class _PersistentHarnessSession:
     def alive(self) -> bool:
         return not self.closed and self.proc.returncode is None
 
-    async def send_turn(self, prompt_text: str, *, timeout: float) -> str:
+    async def send_turn(
+        self,
+        prompt_text: str,
+        *,
+        timeout: float,
+        on_progress: Callable[[str], None] | None = None,
+    ) -> str:
         if not self.alive() or self.proc.stdin is None or self.proc.stdout is None:
             raise RuntimeError("persistent_session_closed")
+
+        def _notify(msg: str) -> None:
+            if on_progress is not None:
+                try:
+                    on_progress(msg)
+                except Exception:
+                    pass
 
         deadline = time.monotonic() + max(0.5, float(timeout))
         payload = _encode_stream_user_event(prompt_text, protocol=self.protocol)
@@ -494,8 +507,12 @@ class _PersistentHarnessSession:
         await asyncio.wait_for(self.proc.stdin.drain(), timeout=rem_write)
 
         events: list[dict[str, Any]] = []
+        gen_chars = 0
+        last_prog_ts = 0.0
+        saw_thinking = False
 
         async def _read_until_result() -> None:
+            nonlocal gen_chars, last_prog_ts, saw_thinking
             assert self.proc.stdout is not None
             while True:
                 raw_line = await self.proc.stdout.readline()
@@ -521,6 +538,35 @@ class _PersistentHarnessSession:
                     raise HarnessToolCallError("cli_harness_tool_call_rejected")
                 events.append(obj)
                 ev = str(obj.get("event") or obj.get("type") or "").strip().lower()
+                if ev == "step_update":
+                    su = obj.get("step_update")
+                    if isinstance(su, dict):
+                        st = str(su.get("step_type") or "").strip().lower()
+                        if st in ("thinking", "reasoning") and not saw_thinking:
+                            saw_thinking = True
+                            _notify("模型深度思考中…")
+                        elif st == "agent_response":
+                            td = su.get("text_delta")
+                            if isinstance(td, str) and td:
+                                gen_chars += len(td)
+                                now_m = time.monotonic()
+                                if now_m - last_prog_ts >= 0.4:
+                                    last_prog_ts = now_m
+                                    _notify(f"正在生成候选（已输出 {gen_chars} 字）…")
+                elif ev == "assistant":
+                    msg = obj.get("message")
+                    if isinstance(msg, dict) and isinstance(msg.get("content"), list):
+                        delta_len = sum(
+                            len(str(b.get("text") or ""))
+                            for b in msg["content"]
+                            if isinstance(b, dict) and b.get("type") == "text"
+                        )
+                        if delta_len:
+                            gen_chars += delta_len
+                            now_m = time.monotonic()
+                            if now_m - last_prog_ts >= 0.4:
+                                last_prog_ts = now_m
+                                _notify(f"正在生成候选（已输出 {gen_chars} 字）…")
                 if ev == "result":
                     break
 
@@ -711,7 +757,15 @@ class CliHarnessClient:
         timeout: float,
         session_key: str,
         session_store_path: Path | None,
+        on_progress: Callable[[str], None] | None = None,
     ) -> str:
+        def _notify(msg: str) -> None:
+            if on_progress is not None:
+                try:
+                    on_progress(msg)
+                except Exception:
+                    pass
+
         deadline = time.monotonic() + max(1.0, float(timeout))
         await self._evict_idle_sessions()
         pool_key = (session_key, model)
@@ -741,7 +795,9 @@ class CliHarnessClient:
                     rem_oneshot = deadline - time.monotonic()
                     if rem_oneshot <= 0.5:
                         raise TimeoutError("persistent_capacity_timeout")
-                    return await self._complete_oneshot(messages=messages, model=model, timeout=rem_oneshot)
+                    return await self._complete_oneshot(
+                        messages=messages, model=model, timeout=rem_oneshot, on_progress=on_progress
+                    )
                 try:
                     # Try to resume persisted per-chat conversation across server restarts if corpus & model match.
                     resume_id = ""
@@ -759,6 +815,7 @@ class CliHarnessClient:
                                 _save_session_store_entry(session_store_path, store_key, None)
                                 self._schedule_cleanup(s_cid)
 
+                    _notify("恢复群聊常驻记忆…" if resume_id else "启动常驻会话…")
                     sess = await self._spawn_persistent_session(
                         session_key=session_key,
                         model=model,
@@ -783,12 +840,17 @@ class CliHarnessClient:
                 if is_followup
                 else format_messages_for_cli(messages)
             )
+            _notify(
+                f"常驻会话第 {sess.turns + 1} 轮 · 发送增量上下文…"
+                if is_followup
+                else "常驻会话第 1 轮 · 灌入全量语料…"
+            )
             try:
                 rem = deadline - time.monotonic()
                 if rem <= 0.5:
                     raise TimeoutError("persistent_session_timeout")
                 async with sess.lock:
-                    text = await sess.send_turn(prompt_text, timeout=rem)
+                    text = await sess.send_turn(prompt_text, timeout=rem, on_progress=on_progress)
                 if sess.conv_id and session_store_path is not None:
                     _save_session_store_entry(
                         session_store_path,
@@ -849,9 +911,12 @@ class CliHarnessClient:
                     rem_after_spawn = deadline - time.monotonic()
                     if rem_after_spawn <= 0.5:
                         raise TimeoutError("persistent_retry_timeout")
+                    _notify("重建常驻会话 · 灌入全量语料…")
                     async with fresh.lock:
                         text = await fresh.send_turn(
-                            format_messages_for_cli(messages), timeout=rem_after_spawn
+                            format_messages_for_cli(messages),
+                            timeout=rem_after_spawn,
+                            on_progress=on_progress,
                         )
                     if fresh.conv_id and session_store_path is not None:
                         _save_session_store_entry(
@@ -887,6 +952,7 @@ class CliHarnessClient:
         timeout: float = 120.0,
         session_key: str = "",
         session_store_path: Path | None = None,
+        on_progress: Callable[[str], None] | None = None,
     ) -> str:
         if session_key and self._supports_persistent():
             return await self._complete_persistent(
@@ -895,8 +961,11 @@ class CliHarnessClient:
                 timeout=timeout,
                 session_key=session_key,
                 session_store_path=session_store_path,
+                on_progress=on_progress,
             )
-        return await self._complete_oneshot(messages=messages, model=model, timeout=timeout)
+        return await self._complete_oneshot(
+            messages=messages, model=model, timeout=timeout, on_progress=on_progress
+        )
 
     async def _complete_oneshot(
         self,
@@ -904,7 +973,13 @@ class CliHarnessClient:
         messages: Sequence[dict[str, Any]],
         model: str,
         timeout: float = 120.0,
+        on_progress: Callable[[str], None] | None = None,
     ) -> str:
+        if on_progress is not None:
+            try:
+                on_progress("单次 CLI 推理中…")
+            except Exception:
+                pass
 
         prompt_text = format_messages_for_cli(messages)
         argv = self.preset.build_argv(self.binary, model, timeout, self.extra_args)

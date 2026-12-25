@@ -68,7 +68,7 @@ class TurnTraceBuilder:
             },
         )
 
-    def mark_stage(self, stage: str, *, model: str = "") -> None:
+    def mark_stage(self, stage: str, *, model: str = "", detail: str = "") -> None:
         if self._bus is not None:
             self._bus.set_stage(
                 self.trace_id,
@@ -77,6 +77,7 @@ class TurnTraceBuilder:
                 stage=stage,
                 model=model,
                 trigger_text=self.trace.trigger_text,
+                detail=detail,
             )
 
     def record_policy(self, policy_info: dict[str, Any]) -> None:

@@ -497,8 +497,11 @@ class TestRuntimeConcurrency(unittest.IsolatedAsyncioTestCase):
                     db.execute("DELETE FROM corpus_usage")
                 return sent
 
-            self.assertEqual(await _run_case("问A", "问B", "a_first"), ["回复B1", "回复B2"])
+            # When m_a resolves first and m_b arrives right after, BOTH direct replies are delivered in order!
+            self.assertEqual(await _run_case("问A", "问B", "a_first"), ["回复A1", "回复A2", "回复B1", "回复B2"])
+            # Stale backfill (m_a arriving before m_b but resolving AFTER m_b) still does not preempt m_b!
             self.assertEqual(await _run_case("问A", "问B", "b_first"), ["回复B1", "回复B2"])
+            # Stop command ("别回了") still halts pending/in-flight direct turns immediately!
             self.assertEqual(await _run_case("问A", "别回了", "a_first"), [])
             self.assertEqual(await _run_case("别回了", "问B", "b_first"), ["回复B1", "回复B2"])
 

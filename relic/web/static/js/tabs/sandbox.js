@@ -74,12 +74,24 @@ async function simulate(s) {
   bubble.append(node("span", text));
   messageRow(s, true).append(bubble);
   const reply = messageRow(s, false);
-  reply.append(node("small", body.use_model ? "正在从全量语料中选句并核对…" : "正在本地选择原话…"));
+  const startedAt = Date.now();
+  const baseLabel = body.use_model ? "正在从全量语料中选句并核对…" : "正在本地选择原话…";
+  const statusEl = node("small", `${baseLabel} (0.0s)`);
+  reply.append(statusEl);
+  const simTimer = setInterval(() => {
+    if (!valid() || !statusEl.isConnected) {
+      clearInterval(simTimer);
+      return;
+    }
+    const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
+    statusEl.textContent = `${baseLabel} (${sec}s)`;
+  }, 200);
   $("message").value = $("quotedText").value = "";
   chat.scrollTop = chat.scrollHeight;
 
   try {
     const result = await botApi(s, "/simulate", body);
+    clearInterval(simTimer);
     if (!valid()) return;
     reply.replaceChildren();
     const act = result.action || {};
@@ -118,6 +130,7 @@ async function simulate(s) {
     if (!$("message").value) $("message").value = text;
     if (quote && !$("quotedText").value) $("quotedText").value = quote[1];
   } finally {
+    clearInterval(simTimer);
     if (valid()) {
       s.sending = $("send").disabled = false;
       chat.scrollTop = chat.scrollHeight;

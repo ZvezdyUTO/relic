@@ -8,7 +8,7 @@ import random
 import re
 import time
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from relic.domain.models import text_digest
 from relic.domain.pipeline import DraftDecision, RetrievalPlan, TurnContext, VerifiedCandidate
@@ -354,6 +354,7 @@ class FullCorpusSelector:
         panel: Any = None,
         prompt_corpus: CorpusCatalog | None = None,
         local_fallback_hits: Sequence[dict[str, Any]] | None = None,
+        on_progress: Callable[[str, str], None] | None = None,
     ) -> DraftDecision:
         t0 = time.monotonic()
         options = {"reply"} if ctx.direct else (set(ctx.options or ()) & {"reply"})
@@ -445,6 +446,11 @@ class FullCorpusSelector:
                         fast_mode=fast_mode,
                     )
                     t_req = time.monotonic()
+                    if on_progress is not None:
+                        try:
+                            on_progress(model, f"尝试 {tier} 层推理…")
+                        except Exception:
+                            pass
                     try:
                         if kind == "cli_harness":
                             # Disable persistent sessions for one-off sandbox simulations so they never collide with live rooms.
@@ -458,12 +464,18 @@ class FullCorpusSelector:
                             panel_path = getattr(panel, "path", None)
                             if panel_path and str(panel_path) != ":memory:" and not is_sandbox:
                                 store_path = Path(panel_path).parent / "harness_sessions.json"
+                            tier_prog = (
+                                (lambda msg, _m=model: on_progress(_m, msg))
+                                if on_progress is not None
+                                else None
+                            )
                             raw_content = await client.complete(
                                 messages=messages,
                                 model=model,
                                 timeout=timeout,
                                 session_key=sess_key,
                                 session_store_path=store_path,
+                                on_progress=tier_prog,
                             )
                             raw_msg = None
                         else:

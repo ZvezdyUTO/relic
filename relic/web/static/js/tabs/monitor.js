@@ -4,6 +4,7 @@ import { $, button, format, node, timeShort, toast } from "../dom.js";
 import { renderGraph } from "../graph.js";
 
 const stageNames = {
+  queued: "排队等待中",
   vision: "识图中",
   preparing: "装配全量语料与避重",
   selecting: "全量选句与双重核对中",
@@ -43,13 +44,59 @@ function paintChatFilter(s) {
     : "近 24 小时暂无会话计数";
 }
 
+function renderLiveWorkers(s) {
+  const workers = s.runtime?.active_workers || [];
+  const pending = s.runtime?.pending_rooms || [];
+  const stageCard = $("liveStageCard");
+  if (!stageCard) return;
+  if (!workers.length && !pending.length) {
+    stageCard.hidden = true;
+    if (s.liveTickTimer) {
+      clearInterval(s.liveTickTimer);
+      s.liveTickTimer = null;
+    }
+    return;
+  }
+  stageCard.hidden = false;
+  $("streamStatus").textContent = `执行 ${workers.length} · 等待 ${pending.length}`;
+  const nowSec = Date.now() / 1000;
+  const pills = [];
+  for (const w of workers) {
+    const elapsed = w.started_at
+      ? Math.max(0, nowSec - w.started_at).toFixed(1)
+      : (w.elapsed_sec ?? 0);
+    const parts = [
+      w.chat_name || w.chat_key,
+      stageNames[w.stage] || w.stage,
+      w.detail || "",
+      w.model ? `[${w.model}]` : "",
+      `${elapsed}s`,
+    ].filter(Boolean);
+    const tone = w.stage === "queued" ? "warn" : "good";
+    const label = parts.join(" · ") + (w.trigger_text ? ` — ${w.trigger_text}` : "");
+    pills.push(node("span", label, "tag " + tone));
+  }
+  for (const p of pending) {
+    pills.push(node("span", `${p.chat_name} · 等待触发 (${p.remaining_sec}s) ${p.preview || ""}`, "tag warn"));
+  }
+  $("liveWorkers").replaceChildren(...pills);
+  if (!s.liveTickTimer) {
+    s.liveTickTimer = setInterval(() => {
+      if (!current(s) || s.tab !== "monitor") {
+        clearInterval(s.liveTickTimer);
+        s.liveTickTimer = null;
+        return;
+      }
+      renderLiveWorkers(s);
+    }, 500);
+  }
+}
+
 function paintMetrics(s, metrics, runtime) {
   if (metrics) s.metrics = metrics;
   if (runtime) s.runtime = runtime;
   const day = s.metrics?.last_24h || {};
   const lat = s.metrics?.latency || {};
-  const workers = s.runtime?.active_workers || [];
-  const pending = s.runtime?.pending_rooms || [];
 
   paintChatFilter(s);
   const cards = [
@@ -69,21 +116,7 @@ function paintMetrics(s, metrics, runtime) {
     return item;
   }));
 
-  const stageCard = $("liveStageCard");
-  if (!workers.length && !pending.length) {
-    stageCard.hidden = true;
-  } else {
-    stageCard.hidden = false;
-    $("streamStatus").textContent = `执行 ${workers.length} · 等待 ${pending.length}`;
-    const pills = [];
-    for (const w of workers) {
-      pills.push(node("span", `${w.chat_name} · ${stageNames[w.stage] || w.stage} (${w.elapsed_sec}s) ${w.model || ""} ${w.trigger_text || ""}`, "tag good"));
-    }
-    for (const p of pending) {
-      pills.push(node("span", `${p.chat_name} · 等待触发 (${p.remaining_sec}s) ${p.preview || ""}`, "tag warn"));
-    }
-    $("liveWorkers").replaceChildren(...pills);
-  }
+  renderLiveWorkers(s);
 }
 
 function eventRow(s, ev) {
@@ -206,6 +239,10 @@ function scheduleStreamRefresh(s) {
 export function stopMonitorStream(s) {
   clearTimeout(s?.streamRetryTimer);
   clearTimeout(s?.streamDebounce);
+  if (s?.liveTickTimer) {
+    clearInterval(s.liveTickTimer);
+    s.liveTickTimer = null;
+  }
   s?.streamAbort?.abort();
   if (s) {
     s.streamAbort = null;
@@ -254,7 +291,27 @@ export async function startMonitorStream(s) {
           s.streamRetryMs = 1500;
           if (payload.type === "heartbeat") updateMetrics(s);
         } else if (payload.type === "stage") {
-          updateMetrics(s);
+          const entry = payload.data;
+          if (entry && entry.trace_id) {
+            if (!s.runtime) s.runtime = { active_workers: [], pending_rooms: [] };
+            const list = Array.isArray(s.runtime.active_workers) ? [...s.runtime.active_workers] : [];
+            const idx = list.findIndex((w) => w.trace_id === entry.trace_id);
+            if (idx >= 0) list[idx] = { ...list[idx], ...entry };
+            else list.push(entry);
+            s.runtime = { ...s.runtime, active_workers: list };
+            renderLiveWorkers(s);
+          } else {
+            updateMetrics(s);
+          }
+        } else if (payload.type === "stage_clear") {
+          const tid = payload.data?.trace_id;
+          if (tid && s.runtime && Array.isArray(s.runtime.active_workers)) {
+            s.runtime = {
+              ...s.runtime,
+              active_workers: s.runtime.active_workers.filter((w) => w.trace_id !== tid),
+            };
+            renderLiveWorkers(s);
+          }
         } else if (payload.type === "event" || payload.type === "trace") {
           scheduleStreamRefresh(s);
         }

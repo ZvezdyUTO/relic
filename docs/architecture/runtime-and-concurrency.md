@@ -21,7 +21,7 @@
 
 - **到达序裁决**：每条入站消息分配递增 `arrival_seq`。若某条较早消息因回溯引用而挂起，期间收到更新的直连消息（`latest_direct_arrival` / `direct_seq`）或叫停指令（`latest_stop_arrival` / `stop_seq`），旧消息醒来后不得抢占或推翻新状态。
 - **叫停指令立即生效**：命中 `STOP_TURN_RE` 时推进 `stop_seq` 与 `latest_stop_arrival`，并调用 `RoomState.cancel_proactive()` 递增 `generation`、取消所有处于可取消阶段（等待、召回、模型推理）的主动插话任务。
-- **主动与直连分离**：直连回复优先且带短延迟（`DIRECT_DELAY`）；主动插话受允许活跃时段（`quiet_hours` / `in_active_hours`）、基础间隔（`proactive_interval`）、滑动窗口配额（`RoomState.has_space`）以及动态高频 @ 抑频共同约束。
+- **主动与直连分离**：直连回复优先且带短延迟（`DIRECT_DELAY`）；同一会话中连续收到多条直连 @ 时按 `room.lock` 顺序排队依次回复（不互相覆盖），并各自共享同一会话上下文与避重记录；仅主动插话会在新直连到达时让位取消，叫停指令（`stop_seq`）仍会立即中止该会话所有直连与主动轮次。主动插话受允许活跃时段（`quiet_hours` / `in_active_hours`）、基础间隔（`proactive_interval`）、滑动窗口配额（`RoomState.has_space`）以及动态高频 @ 抑频共同约束。
 
 ## 发送记账与停机语义
 

@@ -89,6 +89,7 @@ class BotLiveBus:
         stage: str,
         model: str = "",
         trigger_text: str = "",
+        detail: str = "",
     ) -> None:
         now = time.time()
         with self._lock:
@@ -99,17 +100,21 @@ class BotLiveBus:
                 "chat_key": chat_key,
                 "chat_name": chat_name or chat_key,
                 "stage": stage,
-                "model": model,
-                "trigger_text": trigger_text[:80],
+                "model": model or (prev["model"] if prev else ""),
+                "detail": detail[:120],
+                "trigger_text": (trigger_text or (prev["trigger_text"] if prev else ""))[:80],
                 "started_at": started,
                 "updated_at": now,
+                "elapsed_sec": round(max(0.0, now - float(started)), 2),
             }
             self._active_stages[trace_id] = entry
         self.emit("stage", entry)
 
     def clear_stage(self, trace_id: str) -> None:
         with self._lock:
-            self._active_stages.pop(trace_id, None)
+            removed = self._active_stages.pop(trace_id, None)
+        if removed is not None:
+            self.emit("stage_clear", {"trace_id": trace_id})
 
     def runtime_state(self) -> dict[str, Any]:
         now = time.time()
@@ -137,7 +142,9 @@ class BotLiveBus:
                     "chat_name": item["chat_name"],
                     "stage": item["stage"],
                     "model": item["model"],
+                    "detail": item.get("detail", ""),
                     "trigger_text": item["trigger_text"],
+                    "started_at": float(item["started_at"]),
                     "elapsed_sec": round(max(0.0, now - float(item["started_at"])), 2),
                 }
             )

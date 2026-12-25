@@ -939,6 +939,7 @@ class BotEngine:
         corr_trace_id: str = "",
     ) -> None:
         room.active_direct += 1
+        queued_stage_id = ""
         try:
             if delay > 0:
                 await asyncio.sleep(delay)
@@ -946,6 +947,16 @@ class BotEngine:
                 self.bus.clear_pending_room(chat, pending_seq)
             if self._stopped:
                 return
+            if room.lock.locked() and self.bus is not None and corr_trace_id:
+                queued_stage_id = corr_trace_id
+                self.bus.set_stage(
+                    queued_stage_id,
+                    chat_key=chat,
+                    chat_name=self._chat_display_name(chat),
+                    stage="queued",
+                    model=getattr(self.engine, "model", ""),
+                    detail="排队等待同群上一条回复完成…",
+                )
             async with room.lock:
                 if self._stopped:
                     return
@@ -966,6 +977,8 @@ class BotEngine:
                     corr_trace_id=corr_trace_id,
                 )
         finally:
+            if queued_stage_id and self.bus is not None:
+                self.bus.clear_stage(queued_stage_id)
             if self.bus is not None:
                 self.bus.clear_pending_room(chat, pending_seq)
             room.active_direct = max(0, room.active_direct - 1)
@@ -1109,7 +1122,8 @@ class BotEngine:
                 return False
             if room.stop_seq != stop_seq or t < room.mute_until:
                 return False
-            if room.direct_seq != direct_seq:
+            # Only proactive turns yield to newer direct/@ mentions; concurrent @ mentions queue and both reply.
+            if not direct and room.direct_seq != direct_seq:
                 return False
             if not direct and not continuing and generation != room.generation:
                 return False
@@ -1601,9 +1615,18 @@ class BotEngine:
                     (it["id"] for it in send_items if it["type"] == "sticker"), ""
                 )
 
-                tracer.mark_stage("sending", model=getattr(self.engine, "model", ""))
+                tracer.mark_stage(
+                    "sending",
+                    model=getattr(self.engine, "model", ""),
+                    detail=f"拟人连发 1/{len(send_items)} 条…",
+                )
                 for i, item in enumerate(send_items):
                     if i:
+                        tracer.mark_stage(
+                            "sending",
+                            model=getattr(self.engine, "model", ""),
+                            detail=f"拟人连发 {i + 1}/{len(send_items)} 条…",
+                        )
                         if self._stopped:
                             self._safe_metric("sent", chat)
                             _close_trace(
