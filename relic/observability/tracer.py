@@ -72,6 +72,9 @@ class TurnTraceBuilder:
                 trigger_text=self.trace.trigger_text,
             )
 
+    def record_policy(self, policy_info: dict[str, Any]) -> None:
+        self.trace.stages["policy"] = dict(policy_info)
+
     def record_context(
         self,
         *,

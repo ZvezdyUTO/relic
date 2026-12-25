@@ -8,7 +8,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from relic.domain.settings import BotSettings, default_settings_dict, normalize_settings
+from relic.domain.settings import (
+    BotSettings,
+    default_settings_dict,
+    effective_reply_policy,
+    normalize_settings,
+)
 from relic.storage.corpus_repo import CorpusRepo, rebuild_corpus_terms
 from relic.storage.migrations import Migration, current_schema_version, exec_ddl_statements, run_migrations
 from relic.storage.persona_repo import PersonaRepo
@@ -380,6 +385,8 @@ class CharacterPanel:
                     bool(ac.get("enabled", False)),
                     frozenset(ac.get("targets") or ()),
                     mem_text,
+                    dict(data.get("reply_policy") or {}),
+                    dict(data.get("group_policies") or {}),
                 )
                 self.cache = cached
 
@@ -397,7 +404,12 @@ class CharacterPanel:
             auto_collect_enabled,
             auto_collect_targets,
             persona_memory,
+            base_reply_policy,
+            group_policies,
         ) = cached
+        eff_policy, eff_interval = effective_reply_policy(
+            base_reply_policy, group_policies, str(chat), proactive_interval
+        )
         tone = "语气自然轻松，短句连发像真人在群里聊天。"
         if persona:
             tone = tone + " 补充设定：" + persona
@@ -412,9 +424,10 @@ class CharacterPanel:
             persona=persona,
             persona_memory=persona_memory,
             quiet_hours=quiet_hours,
-            proactive_interval=proactive_interval,
+            proactive_interval=eff_interval,
             auto_collect_enabled=auto_collect_enabled,
             auto_collect_targets=auto_collect_targets,
+            reply_policy=eff_policy,
             tone=tone,
         )
 

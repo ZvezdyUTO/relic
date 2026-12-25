@@ -27,8 +27,14 @@ class TurnContext:
     options: frozenset[str] | set[str] = field(default_factory=lambda: frozenset({"reply"}))
     enable_critic: bool = True
     has_corpus: bool = True
+    min_bubbles: int = 2
+    max_bubbles: int = 5
 
     def __post_init__(self) -> None:
+        lo = max(1, min(8, int(self.min_bubbles)))
+        hi = max(lo, min(8, int(self.max_bubbles)))
+        object.__setattr__(self, "min_bubbles", lo)
+        object.__setattr__(self, "max_bubbles", hi)
         object.__setattr__(
             self,
             "rows",

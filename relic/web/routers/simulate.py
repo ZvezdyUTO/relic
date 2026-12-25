@@ -67,6 +67,14 @@ def build_simulate_router(ctx: WebContext) -> APIRouter:
             trigger_text=message,
         )
         tracer.record_context(window_count=len(rows), quoted_message=quoted_message)
+        pol = dict(cfg.get("reply_policy") or {})
+        tracer.record_policy(
+            {
+                "bubble_range": list(pol.get("bubble_range") or [2, 5]),
+                "direct_reply_prob": float(pol.get("direct_reply_prob", 1.0)),
+                "hourly_direct_exempt": bool(pol.get("hourly_direct_exempt", False)),
+            }
+        )
 
         try:
             attempted = bool(eng.model)

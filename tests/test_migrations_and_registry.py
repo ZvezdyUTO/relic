@@ -37,7 +37,7 @@ class TestMigrationsAndRegistry(unittest.TestCase):
             raw_conn.close()
 
             upgraded_state = ChatStateRepo(legacy_state_path)
-            self.assertEqual(upgraded_state.schema_version(), 3)
+            self.assertEqual(upgraded_state.schema_version(), 4)
             parent = upgraded_state.parent("88888", "101")
             self.assertIsNotNone(parent)
             assert parent is not None
@@ -248,7 +248,7 @@ class TestMigrationsAndRegistry(unittest.TestCase):
             conn.close()
 
             st_repo = ChatStateRepo(db_path)
-            self.assertEqual(st_repo.schema_version(), 3)
+            self.assertEqual(st_repo.schema_version(), 4)
             # Unique media migrated accurately; ambiguous media NOT leaked to g1 or g2, preserved in quarantine!
             self.assertIsNotNone(st_repo.media_for("g1", "m_uniq", None, "看图"))
             self.assertIsNone(st_repo.media_for("g1", "m_dup", None, "看图"))

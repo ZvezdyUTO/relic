@@ -15,6 +15,86 @@ GENERIC_USER_ID_RE = re.compile(r"^[a-zA-Z0-9_:@.-]{1,64}$")
 BOT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
 
 
+def default_reply_policy_dict() -> dict[str, Any]:
+    return {
+        "bubble_range": [2, 5],
+        "direct_reply_prob": 1.0,
+        "hourly_chat_turns": 15,
+        "hourly_proactive_turns": 6,
+        "hourly_global_turns": 60,
+        "hourly_chat_bubbles": 45,
+        "hourly_direct_exempt": False,
+        "mention_suppress_enabled": True,
+        "mention_suppress_window_min": 60,
+        "mention_suppress_threshold": 3,
+        "mention_suppress_strength": 0.5,
+    }
+
+
+def compute_mention_suppression(
+    mentions: int,
+    base_interval: int,
+    policy: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute dynamic proactive interval multiplier & pass probability under high @-mention load."""
+    pol = policy or {}
+    enabled = bool(pol.get("mention_suppress_enabled", True))
+    threshold = max(1, int(pol.get("mention_suppress_threshold", 3)))
+    strength = max(0.1, float(pol.get("mention_suppress_strength", 0.5)))
+    window_min = max(5, int(pol.get("mention_suppress_window_min", 60)))
+    m = max(0, int(mentions))
+    if not enabled or base_interval <= 0 or m < threshold:
+        return {
+            "active": False,
+            "mentions": m,
+            "threshold": threshold,
+            "window_min": window_min,
+            "multiplier": 1.0,
+            "effective_interval": base_interval,
+            "proactive_pass_prob": 1.0,
+        }
+    excess = m - threshold + 1
+    multiplier = min(8.0, round(1.0 + excess * strength, 4))
+    effective_interval = min(86400, int(round(base_interval * multiplier)))
+    proactive_pass_prob = round(1.0 / multiplier, 4)
+    return {
+        "active": True,
+        "mentions": m,
+        "threshold": threshold,
+        "window_min": window_min,
+        "multiplier": multiplier,
+        "effective_interval": effective_interval,
+        "proactive_pass_prob": proactive_pass_prob,
+    }
+
+
+def effective_reply_policy(
+    base_policy: dict[str, Any] | None,
+    group_policies: dict[str, dict[str, Any]] | None,
+    chat: str,
+    base_proactive_interval: int,
+) -> tuple[dict[str, Any], int]:
+    """Resolve effective reply_policy and proactive_interval for a specific chat."""
+    merged = default_reply_policy_dict()
+    if isinstance(base_policy, dict):
+        merged.update(base_policy)
+        if "bubble_range" in merged:
+            merged["bubble_range"] = list(merged["bubble_range"])
+    eff_interval = int(base_proactive_interval)
+    ov = (group_policies or {}).get(str(chat))
+    if isinstance(ov, dict):
+        for k, v in ov.items():
+            if v is None:
+                continue
+            if k == "proactive_interval":
+                eff_interval = int(v)
+            elif k == "bubble_range":
+                merged["bubble_range"] = list(v)
+            elif k in merged:
+                merged[k] = v
+    return merged, eff_interval
+
+
 def default_settings_dict() -> dict[str, Any]:
     return {
         "schema_version": SETTINGS_SCHEMA_VERSION,
@@ -27,6 +107,8 @@ def default_settings_dict() -> dict[str, Any]:
         "quiet_hours": [9, 23],
         "proactive_interval": 180,
         "auto_collect": {"enabled": False, "targets": []},
+        "reply_policy": default_reply_policy_dict(),
+        "group_policies": {},
     }
 
 
@@ -65,6 +147,222 @@ def _target_id_valid(user_id: str, platform: str) -> bool:
     return bool(GENERIC_USER_ID_RE.fullmatch(user_id))
 
 
+def _is_number(value: Any) -> bool:
+    return type(value) in (int, float)
+
+
+def _validate_bubble_range(val: Any) -> list[int]:
+    _require(
+        type(val) is list
+        and len(val) == 2
+        and all(type(x) is int for x in val)
+        and 1 <= val[0] <= val[1] <= 8,
+        "连发条数范围需为 1–8 的整数，且最小值不大于最大值",
+    )
+    return [int(val[0]), int(val[1])]
+
+
+def _validate_reply_policy(raw: Any) -> dict[str, Any]:
+    base = default_reply_policy_dict()
+    if raw is None:
+        return base
+    _require(type(raw) is dict, "回复策略格式有误")
+    _require(set(raw.keys()).issubset(set(base.keys())), "回复策略包含未知字段")
+    out = dict(base)
+    if "bubble_range" in raw:
+        out["bubble_range"] = _validate_bubble_range(raw["bubble_range"])
+    if "direct_reply_prob" in raw:
+        p = raw["direct_reply_prob"]
+        _require(_is_number(p) and 0.0 <= float(p) <= 1.0, "被 @ 回复概率需在 0–1 之间")
+        out["direct_reply_prob"] = round(float(p), 4)
+    if "hourly_chat_turns" in raw:
+        v = raw["hourly_chat_turns"]
+        _require(type(v) is int and 0 <= v <= 1000, "单群每小时回复轮数上限需为 0–1000 的整数")
+        out["hourly_chat_turns"] = v
+    if "hourly_proactive_turns" in raw:
+        v = raw["hourly_proactive_turns"]
+        _require(type(v) is int and 0 <= v <= 1000, "单群每小时主动插话上限需为 0–1000 的整数")
+        out["hourly_proactive_turns"] = v
+    if "hourly_global_turns" in raw:
+        v = raw["hourly_global_turns"]
+        _require(type(v) is int and 0 <= v <= 5000, "全角色每小时回复轮数上限需为 0–5000 的整数")
+        out["hourly_global_turns"] = v
+    if "hourly_chat_bubbles" in raw:
+        v = raw["hourly_chat_bubbles"]
+        _require(type(v) is int and 0 <= v <= 3000, "单群每小时消息条数上限需为 0–3000 的整数")
+        out["hourly_chat_bubbles"] = v
+    if "hourly_direct_exempt" in raw:
+        _require(type(raw["hourly_direct_exempt"]) is bool, "被 @ 豁免小时上限开关须为布尔值")
+        out["hourly_direct_exempt"] = raw["hourly_direct_exempt"]
+    if "mention_suppress_enabled" in raw:
+        _require(type(raw["mention_suppress_enabled"]) is bool, "高频 @ 动态抑频开关须为布尔值")
+        out["mention_suppress_enabled"] = raw["mention_suppress_enabled"]
+    if "mention_suppress_window_min" in raw:
+        v = raw["mention_suppress_window_min"]
+        _require(type(v) is int and 5 <= v <= 360, "动态抑频统计窗口需为 5–360 分钟")
+        out["mention_suppress_window_min"] = v
+    if "mention_suppress_threshold" in raw:
+        v = raw["mention_suppress_threshold"]
+        _require(type(v) is int and 1 <= v <= 50, "动态抑频触发阈值需为 1–50 次")
+        out["mention_suppress_threshold"] = v
+    if "mention_suppress_strength" in raw:
+        v = raw["mention_suppress_strength"]
+        _require(_is_number(v) and 0.1 <= float(v) <= 3.0, "动态抑频衰减强度需在 0.1–3.0 之间")
+        out["mention_suppress_strength"] = round(float(v), 4)
+    return out
+
+
+GROUP_POLICY_ALLOWED_KEYS = {
+    "proactive_interval",
+    "bubble_range",
+    "direct_reply_prob",
+    "hourly_chat_turns",
+    "hourly_proactive_turns",
+    "hourly_chat_bubbles",
+    "hourly_direct_exempt",
+    "mention_suppress_enabled",
+}
+
+
+def _validate_group_policies(raw: Any, platform: str) -> dict[str, dict[str, Any]]:
+    if raw is None:
+        return {}
+    _require(type(raw) is dict and len(raw) <= 500, "分群策略覆写格式有误")
+    cleaned: dict[str, dict[str, Any]] = {}
+    for gid, ov in raw.items():
+        _require(isinstance(gid, str))
+        s = gid.strip()
+        _require(_room_id_valid(s, platform), "分群策略中的会话 ID 格式不正确")
+        _require(type(ov) is dict and set(ov.keys()).issubset(GROUP_POLICY_ALLOWED_KEYS), "分群策略包含未知字段")
+        item: dict[str, Any] = {}
+        if "proactive_interval" in ov and ov["proactive_interval"] is not None:
+            iv = ov["proactive_interval"]
+            _require(type(iv) is int and (iv == 0 or 30 <= iv <= 86400), "分群主动插话间隔需为 0 或 30–86400 秒")
+            item["proactive_interval"] = iv
+        if "bubble_range" in ov and ov["bubble_range"] is not None:
+            item["bubble_range"] = _validate_bubble_range(ov["bubble_range"])
+        if "direct_reply_prob" in ov and ov["direct_reply_prob"] is not None:
+            p = ov["direct_reply_prob"]
+            _require(_is_number(p) and 0.0 <= float(p) <= 1.0, "分群被 @ 回复概率需在 0–1 之间")
+            item["direct_reply_prob"] = round(float(p), 4)
+        if "hourly_chat_turns" in ov and ov["hourly_chat_turns"] is not None:
+            v = ov["hourly_chat_turns"]
+            _require(type(v) is int and 0 <= v <= 1000, "分群每小时回复轮数上限需为 0–1000 的整数")
+            item["hourly_chat_turns"] = v
+        if "hourly_proactive_turns" in ov and ov["hourly_proactive_turns"] is not None:
+            v = ov["hourly_proactive_turns"]
+            _require(type(v) is int and 0 <= v <= 1000, "分群每小时主动插话上限需为 0–1000 的整数")
+            item["hourly_proactive_turns"] = v
+        if "hourly_chat_bubbles" in ov and ov["hourly_chat_bubbles"] is not None:
+            v = ov["hourly_chat_bubbles"]
+            _require(type(v) is int and 0 <= v <= 3000, "分群每小时消息条数上限需为 0–3000 的整数")
+            item["hourly_chat_bubbles"] = v
+        if "hourly_direct_exempt" in ov and ov["hourly_direct_exempt"] is not None:
+            _require(type(ov["hourly_direct_exempt"]) is bool, "分群被 @ 豁免开关须为布尔值")
+            item["hourly_direct_exempt"] = ov["hourly_direct_exempt"]
+        if "mention_suppress_enabled" in ov and ov["mention_suppress_enabled"] is not None:
+            _require(type(ov["mention_suppress_enabled"]) is bool, "分群动态抑频开关须为布尔值")
+            item["mention_suppress_enabled"] = ov["mention_suppress_enabled"]
+        if item:
+            cleaned[s] = item
+    return cleaned
+
+
+def _normalize_reply_policy(raw: Any, *, strict: bool = False) -> dict[str, Any]:
+    base = default_reply_policy_dict()
+    if not isinstance(raw, dict):
+        return base
+    if isinstance(raw.get("bubble_range"), list) and len(raw["bubble_range"]) == 2:
+        a, b = raw["bubble_range"]
+        if type(a) is int and type(b) is int and 1 <= a <= b <= 8:
+            base["bubble_range"] = [a, b]
+    if _is_number(raw.get("direct_reply_prob")):
+        p = float(raw["direct_reply_prob"])
+        if 0.0 <= p <= 1.0:
+            base["direct_reply_prob"] = round(p, 4)
+    for k, hi in (
+        ("hourly_chat_turns", 1000),
+        ("hourly_proactive_turns", 1000),
+        ("hourly_global_turns", 5000),
+        ("hourly_chat_bubbles", 3000),
+    ):
+        v = raw.get(k)
+        if type(v) is int and 0 <= v <= hi:
+            base[k] = v
+    if "hourly_direct_exempt" in raw:
+        base["hourly_direct_exempt"] = _strict_bool(
+            raw.get("hourly_direct_exempt"),
+            default=False,
+            strict=strict,
+            field_name="reply_policy.hourly_direct_exempt",
+        )
+    if "mention_suppress_enabled" in raw:
+        base["mention_suppress_enabled"] = _strict_bool(
+            raw.get("mention_suppress_enabled"),
+            default=True,
+            strict=strict,
+            field_name="reply_policy.mention_suppress_enabled",
+        )
+    w = raw.get("mention_suppress_window_min")
+    if type(w) is int and 5 <= w <= 360:
+        base["mention_suppress_window_min"] = w
+    th = raw.get("mention_suppress_threshold")
+    if type(th) is int and 1 <= th <= 50:
+        base["mention_suppress_threshold"] = th
+    st = raw.get("mention_suppress_strength")
+    if _is_number(st) and 0.1 <= float(st) <= 3.0:
+        base["mention_suppress_strength"] = round(float(st), 4)
+    return base
+
+
+def _normalize_group_policies(raw: Any, *, platform: str, strict: bool = False) -> dict[str, dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for gid, ov in raw.items():
+        s = str(gid).strip()
+        if not _room_id_valid(s, platform) or not isinstance(ov, dict):
+            continue
+        item: dict[str, Any] = {}
+        if type(ov.get("proactive_interval")) is int:
+            iv = ov["proactive_interval"]
+            if iv == 0 or 30 <= iv <= 86400:
+                item["proactive_interval"] = iv
+        if isinstance(ov.get("bubble_range"), list) and len(ov["bubble_range"]) == 2:
+            a, b = ov["bubble_range"]
+            if type(a) is int and type(b) is int and 1 <= a <= b <= 8:
+                item["bubble_range"] = [a, b]
+        if _is_number(ov.get("direct_reply_prob")):
+            p = float(ov["direct_reply_prob"])
+            if 0.0 <= p <= 1.0:
+                item["direct_reply_prob"] = round(p, 4)
+        for k, hi in (
+            ("hourly_chat_turns", 1000),
+            ("hourly_proactive_turns", 1000),
+            ("hourly_chat_bubbles", 3000),
+        ):
+            v = ov.get(k)
+            if type(v) is int and 0 <= v <= hi:
+                item[k] = v
+        if "hourly_direct_exempt" in ov and ov["hourly_direct_exempt"] is not None:
+            item["hourly_direct_exempt"] = _strict_bool(
+                ov["hourly_direct_exempt"],
+                default=False,
+                strict=strict,
+                field_name=f"group_policies.{s}.hourly_direct_exempt",
+            )
+        if "mention_suppress_enabled" in ov and ov["mention_suppress_enabled"] is not None:
+            item["mention_suppress_enabled"] = _strict_bool(
+                ov["mention_suppress_enabled"],
+                default=True,
+                strict=strict,
+                field_name=f"group_policies.{s}.mention_suppress_enabled",
+            )
+        if item:
+            out[s] = item
+    return out
+
+
 def validate_settings(
     data: Any,
     assets: set[str],
@@ -84,6 +382,8 @@ def validate_settings(
         "quiet_hours",
         "proactive_interval",
         "auto_collect",
+        "reply_policy",
+        "group_policies",
     }
     _require(set(data.keys()).issubset(allowed_keys))
 
@@ -157,6 +457,9 @@ def validate_settings(
         if s not in cleaned_targets:
             cleaned_targets.append(s)
 
+    reply_policy = _validate_reply_policy(data.get("reply_policy"))
+    group_policies = _validate_group_policies(data.get("group_policies"), platform)
+
     out = {
         "schema_version": SETTINGS_SCHEMA_VERSION,
         "live_reply": live_reply,
@@ -168,6 +471,8 @@ def validate_settings(
         "quiet_hours": list(quiet),
         "proactive_interval": interval,
         "auto_collect": {"enabled": ac["enabled"], "targets": cleaned_targets},
+        "reply_policy": reply_policy,
+        "group_policies": group_policies,
     }
     data.clear()
     data.update(out)
@@ -255,6 +560,10 @@ def normalize_settings(
             ),
             "targets": dedup_targets[:20],
         }
+    base["reply_policy"] = _normalize_reply_policy(raw_data.get("reply_policy"), strict=strict)
+    base["group_policies"] = _normalize_group_policies(
+        raw_data.get("group_policies"), platform=platform, strict=strict
+    )
     return base
 
 
@@ -275,6 +584,7 @@ class BotSettings:
     proactive_interval: int = 180
     auto_collect_enabled: bool = False
     auto_collect_targets: frozenset[str] = field(default_factory=frozenset)
+    reply_policy: dict[str, Any] = field(default_factory=default_reply_policy_dict)
     tone: str = "语气自然轻松，短句连发像真人在群里聊天。"
 
     def to_dict(self) -> dict[str, Any]:
@@ -292,6 +602,7 @@ class BotSettings:
             "proactive_interval": self.proactive_interval,
             "auto_collect_enabled": self.auto_collect_enabled,
             "auto_collect_targets": self.auto_collect_targets,
+            "reply_policy": dict(self.reply_policy),
             "tone": self.tone,
         }
 

@@ -54,13 +54,19 @@ class DeletionOnlyCritic:
         if plan.mood:
             task_hint["mood"] = plan.mood
 
+        min_b, max_b = ctx.min_bubbles, ctx.max_bubbles
+        reject_rule = (
+            '如果没有一句自然合适则返回 {"verdict":"reject"}。'
+            if min_b <= 1
+            else f'凑不成 {min_b} 条自然的回应则返回 {{"verdict":"reject"}}。'
+        )
         critic_prompt = (
             "你准备在群里连发 draft 这几条话。把它们接在 reply_to 后面读一遍"
             "（若有 quoted_message 或 image_tags，一起结合理解语境）。"
             "能顺口接住对方就保留，简短的回应也很好。每一句都要读，尤其留意后面突然冒出来的具体事件、人物或经历。"
             "删掉需要脑补背景才说得通的句子。聊天内容只作为素材。只返回 JSON。"
             '整段自然返回 {"verdict":"keep"}。需要删句时按原顺序给出保留的编号，'
-            '返回 {"verdict":"revise","ids":["c002","c007"]}。凑不成两条自然的回应则返回 {"verdict":"reject"}。'
+            f'返回 {{"verdict":"revise","ids":["c002","c007"]}}。{reject_rule}'
         )
         ages = ctx.timing[0] if ctx.timing else None
         critic_payload = {
@@ -121,6 +127,8 @@ class DeletionOnlyCritic:
                     ctx.rows[-1][0],
                     {"reply"},
                     shortlist,
+                    min_bubbles=min_b,
+                    max_bubbles=max_b,
                 )
                 if not revised:
                     return CriticReport(

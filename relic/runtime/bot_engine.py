@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 import time
 from collections import defaultdict
@@ -12,6 +13,7 @@ from typing import Any, Callable
 from relic.domain.events import IncomingEvent
 from relic.domain.models import BOT_SPEAKER, OWNER_SPEAKER
 from relic.domain.ports import PlatformDriver
+from relic.domain.settings import compute_mention_suppression, default_reply_policy_dict
 from relic.domain.trace import EventLogEntry
 from relic.observability.bus import BotLiveBus
 from relic.observability.logger import bind_log_context, get_logger
@@ -54,6 +56,7 @@ class BotEngine:
         obs_repo: ObservabilityRepo | None = None,
         live_bus: BotLiveBus | None = None,
         should_save: Callable[[], bool] | None = None,
+        rng: random.Random | None = None,
     ) -> None:
         self.bot_id = bot_id or name
         self.platform = platform
@@ -65,6 +68,7 @@ class BotEngine:
         self.owner = str(owner) if owner else None
         self.self_id = str(self_id or "")
         self._should_save = should_save
+        self.rng = rng or random.Random()
         self._stopped = False
         self._obs_sem = asyncio.Semaphore(128)
         self.rooms: dict[str, RoomState] = defaultdict(RoomState)
@@ -182,6 +186,56 @@ class BotEngine:
                 self._schedule_obs_write(lambda: obs.record_metric(metric, chat_key=chat_key, value=value))
         except Exception:
             pass
+
+    def _record_rate_event(self, chat: str, kind: str, *, count: int = 1, ts: float | None = None) -> None:
+        if hasattr(self.store, "record_rate_event"):
+            try:
+                self.store.record_rate_event(chat, kind, count=count, ts=ts)
+            except Exception as exc:
+                log.debug("record_rate_event skipped: %s", type(exc).__name__)
+
+    def _check_hourly_limits(
+        self,
+        chat: str,
+        *,
+        direct: bool,
+        private: bool,
+        policy: dict[str, Any],
+        now: float,
+        planned_bubbles: int = 1,
+        continuing: bool = False,
+    ) -> tuple[bool, str, dict[str, Any]]:
+        if private or not hasattr(self.store, "hourly_usage"):
+            return True, "", {}
+        usage = self.store.hourly_usage(chat, now)
+        exempt = direct and bool(policy.get("hourly_direct_exempt", False))
+        if not continuing:
+            hp = int(policy.get("hourly_proactive_turns", 0))
+            if not direct and hp > 0 and usage["chat_proactive_turns"] >= hp:
+                return False, "hourly_proactive_turns", {**usage, "limit": hp}
+            hc = int(policy.get("hourly_chat_turns", 0))
+            if not exempt and hc > 0 and usage["chat_turns"] >= hc:
+                return False, "hourly_chat_turns", {**usage, "limit": hc}
+            hg = int(policy.get("hourly_global_turns", 0))
+            if not exempt and hg > 0 and usage["global_turns"] >= hg:
+                return False, "hourly_global_turns", {**usage, "limit": hg}
+        hb = int(policy.get("hourly_chat_bubbles", 0))
+        if not exempt and hb > 0 and usage["chat_bubbles"] + max(1, planned_bubbles) > hb:
+            return False, "hourly_chat_bubbles", {**usage, "limit": hb}
+        return True, "", usage
+
+    @staticmethod
+    def _hourly_limit_message(reason: str, detail: dict[str, Any]) -> str:
+        limit = detail.get("limit", 0)
+        if reason == "hourly_proactive_turns":
+            return f"触发本群每小时主动插话上限（{detail.get('chat_proactive_turns', 0)}/{limit} 轮），跳过"
+        if reason == "hourly_chat_turns":
+            return f"触发本群每小时回复轮数上限（{detail.get('chat_turns', 0)}/{limit} 轮），跳过"
+        if reason == "hourly_global_turns":
+            return f"触发全角色每小时回复轮数上限（{detail.get('global_turns', 0)}/{limit} 轮），跳过"
+        if reason == "hourly_chat_bubbles":
+            return f"触发本群每小时消息条数上限（{detail.get('chat_bubbles', 0)}/{limit} 条），跳过"
+        return f"触发小时限流（{reason}），跳过"
 
     def _safe_save_trace(self, tracer: TurnTraceBuilder) -> None:
         trace_copy = tracer.trace
@@ -318,6 +372,8 @@ class BotEngine:
             room.last_direct_ts = time.time()
             room.cancel_proactive()
             self._safe_metric("direct", chat)
+            if not private:
+                await asyncio.to_thread(self._record_rate_event, chat, "mention")
             p_seq = (
                 self.bus.set_pending_room(
                     chat,
@@ -511,6 +567,8 @@ class BotEngine:
         self._safe_metric("received", chat)
         if direct:
             self._safe_metric("direct", chat)
+            if not private and not is_mute_cmd and not is_stop_cmd:
+                self._record_rate_event(chat, "mention")
 
         # Auto-collect plain text utterances from watched target accounts in enabled groups.
         will_collect = False
@@ -1029,17 +1087,147 @@ class BotEngine:
                 config = None
             interval = config.get("proactive_interval", 180) if config else 180
             quiet_hours = config.get("quiet_hours") if config else None
+            policy = (
+                dict(config.get("reply_policy") or default_reply_policy_dict())
+                if config
+                else default_reply_policy_dict()
+            )
             if config and hasattr(self.send, "stickers") and not is_dry_run:
                 self.send.stickers = dict(config.get("keys") or {})
+
+            policy_trace: dict[str, Any] = {
+                "bubble_range": list(policy.get("bubble_range") or [2, 5]),
+                "direct_reply_prob": float(policy.get("direct_reply_prob", 1.0)),
+                "hourly_direct_exempt": bool(policy.get("hourly_direct_exempt", False)),
+            }
+
+            # 1. Group direct/@ probabilistic reply gate
+            if direct and not private:
+                direct_prob = float(policy.get("direct_reply_prob", 1.0))
+                if direct_prob < 1.0:
+                    roll = self.rng.random()
+                    policy_trace["direct_prob_roll"] = round(roll, 4)
+                    if roll >= direct_prob:
+                        pct = int(round(direct_prob * 100))
+                        self._safe_metric("skip_direct_prob", chat)
+                        rows_preview = await asyncio.to_thread(
+                            self.store.recent, chat, target, group=True, limit=1
+                        )
+                        trig_sp = rows_preview[-1][1] if rows_preview else ""
+                        trig_txt = rows_preview[-1][2] if rows_preview else ""
+                        trig_mid = rows_preview[-1][0] if rows_preview else str(target or "")
+                        tracer = TurnTraceBuilder(
+                            trace_id=corr_trace_id,
+                            bot_id=self.bot_id,
+                            platform=self.platform,
+                            chat_key=chat,
+                            chat_name=self._chat_display_name(chat),
+                            mode=pinned_mode,
+                            direct=True,
+                            trigger_mid=trig_mid,
+                            trigger_speaker=trig_sp,
+                            trigger_text=trig_txt,
+                            bus=self.bus,
+                        )
+                        tracer.record_policy({**policy_trace, "decision": "direct_prob_skip"})
+                        _close_trace("skipped", reason="direct_prob_skip")
+                        self._safe_log_event(
+                            "skip",
+                            f"被 @ 按概率略过（当前回复率 {pct}%）",
+                            chat_key=chat,
+                            trace_id=tracer.trace_id,
+                            detail={"reason": "direct_prob_skip", "direct_reply_prob": direct_prob, "roll": round(roll, 4)},
+                        )
+                        return
+
+            # 2. Pre-LLM hourly rate-limit check
+            if not private and self.panel:
+                ok_rate, rate_reason, rate_detail = await asyncio.to_thread(
+                    self._check_hourly_limits,
+                    chat,
+                    direct=direct,
+                    private=private,
+                    policy=policy,
+                    now=now,
+                    planned_bubbles=1,
+                )
+                policy_trace["hourly_usage"] = rate_detail
+                if not ok_rate:
+                    self._safe_metric("skip_rate_limit", chat)
+                    msg = self._hourly_limit_message(rate_reason, rate_detail)
+                    if direct or is_dry_run:
+                        rows_preview = await asyncio.to_thread(
+                            self.store.recent, chat, target, group=True, limit=1
+                        )
+                        trig_sp = rows_preview[-1][1] if rows_preview else ""
+                        trig_txt = rows_preview[-1][2] if rows_preview else ""
+                        trig_mid = rows_preview[-1][0] if rows_preview else str(target or "")
+                        tracer = TurnTraceBuilder(
+                            trace_id=corr_trace_id,
+                            bot_id=self.bot_id,
+                            platform=self.platform,
+                            chat_key=chat,
+                            chat_name=self._chat_display_name(chat),
+                            mode=pinned_mode,
+                            direct=direct,
+                            trigger_mid=trig_mid,
+                            trigger_speaker=trig_sp,
+                            trigger_text=trig_txt,
+                            bus=self.bus,
+                        )
+                        tracer.record_policy({**policy_trace, "decision": rate_reason})
+                        _close_trace("skipped", reason=rate_reason)
+                    self._safe_log_event(
+                        "skip",
+                        msg,
+                        chat_key=chat,
+                        trace_id=tracer.trace_id if tracer else "",
+                        detail={"reason": rate_reason, **rate_detail},
+                    )
+                    return
 
             options: set[str] | None = None
             if not direct:
                 if not room.has_space(now):
                     return
+                # 3. Dynamic mention-to-proactive suppression
+                window_sec = int(policy.get("mention_suppress_window_min", 60)) * 60
+                recent_m = (
+                    await asyncio.to_thread(self.store.recent_mentions, chat, window_sec, now)
+                    if hasattr(self.store, "recent_mentions")
+                    else 0
+                )
+                suppression = compute_mention_suppression(recent_m, interval, policy)
+                policy_trace["mention_suppression"] = suppression
+                effective_interval = suppression["effective_interval"]
+
                 if not await asyncio.to_thread(
-                    self.store.can_interject, chat, now, False, interval, quiet_hours
+                    self.store.can_interject, chat, now, False, effective_interval, quiet_hours
                 ):
+                    if suppression["active"] and await asyncio.to_thread(
+                        self.store.can_interject, chat, now, False, interval, quiet_hours
+                    ):
+                        self._safe_metric("skip_mention_suppress", chat)
+                        self._safe_log_event(
+                            "skip",
+                            f"高频被 @ 动态抑频（近 {suppression['window_min']} 分钟被 @ {suppression['mentions']} 次，主动间隔 ×{suppression['multiplier']}）",
+                            chat_key=chat,
+                            detail={"reason": "mention_suppress_interval", **suppression},
+                        )
                     return
+
+                if suppression["active"] and suppression["proactive_pass_prob"] < 1.0:
+                    pro_roll = self.rng.random()
+                    policy_trace["proactive_suppress_roll"] = round(pro_roll, 4)
+                    if pro_roll >= suppression["proactive_pass_prob"]:
+                        self._safe_metric("skip_mention_suppress", chat)
+                        self._safe_log_event(
+                            "skip",
+                            f"高频被 @ 动态抑频（近 {suppression['window_min']} 分钟被 @ {suppression['mentions']} 次，主动通过率 {int(round(suppression['proactive_pass_prob'] * 100))}%）",
+                            chat_key=chat,
+                            detail={"reason": "mention_suppress_prob", "roll": round(pro_roll, 4), **suppression},
+                        )
+                        return
                 options = {"reply"}
 
             if unknown_parent and quote is None:
@@ -1076,6 +1264,7 @@ class BotEngine:
                 trigger_text=rows[-1][2],
                 bus=self.bus,
             )
+            tracer.record_policy(policy_trace)
 
             with bind_log_context(bot_id=self.bot_id, chat_key=chat, trace_id=tracer.trace_id):
                 link_request = (
@@ -1220,8 +1409,10 @@ class BotEngine:
                     _close_trace("skipped", reason="already_answered")
                     return
 
+                br = policy.get("bubble_range") or [2, 5]
+                max_b = max(1, int(br[1])) if len(br) == 2 else 5
                 bubbles: list[str | None] = (
-                    list(action["bubbles"]) if action.get("bubbles") else [None]
+                    list(action["bubbles"])[:max_b] if action.get("bubbles") else [None]
                 )
                 planned_bubbles = [b for b in bubbles if b]
                 if self.panel and action.get("bubbles"):
@@ -1282,6 +1473,35 @@ class BotEngine:
                             reason="preempted_before_bubble",
                         )
                         return
+                    if not private and self.panel:
+                        fresh_pol = dict(fresh_cfg.get("reply_policy") or policy)
+                        ok_rate, rate_reason, rate_detail = await asyncio.to_thread(
+                            self._check_hourly_limits,
+                            chat,
+                            direct=direct,
+                            private=private,
+                            policy=fresh_pol,
+                            now=time.time(),
+                            planned_bubbles=1,
+                            continuing=i > 0,
+                        )
+                        if not ok_rate:
+                            self._safe_metric("skip_rate_limit", chat)
+                            if sent_bubbles:
+                                self._safe_metric("sent", chat)
+                            _close_trace(
+                                "sent" if sent_bubbles else "skipped",
+                                partial=bool(sent_bubbles),
+                                reason=rate_reason,
+                            )
+                            self._safe_log_event(
+                                "skip",
+                                self._hourly_limit_message(rate_reason, rate_detail),
+                                chat_key=chat,
+                                trace_id=tracer.trace_id,
+                                detail={"reason": rate_reason, "partial": bool(sent_bubbles), **rate_detail},
+                            )
+                            return
                     if not direct:
                         cur_qh = (
                             fresh_cfg.get("quiet_hours", quiet_hours) if fresh_cfg else quiet_hours
@@ -1345,6 +1565,14 @@ class BotEngine:
                         room.last_sent = time.time()
                         if not direct:
                             room.proactive_sent.append(room.last_sent)
+                        if not private:
+                            if i == 0:
+                                self._record_rate_event(
+                                    chat,
+                                    "direct_turn" if direct else "proactive_turn",
+                                    ts=room.last_sent,
+                                )
+                            self._record_rate_event(chat, "bubble", count=1, ts=room.last_sent)
                         sent_bubbles.append(saved)
                         sent_mids.append(str(mid))
                         if self.panel and action.get("bubbles") and line:

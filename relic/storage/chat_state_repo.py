@@ -318,10 +318,28 @@ def _mig_v3_repair_columns_and_private_group_collision(db: sqlite3.Connection) -
     )
 
 
+def _mig_v4_rate_events_ledger(db: sqlite3.Connection) -> None:
+    exec_ddl_statements(
+        db,
+        """
+        CREATE TABLE IF NOT EXISTS rate_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 1,
+            ts REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rate_events_kind_ts ON rate_events(kind, ts);
+        CREATE INDEX IF NOT EXISTS idx_rate_events_chat_kind_ts ON rate_events(chat, kind, ts);
+        """
+    )
+
+
 STATE_DB_MIGRATIONS = [
     Migration(1, "composite_chat_messages_and_media", _mig_v1_chat_messages_and_media),
     Migration(2, "observability_events_traces_telemetry", _mig_v2_observability_tables),
     Migration(3, "repair_columns_and_private_group_collision", _mig_v3_repair_columns_and_private_group_collision),
+    Migration(4, "rate_events_ledger", _mig_v4_rate_events_ledger),
 ]
 
 
@@ -698,6 +716,124 @@ class ChatStateRepo:
                 "SELECT 1 FROM messages WHERE chat=? AND proactive=1 AND ts>? AND reaction_to IS NULL LIMIT 1",
                 (str(chat), now - interval),
             ).fetchone()
+
+    # ---- Hourly rate-limit & mention-suppression ledger ----
+    def record_rate_event(
+        self,
+        chat: str,
+        kind: str,
+        *,
+        count: int = 1,
+        ts: float | None = None,
+    ) -> None:
+        stamp = float(ts) if ts is not None else time.time()
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO rate_events(chat, kind, count, ts) VALUES (?, ?, ?, ?)",
+                (str(chat), str(kind), max(1, int(count)), stamp),
+            )
+            # Keep 24h rolling window in rate_events to avoid unbounded growth
+            self.db.execute("DELETE FROM rate_events WHERE ts < ?", (stamp - 86400.0,))
+
+    def hourly_usage(self, chat: str, now: float | None = None) -> dict[str, int]:
+        cutoff = (float(now) if now is not None else time.time()) - 3600.0
+        chat_str = str(chat)
+        with self._lock:
+            chat_turns = int(
+                self.db.execute(
+                    "SELECT COALESCE(SUM(count), 0) FROM rate_events "
+                    "WHERE chat=? AND kind IN ('direct_turn', 'proactive_turn') AND ts > ?",
+                    (chat_str, cutoff),
+                ).fetchone()[0]
+            )
+            chat_proactive_turns = int(
+                self.db.execute(
+                    "SELECT COALESCE(SUM(count), 0) FROM rate_events "
+                    "WHERE chat=? AND kind='proactive_turn' AND ts > ?",
+                    (chat_str, cutoff),
+                ).fetchone()[0]
+            )
+            global_turns = int(
+                self.db.execute(
+                    "SELECT COALESCE(SUM(count), 0) FROM rate_events "
+                    "WHERE kind IN ('direct_turn', 'proactive_turn') AND ts > ?",
+                    (cutoff,),
+                ).fetchone()[0]
+            )
+            chat_bubbles = int(
+                self.db.execute(
+                    "SELECT COALESCE(SUM(count), 0) FROM rate_events "
+                    "WHERE chat=? AND kind='bubble' AND ts > ?",
+                    (chat_str, cutoff),
+                ).fetchone()[0]
+            )
+        return {
+            "chat_turns": chat_turns,
+            "chat_proactive_turns": chat_proactive_turns,
+            "global_turns": global_turns,
+            "chat_bubbles": chat_bubbles,
+        }
+
+    def recent_mentions(self, chat: str, window_sec: int, now: float | None = None) -> int:
+        cutoff = (float(now) if now is not None else time.time()) - max(60, int(window_sec))
+        with self._lock:
+            return int(
+                self.db.execute(
+                    "SELECT COALESCE(SUM(count), 0) FROM rate_events "
+                    "WHERE chat=? AND kind='mention' AND ts > ?",
+                    (str(chat), cutoff),
+                ).fetchone()[0]
+            )
+
+    def rate_snapshot(
+        self,
+        *,
+        mention_window_sec: int = 3600,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        ts_now = float(now) if now is not None else time.time()
+        hour_cut = ts_now - 3600.0
+        mention_cut = ts_now - max(60, int(mention_window_sec))
+        with self._lock:
+            global_turns = int(
+                self.db.execute(
+                    "SELECT COALESCE(SUM(count), 0) FROM rate_events "
+                    "WHERE kind IN ('direct_turn', 'proactive_turn') AND ts > ?",
+                    (hour_cut,),
+                ).fetchone()[0]
+            )
+            rows = self.db.execute(
+                "SELECT chat, kind, COALESCE(SUM(count), 0) FROM rate_events "
+                "WHERE kind IN ('direct_turn', 'proactive_turn', 'bubble') AND ts > ? "
+                "GROUP BY chat, kind",
+                (hour_cut,),
+            ).fetchall()
+            mention_rows = self.db.execute(
+                "SELECT chat, COALESCE(SUM(count), 0) FROM rate_events "
+                "WHERE kind='mention' AND ts > ? GROUP BY chat",
+                (mention_cut,),
+            ).fetchall()
+        by_chat: dict[str, dict[str, int]] = {}
+        for c, kind, cnt in rows:
+            entry = by_chat.setdefault(
+                str(c),
+                {"chat_turns": 0, "chat_proactive_turns": 0, "chat_bubbles": 0, "recent_mentions": 0},
+            )
+            n = int(cnt)
+            if kind == "direct_turn":
+                entry["chat_turns"] += n
+            elif kind == "proactive_turn":
+                entry["chat_turns"] += n
+                entry["chat_proactive_turns"] += n
+            elif kind == "bubble":
+                entry["chat_bubbles"] += n
+        for c, cnt in mention_rows:
+            entry = by_chat.setdefault(
+                str(c),
+                {"chat_turns": 0, "chat_proactive_turns": 0, "chat_bubbles": 0, "recent_mentions": 0},
+            )
+            entry["recent_mentions"] = int(cnt)
+        return {"global_turns": global_turns, "by_chat": by_chat}
 
 
 Store = ChatStateRepo

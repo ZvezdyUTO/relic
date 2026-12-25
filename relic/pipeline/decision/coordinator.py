@@ -152,6 +152,12 @@ class CharacterEngine:
         plan: RetrievalPlan | None = None,
     ) -> tuple[dict[str, Any], DraftDecision, CriticReport]:
         resolved_options = {"reply"} if direct else (set(options or ()) & {"reply"})
+        pol = config.get("reply_policy") if isinstance(config.get("reply_policy"), dict) else {}
+        br = pol.get("bubble_range")
+        if isinstance(br, (list, tuple)) and len(br) == 2:
+            min_b, max_b = int(br[0]), int(br[1])
+        else:
+            min_b, max_b = 2, 5
         ctx = TurnContext(
             bot_id=bot_id,
             bot_name=self.name,
@@ -168,6 +174,8 @@ class CharacterEngine:
             cooling=set(config.get("cooling") or ()),
             options=resolved_options,
             enable_critic=bool(config.get("enable_critic", True)),
+            min_bubbles=min_b,
+            max_bubbles=max_b,
         )
         eff_plan = plan or RetrievalPlan(
             reply_intent=str(config.get("reply_intent") or ""),
