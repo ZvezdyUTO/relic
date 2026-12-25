@@ -125,6 +125,27 @@ def cli_migrate(data_dir: Path, *, offline_dirs: list[str] | None = None) -> Non
             lock_fh.close()  # type: ignore[attr-defined]
 
 
+def _resolve_server_target() -> tuple[int, str]:
+    port = int(env_first("RELIC_PORT", "TUNER_PORT", default="18785"))
+    origin = env_first("RELIC_ORIGIN", "TUNER_ORIGIN", default=f"http://127.0.0.1:{port}").rstrip("/")
+    if not (
+        origin == f"http://127.0.0.1:{port}"
+        or re.fullmatch(r"https://[a-zA-Z0-9.-]+(:\d+)?", origin)
+    ):
+        sys.exit("RELIC_ORIGIN 应为不含路径的独立 HTTPS 域名")
+    return port, origin
+
+
+def create_reload_app() -> object:
+    """ASGI app factory for `relic run --reload` worker processes."""
+    os.umask(0o077)
+    configure_logging()
+    load_dotenv(ROOT / ".env", interpolate=False)
+    _, origin = _resolve_server_target()
+    reg = RegistryRepo(ROOT / "data")
+    return create_app(reg, origin)
+
+
 def main(argv: list[str] | None = None) -> None:
     os.umask(0o077)
     configure_logging()
@@ -137,6 +158,11 @@ def main(argv: list[str] | None = None) -> None:
 
     p_run = sub.add_parser("run", help="启动 Relic 管理台与所有已启用角色")
     p_run.add_argument("--no-open", action="store_true", help="只打印地址，不自动打开浏览器")
+    p_run.add_argument(
+        "--reload",
+        action="store_true",
+        help="监听 relic/ 源码变更并在代码更新时自动重载服务",
+    )
 
     sub.add_parser("test", help="运行离线单元测试套件")
 
@@ -183,13 +209,7 @@ def main(argv: list[str] | None = None) -> None:
         cli_migrate(target_data, offline_dirs=list(args.offline_dir or []))
         return
 
-    port = int(env_first("RELIC_PORT", "TUNER_PORT", default="18785"))
-    origin = env_first("RELIC_ORIGIN", "TUNER_ORIGIN", default=f"http://127.0.0.1:{port}").rstrip("/")
-    if not (
-        origin == f"http://127.0.0.1:{port}"
-        or re.fullmatch(r"https://[a-zA-Z0-9.-]+(:\d+)?", origin)
-    ):
-        sys.exit("RELIC_ORIGIN 应为不含路径的独立 HTTPS 域名")
+    port, origin = _resolve_server_target()
 
     if args.command == "import" and args.offline_dir:
         cli_import(
@@ -239,16 +259,31 @@ def main(argv: list[str] | None = None) -> None:
         conflict_msg=f"Relic 服务已在运行，直接打开 {origin}",
     )
     try:
-        reg = RegistryRepo(data_dir)
-        app = create_app(reg, origin)
-        print(f"Relic v3.0 已启动：{origin}")
+        reload_enabled = bool(getattr(args, "reload", False))
         if (
             sys.stdout.isatty()
             and not getattr(args, "no_open", False)
             and (sys.platform == "darwin" or os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
         ):
             webbrowser.open(origin)
-        uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+        if reload_enabled:
+            print(f"Relic v3.0 已启动（自动重载已开启）：{origin}")
+            uvicorn.run(
+                "relic.cli.main:create_reload_app",
+                factory=True,
+                host="127.0.0.1",
+                port=port,
+                log_level="warning",
+                reload=True,
+                reload_dirs=[str(ROOT / "relic")],
+                reload_delay=0.5,
+                timeout_graceful_shutdown=5,
+            )
+        else:
+            reg = RegistryRepo(data_dir)
+            app = create_app(reg, origin)
+            print(f"Relic v3.0 已启动：{origin}")
+            uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
     finally:
         fcntl.flock(server_lock, fcntl.LOCK_UN)  # type: ignore[arg-type]
         server_lock.close()  # type: ignore[attr-defined]
