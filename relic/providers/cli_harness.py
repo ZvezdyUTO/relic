@@ -4,20 +4,25 @@ Supported built-in presets (opt-in via RELIC_HARNESS_PRESET + RELIC_HARNESS_BIN 
 - `claude`: Claude Code CLI (`claude -p --output-format stream-json --verbose --model <model>`)
 - `codex`: OpenAI Codex CLI (`codex exec --model <model> -`)
 - `gemini`: Gemini CLI (`gemini --model <model> --output-format json`)
-- `stream_json`: Generic NDJSON stream-json CLI reading plain-text prompt from stdin
+- `stream_json`: Generic NDJSON stream-json CLI (supports both `oneshot` and `persistent` per-chat sessions)
 - `generic`: Any custom CLI command reading prompt from stdin and writing reply text to stdout
 """
 
 from __future__ import annotations
 
 import asyncio
+import collections
+import hashlib
 import json
+import math
 import os
 import re
 import shlex
 import shutil
 import tempfile
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Sequence
 
 _TOOL_EVENT_TYPES = frozenset(
@@ -39,6 +44,7 @@ _SAFE_STEP_TYPES = frozenset(
         "thinking",
         "reasoning",
         "status",
+        "checkpoint",
     }
 )
 _QUOTA_TEXT_RE = re.compile(
@@ -60,12 +66,13 @@ class HarnessQuotaError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class HarnessPreset:
-    """Descriptor building argv, stdin bytes, and optional session cleanup for a CLI harness."""
+    """Descriptor building argv and protocol metadata for a CLI harness."""
 
     preset_id: str
     default_bin: str
     protocol: str  # "stream_json" | "claude_stream_json" | "json_stdout" | "plain_stdout"
     build_argv: Callable[[str, str, float, list[str]], list[str]]
+    build_persistent_argv: Callable[[str, str, str, list[str]], list[str]] | None = None
     build_cleanup_argv: Callable[[str, str], list[str]] | None = None
 
 
@@ -88,6 +95,25 @@ def _build_stream_json_argv(
     return argv
 
 
+def _build_stream_json_persistent_argv(
+    binary: str, model: str, resume_id: str, extra: list[str]
+) -> list[str]:
+    argv = [
+        binary,
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--disable-slash-commands",
+    ]
+    if model:
+        argv.extend(["--model", model])
+    if resume_id:
+        argv.extend(["--resume", resume_id])
+    argv.extend(extra)
+    return argv
+
+
 def _build_claude_argv(
     binary: str, model: str, timeout: float, extra: list[str]
 ) -> list[str]:
@@ -95,6 +121,26 @@ def _build_claude_argv(
     argv = [binary, "-p", "--output-format", "stream-json", "--verbose"]
     if model:
         argv.extend(["--model", model])
+    argv.extend(extra)
+    return argv
+
+
+def _build_claude_persistent_argv(
+    binary: str, model: str, resume_id: str, extra: list[str]
+) -> list[str]:
+    argv = [
+        binary,
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ]
+    if model:
+        argv.extend(["--model", model])
+    if resume_id:
+        argv.extend(["--resume", resume_id])
     argv.extend(extra)
     return argv
 
@@ -139,12 +185,14 @@ DEFAULT_HARNESS_PRESETS: dict[str, HarnessPreset] = {
         default_bin="",
         protocol="stream_json",
         build_argv=_build_stream_json_argv,
+        build_persistent_argv=_build_stream_json_persistent_argv,
     ),
     "claude": HarnessPreset(
         preset_id="claude",
         default_bin="claude",
         protocol="claude_stream_json",
         build_argv=_build_claude_argv,
+        build_persistent_argv=_build_claude_persistent_argv,
     ),
     "codex": HarnessPreset(
         preset_id="codex",
@@ -167,8 +215,7 @@ DEFAULT_HARNESS_PRESETS: dict[str, HarnessPreset] = {
 }
 
 
-def format_messages_for_cli(messages: Sequence[dict[str, Any]]) -> str:
-    """Flatten OpenAI-style system/user messages into a single safe plain-text stdin prompt."""
+def _split_messages(messages: Sequence[dict[str, Any]]) -> tuple[str, str]:
     sys_parts: list[str] = []
     user_parts: list[str] = []
     for msg in messages:
@@ -180,14 +227,58 @@ def format_messages_for_cli(messages: Sequence[dict[str, Any]]) -> str:
             sys_parts.append(content)
         else:
             user_parts.append(content)
+    return "\n\n".join(sys_parts), "\n\n".join(user_parts)
 
+
+def _large_catalog_section(text: str) -> int:
+    # Some CLI transports truncate the tail of a single large input event.
+    if len(text.encode("utf-8")) < 180_000:
+        return -1
+    return text.find("\n\n【原话语料库（共 ")
+
+
+def system_prompt_digest(messages: Sequence[dict[str, Any]]) -> str:
+    """Stable digest of static system instructions + full corpus so persistent sessions recycle on corpus changes."""
+    sys_text, _ = _split_messages(messages)
+    if _large_catalog_section(sys_text) >= 0:
+        sys_text = "dialog-before-catalog-v1\n" + sys_text
+    return hashlib.sha256(sys_text.encode("utf-8")).hexdigest()[:16]
+
+
+def format_messages_for_cli(messages: Sequence[dict[str, Any]]) -> str:
+    """Flatten OpenAI-style system/user messages into a single safe plain-text prompt."""
+    sys_text, user_text = _split_messages(messages)
     # Always keep the first line fixed and non-slash so CLI harnesses never interpret it as a slash command.
     sections: list[str] = ["以下是需要你接话的任务与语料（请勿调用任何工具，直接按要求输出候选回复）："]
-    if sys_parts:
-        sections.append("\n\n".join(sys_parts))
-    if user_parts:
-        sections.append("\n\n".join(user_parts))
+    split = _large_catalog_section(sys_text)
+    if split >= 0 and user_text:
+        catalog = re.sub(r"(?m)^([0-9]+:) ", r"\1", sys_text[split:].strip())
+        sections.extend((sys_text[:split], user_text, "以上是本轮对话。下方仅为备选原话，不能当作新消息。", catalog))
+        return "\n\n".join(sections) + "\n"
+    if sys_text:
+        sections.append(sys_text)
+    if user_text:
+        sections.append(user_text)
     return "\n\n".join(sections) + "\n"
+
+
+def format_followup_for_cli(messages: Sequence[dict[str, Any]]) -> str:
+    """Format a compact follow-up user turn for an active persistent session whose system/corpus is already loaded."""
+    _, user_text = _split_messages(messages)
+    sections: list[str] = [
+        "以下是本群最新一轮对话（沿用前文已给出的全量原话库、表情包白名单、接话规则与输出格式，请勿调用任何工具，直接输出 3 个候选回复）："
+    ]
+    if user_text:
+        sections.append(user_text)
+    return "\n\n".join(sections) + "\n"
+
+
+def _encode_stream_user_event(prompt_text: str, *, protocol: str) -> bytes:
+    if protocol == "claude_stream_json":
+        payload = {"type": "user", "message": {"role": "user", "content": prompt_text}}
+    else:
+        payload = {"event": "user", "message": {"content": prompt_text}}
+    return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def _event_requests_tool(obj: dict[str, Any]) -> bool:
@@ -299,8 +390,185 @@ async def _terminate_process(proc: asyncio.subprocess.Process) -> None:
         pass
 
 
+def _load_session_store(store_path: Path | None) -> dict[str, dict[str, Any]]:
+    if store_path is None or not store_path.exists():
+        return {}
+    try:
+        raw = json.loads(store_path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_session_store_entry(
+    store_path: Path | None,
+    entry_key: str,
+    entry: dict[str, Any] | None,
+) -> None:
+    if store_path is None:
+        return
+    try:
+        data = _load_session_store(store_path)
+        if entry is None:
+            if entry_key not in data:
+                return
+            data.pop(entry_key, None)
+        else:
+            data[entry_key] = entry
+        store_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = store_path.with_suffix(".json.tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise
+        os.replace(str(tmp), str(store_path))
+    except Exception:
+        pass
+
+
+@dataclass
+class _PersistentHarnessSession:
+    """Long-lived per-(chat, model) NDJSON CLI worker keeping KV/prefix cache and group context warm."""
+
+    session_key: str
+    model: str
+    system_digest: str
+    protocol: str
+    proc: asyncio.subprocess.Process
+    tmpdir: tempfile.TemporaryDirectory[str]
+    store_path: Path | None = None
+    store_key: str = ""
+    conv_id: str = ""
+    turns: int = 0
+    resumed: bool = False
+    last_used: float = field(default_factory=time.monotonic)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    stderr_tail: collections.deque[str] = field(default_factory=lambda: collections.deque(maxlen=32))
+    stderr_task: asyncio.Task[None] | None = None
+    closed: bool = False
+
+    def start_stderr_drain(self) -> None:
+        if self.proc.stderr is None or self.stderr_task is not None:
+            return
+
+        async def _drain() -> None:
+            assert self.proc.stderr is not None
+            try:
+                while True:
+                    raw = await self.proc.stderr.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if line:
+                        self.stderr_tail.append(line[:240])
+            except Exception:
+                pass
+
+        try:
+            self.stderr_task = asyncio.get_running_loop().create_task(_drain())
+        except RuntimeError:
+            pass
+
+    def recent_stderr(self) -> str:
+        return " ".join(self.stderr_tail).strip()
+
+    def alive(self) -> bool:
+        return not self.closed and self.proc.returncode is None
+
+    async def send_turn(self, prompt_text: str, *, timeout: float) -> str:
+        if not self.alive() or self.proc.stdin is None or self.proc.stdout is None:
+            raise RuntimeError("persistent_session_closed")
+
+        deadline = time.monotonic() + max(0.5, float(timeout))
+        payload = _encode_stream_user_event(prompt_text, protocol=self.protocol)
+        self.proc.stdin.write(payload)
+        rem_write = deadline - time.monotonic()
+        if rem_write <= 0:
+            raise TimeoutError("persistent_session_write_timeout")
+        await asyncio.wait_for(self.proc.stdin.drain(), timeout=rem_write)
+
+        events: list[dict[str, Any]] = []
+
+        async def _read_until_result() -> None:
+            assert self.proc.stdout is not None
+            while True:
+                raw_line = await self.proc.stdout.readline()
+                if not raw_line:
+                    stderr_hint = self.recent_stderr()
+                    if stderr_hint and _QUOTA_TEXT_RE.search(stderr_hint):
+                        raise HarnessQuotaError(stderr_hint[:240])
+                    raise RuntimeError(stderr_hint[:240] or "persistent_session_eof")
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                if not self.conv_id and isinstance(obj.get("conversation_id"), str):
+                    self.conv_id = obj["conversation_id"]
+                if not self.conv_id and isinstance(obj.get("session_id"), str):
+                    self.conv_id = obj["session_id"]
+                if _event_requests_tool(obj):
+                    raise HarnessToolCallError("cli_harness_tool_call_rejected")
+                events.append(obj)
+                ev = str(obj.get("event") or obj.get("type") or "").strip().lower()
+                if ev == "result":
+                    break
+
+        rem_read = deadline - time.monotonic()
+        if rem_read <= 0:
+            raise TimeoutError("persistent_session_read_timeout")
+        await asyncio.wait_for(_read_until_result(), timeout=rem_read)
+
+        text, parsed_conv, err_text = _extract_stream_response(
+            events, protocol=self.protocol
+        )
+        if parsed_conv:
+            self.conv_id = parsed_conv
+        if err_text:
+            combined_err = " ".join(filter(None, (err_text, self.recent_stderr())))
+            if _QUOTA_TEXT_RE.search(combined_err):
+                raise HarnessQuotaError(combined_err[:240])
+            raise RuntimeError(err_text[:240])
+        if text and _QUOTA_TEXT_RE.search(text) and len(text) < 200 and "回复1" not in text:
+            raise HarnessQuotaError(text[:240])
+        self.turns += 1
+        self.last_used = time.monotonic()
+        return text
+
+    async def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            if self.proc.stdin is not None and not self.proc.stdin.is_closing():
+                self.proc.stdin.close()
+        except Exception:
+            pass
+        await _terminate_process(self.proc)
+        if self.stderr_task is not None and not self.stderr_task.done():
+            self.stderr_task.cancel()
+            try:
+                await self.stderr_task
+            except Exception:
+                pass
+        try:
+            self.tmpdir.cleanup()
+        except Exception:
+            pass
+
+
 class CliHarnessClient:
-    """Runs an external CLI coding agent in an isolated empty directory as a single-turn text completion backend."""
+    """Runs an external CLI coding agent in an isolated empty directory (oneshot or persistent per-chat session)."""
 
     def __init__(
         self,
@@ -309,11 +577,30 @@ class CliHarnessClient:
         binary: str,
         extra_args: list[str] | None = None,
         cleanup_args: list[str] | None = None,
+        session_mode: str = "oneshot",
+        session_max_turns: int = 24,
+        session_idle_s: float = 1800.0,
+        max_sessions: int = 16,
     ) -> None:
         self.preset = preset
         self.binary = binary
         self.extra_args = list(extra_args or [])
         self.cleanup_args = list(cleanup_args or [])
+        self.session_mode = session_mode if session_mode in ("oneshot", "persistent") else "oneshot"
+        self.session_max_turns = max(1, int(session_max_turns))
+        self.session_idle_s = max(60.0, float(session_idle_s))
+        self.max_sessions = max(1, int(max_sessions))
+        self._sessions: dict[tuple[str, str], _PersistentHarnessSession] = {}
+        self._key_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._pool_lock = asyncio.Lock()
+        self._spawning_count: int = 0
+
+    def _supports_persistent(self) -> bool:
+        return (
+            self.session_mode == "persistent"
+            and self.preset.build_persistent_argv is not None
+            and self.preset.protocol in ("stream_json", "claude_stream_json")
+        )
 
     async def _run_cleanup(self, conv_id: str) -> None:
         if not conv_id or not self.cleanup_args:
@@ -330,13 +617,295 @@ class CliHarnessClient:
         except Exception:
             pass
 
+    def _schedule_cleanup(self, conv_id: str) -> None:
+        if not conv_id or not self.cleanup_args:
+            return
+        try:
+            asyncio.get_running_loop().create_task(self._run_cleanup(conv_id))
+        except RuntimeError:
+            pass
+
+    async def _evict_idle_sessions(self) -> None:
+        to_close: list[_PersistentHarnessSession] = []
+        async with self._pool_lock:
+            now = time.monotonic()
+            for k, s in list(self._sessions.items()):
+                if s.lock.locked():
+                    continue
+                if (not s.alive()) or (now - s.last_used > self.session_idle_s):
+                    self._sessions.pop(k, None)
+                    to_close.append(s)
+        for sess in to_close:
+            await sess.close()
+
+    async def _reserve_capacity_for_spawn(self) -> bool:
+        """Atomically reserve one slot up to max_sessions, evicting only unlocked LRU workers if needed."""
+        evicted: list[_PersistentHarnessSession] = []
+        reserved = False
+        async with self._pool_lock:
+            now = time.monotonic()
+            for k, s in list(self._sessions.items()):
+                if not s.lock.locked() and ((not s.alive()) or (now - s.last_used > self.session_idle_s)):
+                    self._sessions.pop(k, None)
+                    evicted.append(s)
+            while len(self._sessions) + self._spawning_count >= self.max_sessions:
+                unlocked = [(k, s) for k, s in self._sessions.items() if not s.lock.locked()]
+                if not unlocked:
+                    break
+                oldest_key, oldest_sess = min(unlocked, key=lambda kv: kv[1].last_used)
+                self._sessions.pop(oldest_key, None)
+                evicted.append(oldest_sess)
+            if len(self._sessions) + self._spawning_count < self.max_sessions:
+                self._spawning_count += 1
+                reserved = True
+        for sess in evicted:
+            await sess.close()
+        return reserved
+
+    async def _spawn_persistent_session(
+        self,
+        *,
+        session_key: str,
+        model: str,
+        sys_digest: str,
+        resume_id: str,
+        initial_turns: int,
+        store_path: Path | None,
+        store_key: str,
+    ) -> _PersistentHarnessSession:
+        assert self.preset.build_persistent_argv is not None
+        tmpdir = tempfile.TemporaryDirectory(prefix="relic-harness-sess-")
+        argv = self.preset.build_persistent_argv(self.binary, model, resume_id, self.extra_args)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                cwd=tmpdir.name,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except Exception:
+            tmpdir.cleanup()
+            raise
+        sess = _PersistentHarnessSession(
+            session_key=session_key,
+            model=model,
+            system_digest=sys_digest,
+            protocol=self.preset.protocol,
+            proc=proc,
+            tmpdir=tmpdir,
+            store_path=store_path,
+            store_key=store_key,
+            conv_id=resume_id,
+            turns=initial_turns,
+            resumed=bool(resume_id),
+        )
+        sess.start_stderr_drain()
+        return sess
+
+    async def _complete_persistent(
+        self,
+        *,
+        messages: Sequence[dict[str, Any]],
+        model: str,
+        timeout: float,
+        session_key: str,
+        session_store_path: Path | None,
+    ) -> str:
+        deadline = time.monotonic() + max(1.0, float(timeout))
+        await self._evict_idle_sessions()
+        pool_key = (session_key, model)
+        key_lock = self._key_locks.setdefault(pool_key, asyncio.Lock())
+        sys_digest = system_prompt_digest(messages)
+        store_key = f"{session_key}|{model}"
+
+        async with key_lock:
+            sess = self._sessions.get(pool_key)
+            # Recycle if dead, corpus/rules changed, or max turns reached.
+            if sess is not None and (
+                not sess.alive()
+                or sess.system_digest != sys_digest
+                or sess.turns >= self.session_max_turns
+            ):
+                async with self._pool_lock:
+                    self._sessions.pop(pool_key, None)
+                old_conv = sess.conv_id
+                await sess.close()
+                _save_session_store_entry(session_store_path, store_key, None)
+                self._schedule_cleanup(old_conv)
+                sess = None
+
+            if sess is None:
+                if not await self._reserve_capacity_for_spawn():
+                    # All persistent slots are busy with other chats; serve this turn via oneshot without exceeding max_sessions.
+                    rem_oneshot = deadline - time.monotonic()
+                    if rem_oneshot <= 0.5:
+                        raise TimeoutError("persistent_capacity_timeout")
+                    return await self._complete_oneshot(messages=messages, model=model, timeout=rem_oneshot)
+                try:
+                    # Try to resume persisted per-chat conversation across server restarts if corpus & model match.
+                    resume_id = ""
+                    saved_turns = 0
+                    if session_store_path is not None:
+                        saved = _load_session_store(session_store_path).get(store_key)
+                        if isinstance(saved, dict):
+                            s_cid = str(saved.get("conversation_id") or "").strip()
+                            s_dig = str(saved.get("system_digest") or "").strip()
+                            s_turns = int(saved.get("turns") or 0)
+                            if s_cid and s_dig == sys_digest and 0 < s_turns < self.session_max_turns:
+                                resume_id = s_cid
+                                saved_turns = s_turns
+                            elif s_cid:
+                                _save_session_store_entry(session_store_path, store_key, None)
+                                self._schedule_cleanup(s_cid)
+
+                    sess = await self._spawn_persistent_session(
+                        session_key=session_key,
+                        model=model,
+                        sys_digest=sys_digest,
+                        resume_id=resume_id,
+                        initial_turns=saved_turns,
+                        store_path=session_store_path,
+                        store_key=store_key,
+                    )
+                    async with self._pool_lock:
+                        self._sessions[pool_key] = sess
+                        self._spawning_count = max(0, self._spawning_count - 1)
+                except BaseException:
+                    async with self._pool_lock:
+                        self._spawning_count = max(0, self._spawning_count - 1)
+                    raise
+
+            # Turn 1 (fresh session) sends full system+corpus+user; Turn 2+ / resumed sends compact user delta.
+            is_followup = sess.turns > 0
+            prompt_text = (
+                format_followup_for_cli(messages)
+                if is_followup
+                else format_messages_for_cli(messages)
+            )
+            try:
+                rem = deadline - time.monotonic()
+                if rem <= 0.5:
+                    raise TimeoutError("persistent_session_timeout")
+                async with sess.lock:
+                    text = await sess.send_turn(prompt_text, timeout=rem)
+                if sess.conv_id and session_store_path is not None:
+                    _save_session_store_entry(
+                        session_store_path,
+                        store_key,
+                        {
+                            "conversation_id": sess.conv_id,
+                            "system_digest": sys_digest,
+                            "turns": sess.turns,
+                            "updated_at": int(time.time()),
+                        },
+                    )
+                return text
+            except asyncio.CancelledError:
+                async with self._pool_lock:
+                    self._sessions.pop(pool_key, None)
+                await sess.close()
+                raise
+            except (HarnessToolCallError, HarnessQuotaError):
+                async with self._pool_lock:
+                    self._sessions.pop(pool_key, None)
+                old_conv = sess.conv_id
+                await sess.close()
+                _save_session_store_entry(session_store_path, store_key, None)
+                self._schedule_cleanup(old_conv)
+                raise
+            except Exception:
+                # If a resumed or previously warm session broke mid-stream, recycle once if deadline budget remains.
+                was_warm = is_followup or sess.resumed
+                async with self._pool_lock:
+                    self._sessions.pop(pool_key, None)
+                old_conv = sess.conv_id
+                await sess.close()
+                _save_session_store_entry(session_store_path, store_key, None)
+                self._schedule_cleanup(old_conv)
+                rem_retry = deadline - time.monotonic()
+                if (not was_warm) or rem_retry < 2.0:
+                    raise
+                if not await self._reserve_capacity_for_spawn():
+                    return await self._complete_oneshot(messages=messages, model=model, timeout=rem_retry)
+                try:
+                    fresh = await self._spawn_persistent_session(
+                        session_key=session_key,
+                        model=model,
+                        sys_digest=sys_digest,
+                        resume_id="",
+                        initial_turns=0,
+                        store_path=session_store_path,
+                        store_key=store_key,
+                    )
+                    async with self._pool_lock:
+                        self._sessions[pool_key] = fresh
+                        self._spawning_count = max(0, self._spawning_count - 1)
+                except BaseException:
+                    async with self._pool_lock:
+                        self._spawning_count = max(0, self._spawning_count - 1)
+                    raise
+                try:
+                    rem_after_spawn = deadline - time.monotonic()
+                    if rem_after_spawn <= 0.5:
+                        raise TimeoutError("persistent_retry_timeout")
+                    async with fresh.lock:
+                        text = await fresh.send_turn(
+                            format_messages_for_cli(messages), timeout=rem_after_spawn
+                        )
+                    if fresh.conv_id and session_store_path is not None:
+                        _save_session_store_entry(
+                            session_store_path,
+                            store_key,
+                            {
+                                "conversation_id": fresh.conv_id,
+                                "system_digest": sys_digest,
+                                "turns": fresh.turns,
+                                "updated_at": int(time.time()),
+                            },
+                        )
+                    return text
+                except asyncio.CancelledError:
+                    async with self._pool_lock:
+                        self._sessions.pop(pool_key, None)
+                    await fresh.close()
+                    raise
+                except Exception:
+                    async with self._pool_lock:
+                        self._sessions.pop(pool_key, None)
+                    bad_conv = fresh.conv_id
+                    await fresh.close()
+                    _save_session_store_entry(session_store_path, store_key, None)
+                    self._schedule_cleanup(bad_conv)
+                    raise
+
     async def complete(
         self,
         *,
         messages: Sequence[dict[str, Any]],
         model: str,
         timeout: float = 120.0,
+        session_key: str = "",
+        session_store_path: Path | None = None,
     ) -> str:
+        if session_key and self._supports_persistent():
+            return await self._complete_persistent(
+                messages=messages,
+                model=model,
+                timeout=timeout,
+                session_key=session_key,
+                session_store_path=session_store_path,
+            )
+        return await self._complete_oneshot(messages=messages, model=model, timeout=timeout)
+
+    async def _complete_oneshot(
+        self,
+        *,
+        messages: Sequence[dict[str, Any]],
+        model: str,
+        timeout: float = 120.0,
+    ) -> str:
+
         prompt_text = format_messages_for_cli(messages)
         argv = self.preset.build_argv(self.binary, model, timeout, self.extra_args)
         conv_id = ""
@@ -357,7 +926,6 @@ class CliHarnessClient:
 
                 if self.preset.protocol in ("stream_json", "claude_stream_json"):
                     events: list[dict[str, Any]] = []
-                    raw_lines: list[str] = []
 
                     async def _consume_stream() -> None:
                         nonlocal conv_id
@@ -369,7 +937,6 @@ class CliHarnessClient:
                             line = raw_line.decode("utf-8", errors="replace").strip()
                             if not line:
                                 continue
-                            raw_lines.append(line)
                             try:
                                 obj = json.loads(line)
                             except ValueError:
@@ -429,12 +996,67 @@ class CliHarnessClient:
             finally:
                 await _terminate_process(proc)
                 if conv_id and self.cleanup_args:
-                    asyncio.create_task(self._run_cleanup(conv_id))
+                    self._schedule_cleanup(conv_id)
+
+    async def close(self) -> None:
+        """Close all persistent worker processes on shutdown/reload while preserving saved session IDs for resume."""
+        sessions = list(self._sessions.values())
+        self._sessions.clear()
+        self._key_locks.clear()
+        for sess in sessions:
+            await sess.close()
+
+
+def harness_env_signature() -> tuple[str, ...]:
+    """Snapshot of RELIC_HARNESS_* env vars so OpenAICompatGateway can cache & reuse persistent CliHarnessClient."""
+    return tuple(
+        (os.getenv(k) or "").strip()
+        for k in (
+            "RELIC_HARNESS_PRESET",
+            "RELIC_HARNESS_BIN",
+            "RELIC_HARNESS_ARGS",
+            "RELIC_HARNESS_CLEANUP_ARGS",
+            "RELIC_HARNESS_SESSION_MODE",
+            "RELIC_HARNESS_SESSION_MAX_TURNS",
+            "RELIC_HARNESS_SESSION_IDLE_S",
+            "RELIC_HARNESS_MAX_SESSIONS",
+            "RELIC_HARNESS_PRIMARY_MODEL",
+            "RELIC_HARNESS_FAST_MODEL",
+            "RELIC_HARNESS_BACKUP_MODEL",
+            "RELIC_HARNESS_PRIMARY_POOL",
+            "RELIC_HARNESS_FAST_POOL",
+            "RELIC_HARNESS_BACKUP_POOL",
+        )
+    )
+
+
+def _env_bounded_int(name: str, default: int, *, lo: int, hi: int) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(lo, min(hi, int(float(raw))))
+    except ValueError:
+        return default
+
+
+def _env_bounded_float(name: str, default: float, *, lo: float, hi: float) -> float:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        if math.isfinite(val):
+            return max(lo, min(hi, val))
+    except ValueError:
+        pass
+    return default
 
 
 def load_cli_harness_specs_from_env(
     *,
     env_float: Callable[[str, float], float],
+    client_override: CliHarnessClient | None = None,
 ) -> list[dict[str, Any]]:
     """Build optional CLI harness tier specs from RELIC_HARNESS_* env vars (disabled by default)."""
     preset_name = (os.getenv("RELIC_HARNESS_PRESET") or "").strip().lower()
@@ -453,17 +1075,27 @@ def load_cli_harness_specs_from_env(
     if not resolved:
         return []
 
-    extra_raw = (os.getenv("RELIC_HARNESS_ARGS") or "").strip()
-    extra_args = shlex.split(extra_raw) if extra_raw else []
-    cleanup_raw = (os.getenv("RELIC_HARNESS_CLEANUP_ARGS") or "").strip()
-    cleanup_args = shlex.split(cleanup_raw) if cleanup_raw else []
-
-    client = CliHarnessClient(
-        preset=preset,
-        binary=resolved,
-        extra_args=extra_args,
-        cleanup_args=cleanup_args,
-    )
+    if client_override is not None:
+        client = client_override
+    else:
+        extra_raw = (os.getenv("RELIC_HARNESS_ARGS") or "").strip()
+        extra_args = shlex.split(extra_raw) if extra_raw else []
+        cleanup_raw = (os.getenv("RELIC_HARNESS_CLEANUP_ARGS") or "").strip()
+        cleanup_args = shlex.split(cleanup_raw) if cleanup_raw else []
+        session_mode = (os.getenv("RELIC_HARNESS_SESSION_MODE") or "oneshot").strip().lower()
+        max_turns = _env_bounded_int("RELIC_HARNESS_SESSION_MAX_TURNS", 24, lo=1, hi=200)
+        idle_s = _env_bounded_float("RELIC_HARNESS_SESSION_IDLE_S", 1800.0, lo=60.0, hi=86400.0)
+        max_sessions = _env_bounded_int("RELIC_HARNESS_MAX_SESSIONS", 16, lo=1, hi=64)
+        client = CliHarnessClient(
+            preset=preset,
+            binary=resolved,
+            extra_args=extra_args,
+            cleanup_args=cleanup_args,
+            session_mode=session_mode,
+            session_max_turns=max_turns,
+            session_idle_s=idle_s,
+            max_sessions=max_sessions,
+        )
 
     primary_model = (os.getenv("RELIC_HARNESS_PRIMARY_MODEL") or "").strip()
     fast_model = (os.getenv("RELIC_HARNESS_FAST_MODEL") or "").strip()

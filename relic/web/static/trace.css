@@ -34,10 +34,14 @@ decision-graph { display:grid; grid-template-columns:minmax(0,1fr) minmax(265px,
   decision-graph { grid-template-columns:minmax(0,1fr); }
   .inspector { max-height:380px; border-left:none; border-top:1px solid var(--line); }
 }
+@container (min-width:600px) {
+  .sandbox-trace decision-graph { grid-template-columns:minmax(270px,40%) minmax(0,1fr); }
+  .sandbox-trace .inspector { max-height:440px; border-top:none; border-left:1px solid var(--line); }
+}
 @container (max-width:590px) {
   .graph { width:100%; padding-inline:3px; }
   .layer { gap:4px; max-width:100%; }
   .layer.parallel { width:100%; overflow-x:auto; padding:4px; }
-  .step.route { flex:none; width:calc((100% - 16px)/5); min-width:54px; padding:7px 1px; display:flex; flex-direction:column; font-size:11px; gap:4px; }
+  .step.route { flex:1 0 64px; max-width:104px; padding:7px 1px; display:flex; flex-direction:column; font-size:11px; gap:4px; }
   .step.route small,.step.route .num { font-size:10px; }
 }

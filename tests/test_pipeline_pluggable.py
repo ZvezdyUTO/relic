@@ -919,3 +919,116 @@ E99: 摊手的猫
             self.assertEqual(replies, {"早点睡吧别熬夜了", "我再刷五分钟手机"})
             self.assertTrue(p.has_exact_replies(replies))
             self.assertFalse(p.has_exact_replies(["被原地篡改的伪造句子"]))
+
+    async def test_cli_harness_persistent_session_per_chat_isolation_and_restart_resume(self) -> None:
+        """Persistent stream-json workers reuse one process per (chat, model), isolate chats, and resume across restart."""
+        import stat
+        import sys
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            spawn_log = td_path / "spawns.log"
+            fake_bin = td_path / "fake-persistent-cli"
+            fake_bin.write_text(
+                f"""#!{sys.executable}
+import json, os, sys, uuid
+
+args = sys.argv[1:]
+resume_id = ""
+for i, a in enumerate(args):
+    if a == "--resume" and i + 1 < len(args):
+        resume_id = args[i + 1]
+conv_id = resume_id or f"conv-{{uuid.uuid4().hex[:8]}}"
+with open({str(spawn_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"pid": os.getpid(), "conv_id": conv_id, "resumed": bool(resume_id)}}) + "\\n")
+
+print(json.dumps({{"event": "init", "conversation_id": conv_id}}), flush=True)
+turn = 0
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    content = (msg.get("message") or {{}}).get("content", "")
+    turn += 1
+    has_sys = "SYS_MARKER" in content
+    resp = f"回复1：\\n1: 原话甲\\n2: 原话乙" if (has_sys or turn > 1 or resume_id) else "ERROR_NO_SYS"
+    print(json.dumps({{
+        "event": "result",
+        "result": {{
+            "conversation_id": conv_id,
+            "status": "SUCCESS",
+            "response": f"{{resp}} | pid={{os.getpid()}} turn={{turn}} has_sys={{has_sys}} resumed={{bool(resume_id)}}",
+        }}
+    }}, ensure_ascii=False), flush=True)
+""",
+                encoding="utf-8",
+            )
+            fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IXUSR)
+
+            from relic.providers.cli_harness import CliHarnessClient, DEFAULT_HARNESS_PRESETS
+
+            store_a = td_path / "bot_a" / "harness_sessions.json"
+            client1 = CliHarnessClient(
+                preset=DEFAULT_HARNESS_PRESETS["stream_json"],
+                binary=str(fake_bin),
+                session_mode="persistent",
+                session_max_turns=10,
+            )
+            msgs_v1 = [
+                {"role": "system", "content": "SYS_MARKER corpus v1"},
+                {"role": "user", "content": "第1轮对话"},
+            ]
+            # Turn 1 + Turn 2 on group_1 reuse the SAME worker PID; Turn 2 omits full system prompt!
+            out1 = await client1.complete(
+                messages=msgs_v1, model="m1", timeout=10.0, session_key="bot_a:group_1", session_store_path=store_a
+            )
+            out2 = await client1.complete(
+                messages=[{"role": "system", "content": "SYS_MARKER corpus v1"}, {"role": "user", "content": "第2轮对话"}],
+                model="m1",
+                timeout=10.0,
+                session_key="bot_a:group_1",
+                session_store_path=store_a,
+            )
+            self.assertIn("turn=1 has_sys=True", out1)
+            self.assertIn("turn=2 has_sys=False", out2)
+            # group_2 gets its OWN isolated process and conversation_id!
+            out_g2 = await client1.complete(
+                messages=msgs_v1, model="m1", timeout=10.0, session_key="bot_a:group_2", session_store_path=store_a
+            )
+            self.assertIn("turn=1 has_sys=True", out_g2)
+            saved = json.loads(store_a.read_text(encoding="utf-8"))
+            self.assertNotEqual(
+                saved["bot_a:group_1|m1"]["conversation_id"],
+                saved["bot_a:group_2|m1"]["conversation_id"],
+            )
+            await client1.close()
+
+            # Simulate server restart: new CliHarnessClient resumes group_1's saved conversation_id!
+            client2 = CliHarnessClient(
+                preset=DEFAULT_HARNESS_PRESETS["stream_json"],
+                binary=str(fake_bin),
+                session_mode="persistent",
+                session_max_turns=10,
+            )
+            out3 = await client2.complete(
+                messages=[{"role": "system", "content": "SYS_MARKER corpus v1"}, {"role": "user", "content": "重启后第3轮"}],
+                model="m1",
+                timeout=10.0,
+                session_key="bot_a:group_1",
+                session_store_path=store_a,
+            )
+            self.assertIn("resumed=True", out3)
+            self.assertIn("has_sys=False", out3)
+
+            # Corpus change (new system_digest) forces a clean fresh session with full system prompt!
+            out4 = await client2.complete(
+                messages=[{"role": "system", "content": "SYS_MARKER corpus v2"}, {"role": "user", "content": "语料更新后"}],
+                model="m1",
+                timeout=10.0,
+                session_key="bot_a:group_1",
+                session_store_path=store_a,
+            )
+            self.assertIn("resumed=False", out4)
+            self.assertIn("has_sys=True", out4)
+            await client2.close()

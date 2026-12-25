@@ -1,5 +1,7 @@
 import { botApi, current } from "../api.js";
 import { $, first, node, onSubmit, toast } from "../dom.js";
+import { renderGraph } from "../graph.js";
+import { selectionInfo } from "../policy.js";
 import { thumbnail } from "./stickers.js";
 
 export function chatHint(s) {
@@ -29,6 +31,26 @@ function messageRow(s, mine) {
   return body;
 }
 
+function appendDecision(reply, result) {
+  const { trace, action, tier } = result;
+  const info = selectionInfo(trace, { tier, ...action?.meta });
+  const summary = [
+    trace.elapsed_ms != null && `试聊耗时 ${trace.elapsed_ms} ms`,
+    info.model, info.tier, info.rank, info.strategy,
+  ].filter(Boolean).join(" · ");
+  if (summary) reply.append(node("small", summary));
+
+  const details = node("details", null, "sandbox-trace");
+  details.append(node("summary", "查看本轮决策图"));
+  details.addEventListener("toggle", () => {
+    if (!details.open) return;
+    if (!details.querySelector("decision-graph")) details.append(renderGraph(trace));
+    const chat = $("chat");
+    chat.scrollTop += details.getBoundingClientRect().top - chat.getBoundingClientRect().top - 8;
+  });
+  reply.append(details);
+}
+
 async function simulate(s) {
   const text = $("message").value.trim();
   if (!text || s.sending) return;
@@ -52,7 +74,7 @@ async function simulate(s) {
   bubble.append(node("span", text));
   messageRow(s, true).append(bubble);
   const reply = messageRow(s, false);
-  reply.append(node("small", "正在全量语料挑梗与核对…"));
+  reply.append(node("small", body.use_model ? "正在从全量语料中选句并核对…" : "正在本地选择原话…"));
   $("message").value = $("quotedText").value = "";
   chat.scrollTop = chat.scrollHeight;
 
@@ -87,10 +109,7 @@ async function simulate(s) {
     } else {
       reply.append(node("small", "本次保持沉默"));
     }
-    if (result.trace) {
-      const tierTag = result.tier ? ` · ${result.tier}` : "";
-      reply.append(node("small", `试聊耗时 ${result.trace.elapsed_ms} ms${tierTag}`));
-    }
+    if (result.trace) appendDecision(reply, result);
     s.history.push(["本人", text], ...historyLines.map((line) => ["机器人", line]));
     s.history = s.history.slice(-24);
   } catch (e) {

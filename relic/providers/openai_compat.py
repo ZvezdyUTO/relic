@@ -15,7 +15,11 @@ from typing import Any, Callable, Iterator
 
 import httpx
 
-from relic.providers.cli_harness import load_cli_harness_specs_from_env
+from relic.providers.cli_harness import (
+    CliHarnessClient,
+    harness_env_signature,
+    load_cli_harness_specs_from_env,
+)
 from relic.providers.media import VISION_PROMPT, parse_vision_labels
 
 _ENV_ISOLATION_LOCK = threading.Lock()
@@ -220,6 +224,8 @@ class OpenAICompatGateway:
         self._cfg: dict[str, Any] = {}
         self._relay_sig: tuple[str, str, str] | None = None
         self._relay_client: Any = None
+        self._harness_sig: tuple[str, ...] | None = None
+        self._harness_client: CliHarnessClient | None = None
         self._retired_clients: dict[int, Any] = {}
         self._retire_tasks: set[asyncio.Task[Any]] = set()
         self.quota_breaker = QuotaCircuitBreaker()
@@ -305,7 +311,29 @@ class OpenAICompatGateway:
         chat_model = str(cfg.get("chat_model") or "").strip()
         specs: list[dict[str, Any]] = []
 
-        harness_specs = load_cli_harness_specs_from_env(env_float=_env_float)
+        sig = harness_env_signature()
+        if sig != self._harness_sig or (self._harness_client is None and (sig[0] or sig[1])):
+            old_harness = self._harness_client
+            self._harness_client = None
+            if old_harness is not None:
+                self._schedule_retire(old_harness)
+            fresh_specs = load_cli_harness_specs_from_env(env_float=_env_float)
+            if fresh_specs:
+                self._harness_sig = sig
+                self._harness_client = fresh_specs[0]["client"]
+                harness_specs = fresh_specs
+            else:
+                self._harness_sig = sig if not (sig[0] or sig[1]) else None
+                harness_specs = []
+        else:
+            harness_specs = (
+                load_cli_harness_specs_from_env(
+                    env_float=_env_float,
+                    client_override=self._harness_client,
+                )
+                if self._harness_client is not None
+                else []
+            )
         if harness_specs:
             for hs in harness_specs:
                 pool = str(hs["pool"])
@@ -412,6 +440,9 @@ class OpenAICompatGateway:
         if self._relay_client is not None:
             clients.append(self._relay_client)
             self._relay_client = None
+        if self._harness_client is not None:
+            clients.append(self._harness_client)
+            self._harness_client = None
         for c in clients:
             try:
                 await c.close()
@@ -422,7 +453,29 @@ class OpenAICompatGateway:
     def chat_model(self) -> str:
         if not self.allow_models:
             return ""
-        harness_specs = load_cli_harness_specs_from_env(env_float=_env_float)
+        sig = harness_env_signature()
+        if sig != self._harness_sig or (self._harness_client is None and (sig[0] or sig[1])):
+            old_harness = self._harness_client
+            self._harness_client = None
+            if old_harness is not None:
+                self._schedule_retire(old_harness)
+            fresh_specs = load_cli_harness_specs_from_env(env_float=_env_float)
+            if fresh_specs:
+                self._harness_sig = sig
+                self._harness_client = fresh_specs[0]["client"]
+                harness_specs = fresh_specs
+            else:
+                self._harness_sig = sig if not (sig[0] or sig[1]) else None
+                harness_specs = []
+        else:
+            harness_specs = (
+                load_cli_harness_specs_from_env(
+                    env_float=_env_float,
+                    client_override=self._harness_client,
+                )
+                if self._harness_client is not None
+                else []
+            )
         if harness_specs:
             return str(harness_specs[0].get("model") or "")
         cfg, client = self.refresh()
@@ -451,6 +504,7 @@ class OpenAICompatGateway:
         timeout: float = 120.0,
         client_override: Any = None,
         reasoning_effort: str | None = None,
+        bot_id: str = "",
     ) -> Any:
         client = client_override
         target_model = model
@@ -466,6 +520,15 @@ class OpenAICompatGateway:
             "max_tokens": max_tokens,
             "messages": messages,
         }
+        thinking_bots = os.getenv("RELIC_DEEPSEEK_THINKING_BOTS", "").split(",")
+        if (
+            bot_id and bot_id in {name.strip() for name in thinking_bots}
+            and target_model == "deepseek-chat"
+            and getattr(getattr(client, "base_url", None), "host", None) == "api.deepseek.com"
+        ):
+            kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
+            # Reasoning and the three verified reply candidates share the output budget.
+            kwargs["max_tokens"] = max(max_tokens, 8192)
         if reasoning_effort:
             kwargs["reasoning_effort"] = reasoning_effort
 

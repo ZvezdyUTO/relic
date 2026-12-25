@@ -236,6 +236,9 @@ details.event-row > summary:hover, .outgoing[open] > summary { background:var(--
 .message.me { flex-direction:row-reverse; }
 .message .avatar { width:30px; height:30px; font-size:13px; }
 .message .body { min-width:0; max-width:min(84%,760px); }
+.message:not(.me) .body { flex:1; max-width:none; }
+.sandbox-trace { container-type:inline-size; margin-top:8px; }
+.sandbox-trace > summary { width:fit-content; color:var(--mint); font-size:13px; }
 .bubble { width:fit-content; white-space:pre-wrap; border:1px solid #2c3747; background:#202a38; border-radius:3px 12px 12px; margin-bottom:6px; padding:9px 13px; }
 .me .bubble { background:#183c38; border-color:#24564e; border-radius:12px 3px 12px 12px; margin-left:auto; color:#c5fff3; }
 .bubble blockquote { font-size:12px; color:#add1cb; padding-left:8px; border-left:2px solid #5aa79e; margin-bottom:7px; }

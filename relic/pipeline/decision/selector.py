@@ -7,6 +7,7 @@ import math
 import random
 import re
 import time
+from pathlib import Path
 from typing import Any, Sequence
 
 from relic.domain.models import text_digest
@@ -446,15 +447,29 @@ class FullCorpusSelector:
                     t_req = time.monotonic()
                     try:
                         if kind == "cli_harness":
+                            # Disable persistent sessions for one-off sandbox simulations so they never collide with live rooms.
+                            is_sandbox = not ctx.chat_key or ctx.chat_key == "sandbox"
+                            sess_key = (
+                                ""
+                                if is_sandbox
+                                else f"{ctx.bot_id or ctx.bot_name}:{ctx.chat_key}"
+                            )
+                            store_path: Path | None = None
+                            panel_path = getattr(panel, "path", None)
+                            if panel_path and str(panel_path) != ":memory:" and not is_sandbox:
+                                store_path = Path(panel_path).parent / "harness_sessions.json"
                             raw_content = await client.complete(
                                 messages=messages,
                                 model=model,
                                 timeout=timeout,
+                                session_key=sess_key,
+                                session_store_path=store_path,
                             )
                             raw_msg = None
                         else:
                             resp = await self.gateway.create_text_completion(
                                 messages=messages,
+                                bot_id=ctx.bot_id,
                                 max_tokens=1024 if fast_mode else 2048,
                                 model=model,
                                 timeout=timeout,

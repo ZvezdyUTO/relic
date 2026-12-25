@@ -10,8 +10,9 @@ const reasons = new Map(Object.entries({
   mention_suppress_prob: "高频 @ 降低了主动通过率",
   select_unavailable: "选句阶段失败（降级静默）",
   model_silent: "模型主动选择静默",
-  critic_reject: "审稿拦截（全部删去）",
+  critic_reject: "历史审核未通过",
   observe_dry_run: "观察试跑，未实际发送",
+  sandbox_simulate: "沙盒试聊，未实际发送",
   invalid_tool_call: "模型返回的工具调用不合法",
   no_tool_call: "模型直接输出了文本，未调用工具",
   multiple_tool_calls: "模型返回了多个工具调用",
@@ -30,17 +31,49 @@ const reasons = new Map(Object.entries({
   quota_skipped: "处于额度熔断窗口，已跳过",
   all_avoided: "全部候选命中本群避重",
   model_unavailable: "全部模型降级链路均无可用候选",
-  primary: "常规全量请求",
-  fast: "快速请求",
-  backup: "备用模型请求",
-  relay: "Relay 备用接口",
-  local_match: "本地匹配兜底",
-  random_original: "随机原句兜底",
+  primary: "第 1 层 · 常规请求",
+  fast: "第 2 层 · 快速请求",
+  backup: "第 3 层 · 备用模型",
+  relay: "第 4 层 · 中继接口",
+  local_match: "第 5 层 · 本地匹配",
+  random_original: "第 6 层 · 随机原话",
+  silent: "静默",
+  local: "本地",
+  model: "模型",
+  unavailable: "不可用",
+  ok: "成功",
+  error: "调用失败",
+  context_shrunk_retry: "缩减语料后重试",
+  explicit_silent: "模型选择静默",
   weighted_draw: "6:3:1 名次加权抽签",
-  prefix_rescue: "全部撞避重 · 开头截断抢救",
+  prefix_rescue: "保留未重复的前缀后抽签",
+  empty: "无候选",
+  chosen: "已选中",
+  valid: "可用",
+  filtered: "已过滤",
+  prefix_rescued: "保留前缀",
+  id_match: "编号匹配",
+  text_recovery: "按原文找回",
+  label_recovery: "按标签找回",
   pass: "通过", allowed: "通过",
 }));
 export const reasonLabel = code => reasons.get(code) || code;
+
+export function selectionInfo(trace, meta = {}) {
+  const select = trace.stages?.select || {};
+  const tier = select.tier || meta.tier || select.via;
+  const model = select.model || trace.model;
+  const local = tier === "local_match" || tier === "random_original" || select.via === "local";
+  const rank = select.chosen_rank || select.avoidance?.chosen_rank || meta.chosen_rank;
+  return {
+    tier: reasonLabel(tier),
+    model: model && `${local ? "降级前模型" : "模型"} ${model}`,
+    chosenRank: rank,
+    rank: rank > 0 ? `选中第 ${rank} 名` : "",
+    strategy: reasonLabel(select.avoidance?.strategy || select.draw_strategy || meta.draw_strategy),
+  };
+}
+
 export function selectionFailure(detail) {
   if (detail?.reason === "select_unavailable" || detail?.via === "unavailable" || detail?.error) {
     return reasonLabel(detail.error_detail?.reason || detail.error || "select_unavailable");
@@ -61,12 +94,13 @@ function suppressionText(info) {
 
 export function policyStage(p) {
   const u = p.hourly_usage;
+  const range = Array.isArray(p.bubble_range) ? p.bubble_range.join("–") : "";
   return {
     title: "回复策略", data: p,
-    subtitle: [p.bubble_range && p.bubble_range.join("–") + " 条", p.direct_reply_prob != null && "被 @ 回复 " + pct(p.direct_reply_prob)].filter(Boolean).join(" · "),
+    subtitle: [range && range + " 条", p.direct_reply_prob != null && "被 @ 回复 " + pct(p.direct_reply_prob)].filter(Boolean).join(" · "),
     fields: {
       判定: reasonLabel(p.decision),
-      连发条数: p.bubble_range?.join("–"),
+      连发条数: range,
       "被 @ 回复概率": pct(p.direct_reply_prob),
       "被 @ 抽样值": pct(p.direct_prob_roll),
       "被 @ 豁免限流": p.hourly_direct_exempt == null ? null : p.hourly_direct_exempt ? "是" : "否",

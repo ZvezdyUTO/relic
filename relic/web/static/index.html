@@ -226,7 +226,7 @@
                 <h2><svg class="i"><use href="#people"/></svg>角色通用设置</h2>
                 <p id="modeHint" class="notice"></p>
                 <label class="row box check">
-                  <span><strong>观察模式下试跑模型决策（Dry-Run Trace）</strong><small>开启后，处于观察模式时仍会运行完整检索与选句管线并写入「实时追踪」，但绝不外发任何消息。</small></span>
+                  <span><strong>观察模式下试跑模型决策（Dry-Run Trace）</strong><small>开启后，观察模式会执行全量语料选句、双重核对与避重，并写入「实时追踪」，不会外发消息。</small></span>
                   <input type="checkbox" class="toggle" id="dryRunObserve">
                 </label>
               </section>
@@ -464,14 +464,14 @@
 
     <section id="shared" class="card stack" hidden>
       <div class="row wrap"><h2><svg class="i"><use href="#sliders"/></svg>模型与 API</h2><span id="apiBadge" class="tag"></span></div>
-      <p class="sub">所有角色共享 OpenAI 兼容接口。未配置对话模型时，角色仍可从本地语料中选择原话。</p>
+      <p class="sub">所有角色共享此 OpenAI 兼容接口。若通过环境变量配置了可选的 CLI Harness，选句时会优先使用它，此接口作为中继备用（Relay）。没有可用模型时，角色仍可从本地语料中选择原话。</p>
       <form class="stack" autocomplete="off" id="apiForm">
         <label class="field">API Base URL<input id="apiBase" maxlength="300" spellcheck="false" placeholder="https://api.openai.com/v1"></label>
         <label class="field">API Key <span class="num" id="keyHint"></span><input type="password" id="apiKey" maxlength="512" autocomplete="off" placeholder="留空保留原 Key"></label>
         <label class="check"><input type="checkbox" id="clearKey">保存时清空 Key</label>
-        <label class="field">对话模型<input id="apiModel" maxlength="120" placeholder="输入模型名称"><small>用于规划检索、挑选原话、删句审稿、提炼人物记忆及生成语义卡。</small></label>
+        <label class="field">对话模型<input id="apiModel" maxlength="120" placeholder="输入模型名称"><small>用于从全量去重语料中挑选原话、提炼人物记忆及生成语义卡。候选回复须经编号与原文双重核对。</small></label>
         <label class="field">视觉识图模型 · 可选<input id="apiVision" maxlength="120" placeholder="留空关闭识图"><small>开启后角色可读取会话图片安全标签。</small></label>
-        <label class="field">语义向量模型 · 可选<input id="apiEmbedding" maxlength="120" placeholder="留空关闭向量检索"><small>填写后可在「语料 &amp; 人物记忆」中生成向量索引。</small></label>
+        <label class="field">语义向量模型 · 可选<input id="apiEmbedding" maxlength="120" placeholder="留空关闭向量生成"><small>填写后可在「语料 &amp; 人物记忆」中生成向量索引。</small></label>
         <p class="sub">更换接口域名或端口需重新填写 Key。测试仅调用对话模型，不会保存配置。</p>
         <div class="actions"><button class="primary">保存配置</button><button type="button" id="testApi">测试连接</button><small id="apiDraft"></small></div>
         <p id="apiMsg" class="notice" role="status"></p>

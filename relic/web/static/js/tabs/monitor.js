@@ -6,9 +6,7 @@ import { renderGraph } from "../graph.js";
 const stageNames = {
   vision: "识图中",
   preparing: "装配全量语料与避重",
-  planning: "规划中",
-  recalling: "召回中",
-  selecting: "全量挑梗与双重核对中",
+  selecting: "全量选句与双重核对中",
   sending: "拟人连发中",
 };
 
@@ -58,9 +56,9 @@ function paintMetrics(s, metrics, runtime) {
     ["收到消息", format(day.received || 0)],
     ["被 @ / 引用", format(day.direct || 0)],
     ["实际发出回复", format(day.sent || 0)],
-    ["观察试跑 / 静默", `${format(day.dry_run || 0)} / ${format(day.silent || 0)}`],
+    ["观察试跑", format(day.dry_run)],
+    ["静默", format(day.silent)],
     ["自动收录原话", format(day.auto_collect || 0)],
-    ["Critic 删句 / 拦截", `${format(day.critic_revise || 0)} / ${format(day.critic_reject || 0)}`],
     ["决策记录 / 异常", `${format(day.traces)} / ${format(day.error)}`],
     ["平均 / P95 耗时", lat.samples ? `${lat.avg_ms} / ${lat.p95_ms} ms` : "—"],
   ];
