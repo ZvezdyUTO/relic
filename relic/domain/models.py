@@ -9,11 +9,21 @@ from typing import Any
 OWNER_SPEAKER = "本人"
 BOT_SPEAKER = "机器人"
 COOLDOWN_SECONDS = 3 * 3600
+TEXT_AVOID_SECONDS = 7 * 86400
+TEXT_AVOID_RECENT_COUNT = 30
+STICKER_AVOID_SECONDS = 2 * 86400
+STICKER_AVOID_RECENT_COUNT = 15
+STICKER_USAGE_PREFIX = "__sticker__:"
+CANDIDATE_RANK_WEIGHTS: tuple[int, ...] = (6, 3, 1)
 CARD_FIELDS = ("intents", "emotions", "topics", "synthetic_triggers")
 
 
 def text_digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def sticker_usage_key(sticker_id: str) -> str:
+    return f"{STICKER_USAGE_PREFIX}{sticker_id}"
 
 
 @dataclass(slots=True)

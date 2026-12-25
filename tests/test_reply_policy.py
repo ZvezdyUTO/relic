@@ -22,8 +22,13 @@ from relic.domain.settings import (
     normalize_settings,
     validate_settings,
 )
-from relic.pipeline.decision.critic import DeletionOnlyCritic
-from relic.pipeline.decision.selector import local_fallback_select, parse_reply_action, reply_tools
+from relic.pipeline.decision import (
+    build_corpus_catalog,
+    build_sticker_catalog,
+    filter_and_draw_candidate,
+    local_fallback_select,
+    parse_and_verify_candidates,
+)
 from relic.runtime.bot_engine import BotEngine
 from relic.runtime.manager import BotManager
 from relic.storage.chat_state_repo import ChatStateRepo
@@ -113,54 +118,31 @@ class TestReplyPolicy(unittest.TestCase):
             validate_settings(bad2, set())
 
     def test_bubble_range_enforced_in_selector_and_local_fallback(self) -> None:
-        corpus_map = {
-            f"c00{i}": {"reply": f"原话{i}", "speaker": "A", "score": 1.0 - i * 0.1}
-            for i in range(1, 6)
-        }
-        tools_single = reply_tools(corpus_map, {}, min_bubbles=1, max_bubbles=1)
-        fn = tools_single[0]["function"]
-        self.assertEqual(fn["parameters"]["properties"]["ids"]["minItems"], 1)
-        self.assertEqual(fn["parameters"]["properties"]["ids"]["maxItems"], 1)
+        corpus = build_corpus_catalog([f"原话{i}" for i in range(1, 6)])
+        stickers = build_sticker_catalog({})
 
-        # Single bubble accepted when min_bubbles=1, rejected when min_bubbles=2
-        ok_single = parse_reply_action(
-            {"action": "corpus", "ids": ["c001"]},
-            {"labels": {}, "cooling": set()},
-            "m1",
-            {"reply"},
-            corpus_map,
-            min_bubbles=1,
+        # Verifier caps text bubbles at max_bubbles
+        ver_capped = parse_and_verify_candidates(
+            "回复1：\n1: 原话1\n2: 原话2\n3: 原话3\n4: 原话4",
+            corpus,
+            stickers,
             max_bubbles=3,
         )
-        self.assertIsNotNone(ok_single)
-        assert ok_single is not None
-        self.assertEqual(ok_single["bubbles"], ["原话1"])
+        self.assertEqual(ver_capped.candidates[0].text_bubbles(), ["原话1", "原话2", "原话3"])
 
-        rejected_single = parse_reply_action(
-            {"action": "corpus", "ids": ["c001"]},
-            {"labels": {}, "cooling": set()},
-            "m1",
-            {"reply"},
-            corpus_map,
-            min_bubbles=2,
-            max_bubbles=3,
-        )
-        self.assertIsNone(rejected_single)
+        # Single bubble accepted on direct=True, rejected on proactive when min_bubbles=2
+        ver_single = parse_and_verify_candidates("回复1：\n1: 原话1", corpus, stickers, max_bubbles=3)
+        draw_direct = filter_and_draw_candidate(ver_single.candidates, min_bubbles=2, direct=True)
+        self.assertIsNotNone(draw_direct.chosen)
+        assert draw_direct.chosen is not None
+        self.assertEqual(draw_direct.chosen.text_bubbles(), ["原话1"])
 
-        # Too many bubbles rejected when > max_bubbles
-        rejected_many = parse_reply_action(
-            {"action": "corpus", "ids": ["c001", "c002", "c003", "c004"]},
-            {"labels": {}, "cooling": set()},
-            "m1",
-            {"reply"},
-            corpus_map,
-            min_bubbles=1,
-            max_bubbles=3,
-        )
-        self.assertIsNone(rejected_many)
+        ver_single2 = parse_and_verify_candidates("回复1：\n1: 原话1", corpus, stickers, max_bubbles=3)
+        draw_pro = filter_and_draw_candidate(ver_single2.candidates, min_bubbles=2, direct=False)
+        self.assertIsNone(draw_pro.chosen)
 
-        # Local fallback respects min_bubbles
-        hits = list(corpus_map.values())
+        # Local fallback respects min_bubbles & max_bubbles
+        hits = [{"reply": f"原话{i}", "speaker": "A", "score": 1.0 - i * 0.1} for i in range(1, 6)]
         local_act = local_fallback_select(
             [("m1", "群友", "聊聊")],
             True,
@@ -169,6 +151,7 @@ class TestReplyPolicy(unittest.TestCase):
             corpus_hits=hits,
             min_bubbles=3,
             max_bubbles=4,
+            rng=random.Random(1),
         )
         self.assertEqual(local_act["action"], "reply")
         self.assertEqual(len(local_act["bubbles"]), 3)

@@ -19,7 +19,106 @@ function result(t, reason) {
   }
 }
 
+function describeFullCorpus(t) {
+  const { context = {}, catalog = {}, select = {}, delivery = {} } = t.stages;
+  const diag = select.error_detail || {};
+  const ver = select.verification || {};
+  const avoid = select.avoidance || {};
+  const failure = selectionFailure(select);
+  const reason = delivery.reason;
+  const outcome = result(t, reason);
+
+  const tierName = reasonLabel(select.tier) || select.via || "—";
+  const attemptsText = (select.attempts || []).map(a =>
+    [reasonLabel(a.tier) || a.tier, a.model, a.status, a.elapsed_ms != null && ms(a.elapsed_ms), a.error].filter(Boolean).join(" · ")
+  );
+  const verifySummary = present(ver)
+    ? `编号匹配 ${ver.matched_by_id ?? 0} · 原文认回 ${ver.recovered_by_text ?? 0} · 表情认回 ${ver.recovered_stickers ?? 0} · 截断候选 ${ver.truncated_candidates ?? 0}`
+    : null;
+  const avoidSummary = present(avoid)
+    ? [reasonLabel(avoid.strategy) || avoid.strategy, avoid.chosen_rank ? `选中第 ${avoid.chosen_rank} 名` : null, `滤掉 ${avoid.filtered_count ?? 0} 个`].filter(Boolean).join(" · ")
+    : null;
+
+  const rankedCandidates = (select.candidates || []).map(c => ({
+    cid: `回复${c.rank}`,
+    route: `权重 ${c.weight} · ${{ chosen: "已选中", valid: "候选", filtered: "避重滤掉", prefix_rescued: "开头抢救" }[c.status] || c.status}`,
+    score: c.truncated ? "已截断" : null,
+    chosen: c.status === "chosen",
+    reply: (c.items || []).map(it => it.type === "sticker" ? `[表情包 ${it.short_id || it.id}] ${it.text || ""}`.trim() : `${it.short_id ? it.short_id + ": " : ""}${it.text}`).join("\n"),
+  }));
+
+  const stages = [
+    {
+      title: "消息上下文", data: context, subtitle: t.trigger_text,
+      fields: {
+        触发消息: [t.trigger_speaker, t.trigger_text].filter(Boolean).join(" · "),
+        会话: t.chat_name || t.chat_key,
+        上下文条数: context.window_count,
+        引用: t.quoted_message,
+        视觉标签: t.visual_tags,
+        识图耗时: context.vision_ms ? ms(context.vision_ms) : null,
+      },
+    },
+    {
+      title: "全量语料与避重", data: catalog,
+      subtitle: `${catalog.included_count ?? catalog.unique_count ?? 0} 句去重 · 约 ${catalog.est_tokens ?? 0} tok`,
+      fields: {
+        语料总条数: catalog.total_rows,
+        去重原句数: catalog.unique_count,
+        入模句数: catalog.included_count,
+        估算输入Token: catalog.est_tokens,
+        语料指纹: catalog.digest,
+        本群避重条数: catalog.avoid_count,
+        可用表情包: catalog.sticker_count,
+        预算截断: catalog.truncated_to_budget ? "是（超出上限已分层采样）" : "否（全量进 Prompt）",
+      },
+    },
+    {
+      title: "全量挑梗与核对", data: select,
+      subtitle: failure || [tierName, select.chosen_rank ? `第 ${select.chosen_rank} 名` : null].filter(Boolean).join(" · "),
+      showSubtitleOnError: true,
+      candidates: rankedCandidates,
+      fields: {
+        命中层级: tierName,
+        模型: select.model,
+        双重核对: verifySummary,
+        避重与抽签: avoidSummary,
+        失败原因: failure,
+        异常信息: diag.message,
+        原始输出预览: diag.text_preview,
+        降级尝试链: attemptsText,
+        选中原话: select.draft_bubbles,
+        表情包: select.sticker_id,
+      },
+    },
+    {
+      title: "投递结果", data: delivery, subtitle: outcome, showSubtitleOnError: true,
+      error: delivery.error || (delivery.partial_delivery ? "仅部分投递成功" : ""),
+      fields: {
+        结果: outcome,
+        原因: reasonLabel(reason),
+        计划: t.planned_bubbles,
+        实发: delivery.sent_bubbles,
+        表情: t.sticker_id,
+        回执: delivery.sent_mids,
+        全程耗时: ms(t.elapsed_ms),
+      },
+    },
+  ];
+  for (const stage of stages) {
+    stage.time ??= stage.data.elapsed_ms;
+    stage.missing ||= !present(stage.data);
+    stage.error ||= stage.data.error;
+  }
+  const rows = stages.map(stage => [stage]);
+  if (present(t.stages.policy)) rows.splice(1, 0, [policyStage(t.stages.policy)]);
+  return rows;
+}
+
 function describe(t) {
+  if (present(t.stages?.catalog) || t.stages?.select?.tier) {
+    return describeFullCorpus(t);
+  }
   const { context = {}, plan = {}, recall = {}, select = {}, critic = {}, delivery = {} } = t.stages;
   const diag = select.error_detail || {};
   const failure = selectionFailure(select);
@@ -111,7 +210,7 @@ export function renderGraph(t) {
     if (stage.candidates?.length) {
       box.append(node("h3", "候选预览 · " + stage.candidates.length));
       for (const c of stage.candidates) {
-        const chosen = t.stages.select?.selected_ids?.includes(c.cid);
+        const chosen = c.chosen === true || t.stages.select?.selected_ids?.includes(c.cid);
         const card = node("div", null, "candidate" + (chosen ? " chosen" : ""));
         card.append(node("small", [c.cid, c.route, c.score, chosen && "已选"].filter(v => v !== false && v != null).join(" · "), "num"));
         if (c.trigger) card.append(node("small", c.trigger));

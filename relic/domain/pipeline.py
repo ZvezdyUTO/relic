@@ -8,8 +8,91 @@ from typing import Any, Mapping, Sequence
 
 
 @dataclass(frozen=True, slots=True)
+class CandidateItem:
+    """Single verified outbound unit inside a ranked reply candidate."""
+
+    kind: str  # "text" | "sticker"
+    text: str = ""
+    sticker_id: str = ""
+    short_id: str = ""
+    recovery: str = ""  # "id_match" | "text_recovery" | "label_recovery"
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"type": self.kind}
+        if self.kind == "sticker":
+            out["id"] = self.sticker_id
+        else:
+            out["text"] = self.text
+        if self.short_id:
+            out["short_id"] = self.short_id
+        if self.recovery:
+            out["recovery"] = self.recovery
+        return out
+
+
+@dataclass(slots=True)
+class VerifiedCandidate:
+    """A single model-proposed candidate after dual ID+text verification against the canonical corpus."""
+
+    rank: int
+    weight: int
+    items: list[CandidateItem] = field(default_factory=list)
+    truncated: bool = False
+    dropped_lines: list[str] = field(default_factory=list)
+    status: str = "valid"  # "valid" | "filtered" | "prefix_rescued" | "chosen"
+
+    def text_bubbles(self) -> list[str]:
+        return [it.text for it in self.items if it.kind == "text" and it.text]
+
+    def sticker_ids(self) -> list[str]:
+        return [it.sticker_id for it in self.items if it.kind == "sticker" and it.sticker_id]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rank": self.rank,
+            "weight": self.weight,
+            "status": self.status,
+            "truncated": self.truncated,
+            "items": [it.to_dict() for it in self.items],
+            "dropped_lines": list(self.dropped_lines),
+        }
+
+
+@dataclass(slots=True)
+class CatalogSummary:
+    """Telemetry summary for full-corpus prompt packing and per-chat avoidance preparation."""
+
+    total_rows: int = 0
+    unique_count: int = 0
+    included_count: int = 0
+    total_chars: int = 0
+    est_tokens: int = 0
+    digest: str = ""
+    truncated_to_budget: bool = False
+    avoid_count: int = 0
+    avoid_sticker_count: int = 0
+    sticker_count: int = 0
+    elapsed_ms: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "total_rows": self.total_rows,
+            "unique_count": self.unique_count,
+            "included_count": self.included_count,
+            "total_chars": self.total_chars,
+            "est_tokens": self.est_tokens,
+            "digest": self.digest,
+            "truncated_to_budget": self.truncated_to_budget,
+            "avoid_count": self.avoid_count,
+            "avoid_sticker_count": self.avoid_sticker_count,
+            "sticker_count": self.sticker_count,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class TurnContext:
-    """Strictly immutable turn context passed across Planner, Retrieval, Selector, and Critic."""
+    """Strictly immutable turn context passed across decision stages."""
 
     bot_id: str
     bot_name: str
@@ -21,11 +104,16 @@ class TurnContext:
     visual_tags: str | None = None
     timing: tuple[Mapping[str, int], int | None] | None = None
     persona_memory: str = ""
+    persona: str = ""
     tone: str = "语气自然轻松，短句连发像真人在群里聊天。"
     labels: Mapping[str, str] = field(default_factory=dict)
     cooling: frozenset[str] | set[str] = field(default_factory=frozenset)
+    avoid_lines: Sequence[str] = ()
+    avoid_text_hashes: frozenset[str] | set[str] = field(default_factory=frozenset)
+    avoid_sticker_ids: frozenset[str] | set[str] = field(default_factory=frozenset)
+    opponent_text_hashes: frozenset[str] | set[str] = field(default_factory=frozenset)
     options: frozenset[str] | set[str] = field(default_factory=lambda: frozenset({"reply"}))
-    enable_critic: bool = True
+    enable_critic: bool = False
     has_corpus: bool = True
     min_bubbles: int = 2
     max_bubbles: int = 5
@@ -51,6 +139,17 @@ class TurnContext:
             object.__setattr__(self, "timing", (MappingProxyType(dict(ages)), gap))
         object.__setattr__(self, "labels", MappingProxyType(dict(self.labels or {})))
         object.__setattr__(self, "cooling", frozenset(self.cooling or ()))
+        object.__setattr__(
+            self,
+            "avoid_lines",
+            tuple(str(x) for x in (self.avoid_lines or ()) if str(x).strip()),
+        )
+        merged_text_avoid = frozenset(self.avoid_text_hashes or ()) | frozenset(self.cooling or ())
+        object.__setattr__(self, "avoid_text_hashes", merged_text_avoid)
+        object.__setattr__(self, "avoid_sticker_ids", frozenset(self.avoid_sticker_ids or ()))
+        object.__setattr__(
+            self, "opponent_text_hashes", frozenset(self.opponent_text_hashes or ())
+        )
         object.__setattr__(self, "options", frozenset(self.options or ()))
 
 
@@ -127,15 +226,22 @@ class RecallReport:
 
 @dataclass(slots=True)
 class DraftDecision:
-    """Output of Stage 3A (Function Calling or Local Heuristic Selection)."""
+    """Output of full-corpus candidate selection, dual verification, avoidance filtering, and weighted draw."""
 
     action: str  # "reply" | "sticker" | "silent"
     bubbles: list[str] = field(default_factory=list)
+    items: list[dict[str, Any]] = field(default_factory=list)
     selected_ids: list[str] = field(default_factory=list)
     sticker_id: str = ""
     source: str = ""
     via: str = "local"  # "model" | "local" | "unavailable"
+    tier: str = ""  # "primary" | "fast" | "backup" | "relay" | "local_match" | "random_original" | "silent"
     tool_name: str = ""
+    chosen_rank: int = 0
+    candidates: list[dict[str, Any]] = field(default_factory=list)
+    attempts: list[dict[str, Any]] = field(default_factory=list)
+    verification: dict[str, Any] = field(default_factory=dict)
+    avoidance: dict[str, Any] = field(default_factory=dict)
     meta: dict[str, Any] = field(default_factory=dict)
     model: str = ""
     elapsed_ms: int = 0

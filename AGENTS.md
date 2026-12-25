@@ -1,7 +1,7 @@
 # AGENTS
 
 Relic 是自托管的多平台纯原话记忆体（Engram）运行时与追踪控制台，采用 8 层模块化 Python 包结构：
-`relic/domain`（零外部依赖核心模型与扩展协议）、`relic/storage`（三类版本化 SQLite 仓库）、`relic/providers`（OpenAI 兼容网关与媒体处理）、`relic/platforms`（可插拔 IM 平台驱动）、`relic/pipeline`（离线语料/画像、多路召回与三阶段决策）、`relic/observability`（日志、SSE 总线与全链路 Trace）、`relic/runtime`（`BotEngine`、`RoomState`、`BotManager`）以及 `relic/web` + `relic/cli`（FastAPI 控制台与统一 CLI 入口）。
+`relic/domain`（零外部依赖核心模型与扩展协议）、`relic/storage`（三类版本化 SQLite 仓库）、`relic/providers`（OpenAI 兼容网关与媒体处理）、`relic/platforms`（可插拔 IM 平台驱动）、`relic/pipeline`（离线语料/画像、全量语料「只挑不写」在线决策与可插拔召回）、`relic/observability`（日志、SSE 总线与全链路 Trace）、`relic/runtime`（`BotEngine`、`RoomState`、`BotManager`）以及 `relic/web` + `relic/cli`（FastAPI 控制台与统一 CLI 入口）。
 
 按任务加载需要的 skill：[docs](.agents/skills/relic-docs/SKILL.md)、[migration](.agents/skills/relic-migration/SKILL.md)、[platform](.agents/skills/relic-platform/SKILL.md)、[pipeline](.agents/skills/relic-pipeline/SKILL.md)、[troubleshooting](.agents/skills/relic-troubleshooting/SKILL.md)。
 改平台驱动前读 [platforms AGENTS](relic/platforms/AGENTS.md)；改 Web 路由、安全中间件或静态前端前读 [web AGENTS](relic/web/AGENTS.md)。

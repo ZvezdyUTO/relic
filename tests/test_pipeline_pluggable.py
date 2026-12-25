@@ -1,23 +1,27 @@
-"""Tests for pluggable algorithm pipeline: custom parsers, custom recall routes, PostReranker safety, FC, and Critic."""
+"""Tests for full-corpus select-only decision pipeline, dual verification, 4-dim avoidance, 6-tier fallback, and pluggable retrieval/ingestion."""
 
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
 import asyncio
 import json
+import os
+import random
 import tempfile
 import time
 import unittest
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from relic.domain.models import ChatRecord
+from relic.domain.models import ChatRecord, text_digest
 from relic.domain.pipeline import RetrievalPlan, TurnContext
 from relic.pipeline.decision import (
     CharacterEngine,
-    read_reply_call,
-    reply_tools,
+    build_corpus_catalog,
+    build_sticker_catalog,
+    filter_and_draw_candidate,
+    parse_and_verify_candidates,
 )
 from relic.pipeline.ingestion import (
     ParserRegistry,
@@ -31,8 +35,6 @@ from relic.pipeline.retrieval import (
     RecallQueryContext,
     RetrievalPipeline,
     build_default_route_registry,
-    diversify_candidates,
-    hybrid_recall,
 )
 from relic.providers import openai_compat
 from relic.storage.panel import CharacterPanel
@@ -40,62 +42,566 @@ from tests.helpers import fake_text_resp, fake_tool_resp
 
 
 class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
-    async def test_function_calling_critic_and_opt_in_stickers(self) -> None:
-        corpus_map = {
-            "c001": {"reply": "真的假的", "speaker": "u1", "trigger": ""},
-            "c002": {"reply": "我怎么不太信", "speaker": "u1", "trigger": ""},
-            "c003": {"reply": "顺便问下隔壁楼下快递到了吗", "speaker": "u1", "trigger": ""},
-        }
-        tools_no_stk = reply_tools(corpus_map, {})
-        self.assertEqual([t["function"]["name"] for t in tools_no_stk], ["reply_with_corpus", "stay_silent"])
-
-        tools_with_stk = reply_tools(corpus_map, {"s1": "笑死"})
-        self.assertIn("send_sticker", [t["function"]["name"] for t in tools_with_stk])
-
-        self.assertIsNone(
-            read_reply_call(fake_text_resp("模型自由编造的话").choices[0].message, tools_no_stk)
+    async def test_full_corpus_prompt_dual_verification_text_recovery_and_truncation(self) -> None:
+        corpus = build_corpus_catalog(
+            [
+                "要是一个功能谁都离不开",
+                "那它下周一定会出事",
+                "这个锅先放着，等它自己凉",
+                "别着急，让监控再跑一会儿",
+                "要是一个功能谁都离不开",  # duplicate -> deduplicated
+            ]
         )
+        self.assertEqual(corpus.unique_count, 4)
+        self.assertIn("1: 要是一个功能谁都离不开", corpus.formatted_block)
+        self.assertIn("4: 别着急，让监控再跑一会儿", corpus.formatted_block)
 
+        stickers = build_sticker_catalog({"stk_cat": "摊手的猫", "stk_dog": "狗头保命"})
+        self.assertEqual(stickers.count, 2)
+        self.assertIn("E1: 摊手的猫", stickers.formatted_block)
+
+        # Model output with <think>, rough typo match (case 1), wrong ID recovered by text (case 2),
+        # fabricated line causing truncation of trailing line (case 3), and sticker label recovery.
+        raw_output = """<think>仔细想想哪句最能接住</think>
+回复1：
+1: 要是一个功能谁都离不开了
+99: 那它下周一定会出事
+E99: 摊手的猫
+回复2：
+3: 这个锅先放着等它自己凉
+2: 这是模型瞎编的库外句子
+4: 别着急，让监控再跑一会儿
+回复3：
+4: 别着急，让监控
+"""
+        ver = parse_and_verify_candidates(raw_output, corpus, stickers, max_bubbles=3)
+        self.assertEqual(len(ver.candidates), 3)
+
+        # Candidate 1: line 1 adopted exact canonical text (typo stripped!), line 2 recovered by text, sticker recovered by label!
+        c1 = ver.candidates[0]
+        self.assertEqual(c1.rank, 1)
+        self.assertEqual(c1.weight, 6)
+        self.assertEqual(c1.text_bubbles(), ["要是一个功能谁都离不开", "那它下周一定会出事"])
+        self.assertEqual(c1.sticker_ids(), ["stk_cat"])
+        self.assertEqual(ver.recovered_by_text, 1)
+        self.assertEqual(ver.recovered_stickers, 1)
+
+        # Candidate 2: line 1 matched (punctuation ignored), line 2 failed -> truncated before line 2 (line 3 dropped too!)
+        c2 = ver.candidates[1]
+        self.assertTrue(c2.truncated)
+        self.assertEqual(c2.text_bubbles(), ["这个锅先放着，等它自己凉"])
+        self.assertEqual(ver.truncated_candidates, 1)
+
+        # Candidate 3: prefix copy ("别着急，让监控") matched canonical line 4!
+        c3 = ver.candidates[2]
+        self.assertEqual(c3.text_bubbles(), ["别着急，让监控再跑一会儿"])
+
+        # End-to-end CharacterEngine verifies system static prefix + dynamic user message & speaker disambiguation
         eng = CharacterEngine(
-            "银手",
+            "派经",
             lambda: {"rev": 1, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+            rng=random.Random(0),
         )
         fake_client = SimpleNamespace(
             chat=SimpleNamespace(
                 completions=SimpleNamespace(
                     create=AsyncMock(
-                        side_effect=[
-                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002", "c003"]}),
-                            fake_text_resp('{"verdict":"revise","ids":["c001","c002"]}'),
-                        ]
+                        return_value=fake_text_resp(
+                            "回复1：\n1: 要是一个功能谁都离不开\n2: 那它下周一定会出事\nE1: 摊手的猫"
+                        )
                     )
                 )
             ),
             close=AsyncMock(),
         )
         with patch.object(openai_compat, "make_openai_client", return_value=fake_client):
-            act, draft, critic = await eng.decide_with_report(
-                [("m1", "张三", "我中彩票了")],
+            act, draft, critic = await eng.decide_full_corpus(
+                [("m1", "张三", "老接口二十个调用方"), ("m2", "李四", "@派经 [图片]")],
                 True,
-                config={"labels": {}, "tone": "自然", "persona_memory": "爱吐槽"},
-                corpus_hits=list(corpus_map.values()),
-                quoted_message=("李四", "买张试试"),
-                visual="截图、庆祝、开心",
+                corpus=corpus,
+                stickers=stickers,
+                config={"labels": {"stk_cat": "摊手的猫", "stk_dog": "狗头保命"}, "persona": "冷静吐槽"},
+                quoted_message=("张三", "老接口二十个调用方"),
             )
             self.assertEqual(act["action"], "reply")
-            self.assertEqual(act["bubbles"], ["真的假的", "我怎么不太信"])
-            self.assertEqual(act["meta"]["critic"], "revise")
-            self.assertEqual(draft.selected_ids, ["c001", "c002", "c003"])
-            self.assertEqual(critic.verdict, "revise")
-            self.assertEqual(critic.dropped_bubbles, ["顺便问下隔壁楼下快递到了吗"])
+            self.assertEqual(act["bubbles"], ["要是一个功能谁都离不开", "那它下周一定会出事"])
+            self.assertEqual(len(act["items"]), 3)
+            self.assertEqual(act["items"][2], {"type": "sticker", "id": "stk_cat", "short_id": "E1", "recovery": "id_match"})
+            self.assertEqual(draft.tier, "primary")
+            self.assertEqual(critic.verdict, "skipped")
 
-            first_msg = fake_client.chat.completions.create.call_args_list[0].kwargs["messages"]
-            self.assertNotIn("爱吐槽", first_msg[0]["content"])
-            first_payload = json.loads(first_msg[1]["content"])
-            self.assertEqual(first_payload["quoted_message"], ["李四", "买张试试"])
-            self.assertEqual(first_payload["image_tags"], "截图、庆祝、开心")
-            self.assertEqual(first_payload["persona_memory"], "爱吐槽")
+            # Verify prompt structure: static system prefix has full corpus + 接话三原则; user message starts cleanly and flags blind image
+            call_msgs = fake_client.chat.completions.create.call_args_list[0].kwargs["messages"]
+            self.assertIn("做一个回应动作", call_msgs[0]["content"])
+            self.assertIn("1: 要是一个功能谁都离不开", call_msgs[0]["content"])
+            self.assertIn("E1: 摊手的猫", call_msgs[0]["content"])
+            self.assertTrue(call_msgs[1]["content"].startswith("以下是需要你接话的群聊消息："))
+            self.assertIn("群友A（张三）", call_msgs[1]["content"])
+            self.assertIn("群友B（李四）", call_msgs[1]["content"])
+            self.assertIn("对方发了图片但你看不到画面内容", call_msgs[1]["content"])
         await eng.close()
+
+    async def test_four_dim_per_chat_avoidance_prefix_rescue_and_631_weighted_draw(self) -> None:
+        corpus = build_corpus_catalog(
+            [
+                "第一句开头",
+                "第一句收尾",
+                "第二句完整",
+                "第三句开头",
+                "第三句收尾",
+            ]
+        )
+        stickers = build_sticker_catalog({})
+        raw = """回复1：
+1: 第一句开头
+2: 第一句收尾
+回复2：
+3: 第二句完整
+回复3：
+4: 第三句开头
+5: 第三句收尾
+"""
+        # 1. Verify 6:3:1 weighted draw distribution over 1000 deterministic trials
+        rng = random.Random(42)
+        counts = {1: 0, 2: 0, 3: 0}
+        for _ in range(1000):
+            ver = parse_and_verify_candidates(raw, corpus, stickers, max_bubbles=3)
+            draw = filter_and_draw_candidate(ver.candidates, direct=True, rng=rng)
+            assert draw.chosen is not None
+            counts[draw.chosen.rank] += 1
+        self.assertGreater(counts[1], 520)
+        self.assertGreater(counts[2], 220)
+        self.assertLess(counts[3], 170)
+
+        # 2. When rank 2 is avoided, rank 1 & rank 3 draw with preserved 6:1 weights
+        ver2 = parse_and_verify_candidates(raw, corpus, stickers, max_bubbles=3)
+        draw2 = filter_and_draw_candidate(
+            ver2.candidates,
+            avoid_text_hashes={text_digest("第二句完整")},
+            direct=True,
+            rng=random.Random(1),
+        )
+        self.assertEqual(draw2.strategy, "weighted_draw")
+        self.assertEqual(draw2.surviving_ranks, [1, 3])
+        self.assertEqual(draw2.filtered_count, 1)
+
+        # 3. When ALL 3 candidates hit avoidance on a later line -> prefix rescue saves leading valid lines!
+        ver3 = parse_and_verify_candidates(raw, corpus, stickers, max_bubbles=3)
+        draw3 = filter_and_draw_candidate(
+            ver3.candidates,
+            avoid_text_hashes={
+                text_digest("第一句收尾"),
+                text_digest("第二句完整"),
+                text_digest("第三句收尾"),
+            },
+            direct=True,
+            rng=random.Random(0),
+        )
+        self.assertEqual(draw3.strategy, "prefix_rescue")
+        assert draw3.chosen is not None
+        self.assertIn(draw3.chosen.text_bubbles(), [["第一句开头"], ["第三句开头"]])
+
+        # 4. Per-chat isolation in panel.db: g1 usage blocks g1 (text 7d/30msgs, sticker 2d/15msgs) but NOT g2!
+        with tempfile.TemporaryDirectory() as td:
+            p = CharacterPanel(Path(td))
+            now = int(time.time())
+            p.record_corpus_usage("g1", "第一句开头", now=now)
+            p.record_sticker_usage("g1", "stk_1", now=now)
+            self.assertTrue(p.reply_cooling("第一句开头", chat="g1", now=now))
+            self.assertFalse(p.reply_cooling("第一句开头", chat="g2", now=now))
+            self.assertTrue(p.sticker_cooling("stk_1", chat="g1", now=now))
+            self.assertFalse(p.sticker_cooling("stk_1", chat="g2", now=now))
+
+            # Old >7d text still avoided if inside last 30 sent messages of g1, evicted once >30 newer sent
+            old_ts = now - 10 * 86400
+            p.record_corpus_usage("g1", "十天前的梗", now=old_ts)
+            self.assertTrue(p.reply_cooling("十天前的梗", chat="g1", now=now))
+            for i in range(32):
+                p.record_corpus_usage("g1", f"新消息_{i}", now=now + i)
+            self.assertFalse(p.reply_cooling("十天前的梗", chat="g1", now=now + 40))
+
+    async def test_six_tier_fallback_quota_breaker_context_shrink_and_direct_vs_proactive(self) -> None:
+        corpus = build_corpus_catalog(
+            [
+                "重启能解决的问题都不算问题",
+                "别着急，让监控再跑一会儿",
+                "那就先这样定了",
+            ]
+        )
+
+        # 1. Tier 1 fails (empty / unparseable prose) -> Tier 2 (fast) succeeds!
+        eng1 = CharacterEngine(
+            "派经",
+            lambda: {"rev": 1, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m-main"},
+            rng=random.Random(1),
+        )
+        c1 = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        side_effect=[
+                            fake_text_resp("模型胡乱输出了一段不在语料里的话"),
+                            fake_text_resp("回复1：\n1: 重启能解决的问题都不算问题"),
+                        ]
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=c1):
+            act, draft, _ = await eng1.decide_full_corpus(
+                [("m1", "张三", "线上又报警了")],
+                True,
+                corpus=corpus,
+                config={"labels": {}},
+            )
+            self.assertEqual(act["action"], "reply")
+            self.assertEqual(act["bubbles"], ["重启能解决的问题都不算问题"])
+            self.assertEqual(draft.tier, "fast")
+            self.assertEqual([a["tier"] for a in draft.attempts], ["primary", "fast"])
+        await eng1.close()
+
+        # 2. Tier 1 hits HTTP 429 quota -> trips breaker for primary pool (skips fast on same pool!),
+        # falls through to backup model on Tier 3!
+        class QuotaErr(Exception):
+            status_code = 429
+
+        eng2 = CharacterEngine(
+            "派经",
+            lambda: {"rev": 2, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m-main"},
+            rng=random.Random(1),
+        )
+        c2 = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        side_effect=[
+                            QuotaErr("insufficient_quota: quota exceeded"),
+                            fake_text_resp("回复1：\n2: 别着急，让监控再跑一会儿"),
+                            fake_text_resp("回复1：\n3: 那就先这样定了"),
+                        ]
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "RELIC_FAST_MODEL": "",
+                    "RELIC_BACKUP_MODEL": "m-backup",
+                    "RELIC_RELAY_BASE_URL": "",
+                    "RELIC_RELAY_API_KEY": "",
+                    "RELIC_RELAY_MODEL": "",
+                },
+                clear=False,
+            ),
+            patch.object(openai_compat, "make_openai_client", return_value=c2),
+        ):
+            act2, draft2, _ = await eng2.decide_full_corpus(
+                [("m1", "张三", "报警了")],
+                True,
+                corpus=corpus,
+                config={"labels": {}},
+            )
+            self.assertEqual(act2["bubbles"], ["别着急，让监控再跑一会儿"])
+            self.assertEqual(draft2.tier, "backup")
+            self.assertEqual(
+                [(a["tier"], a["status"]) for a in draft2.attempts],
+                [("primary", "quota_exhausted"), ("fast", "quota_skipped"), ("backup", "ok")],
+            )
+
+            # Next turn immediately skips primary & fast while breaker is open!
+            act2b, draft2b, _ = await eng2.decide_full_corpus(
+                [("m2", "张三", "还在报")],
+                True,
+                corpus=corpus,
+                config={"labels": {}},
+            )
+            self.assertEqual(act2b["bubbles"], ["那就先这样定了"])
+            self.assertEqual(draft2b.attempts[0]["status"], "quota_skipped")
+        await eng2.close()
+
+        # 3. Direct turn with persistent API errors & zero lexical overlap -> Tier 6 random_original guarantees reply!
+        eng3 = CharacterEngine(
+            "派经",
+            lambda: {"rev": 3, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m-main"},
+            rng=random.Random(7),
+        )
+        c3 = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=AsyncMock(side_effect=RuntimeError("upstream 502")))
+            ),
+            close=AsyncMock(),
+        )
+        with (
+            patch.dict(os.environ, {"RELIC_BACKUP_MODEL": "", "RELIC_RELAY_BASE_URL": ""}, clear=False),
+            patch.object(openai_compat, "make_openai_client", return_value=c3),
+        ):
+            act3, draft3, _ = await eng3.decide_full_corpus(
+                [("m1", "张三", "xyzzy_完全无重合词")],
+                True,
+                corpus=corpus,
+                config={"labels": {}},
+            )
+            self.assertEqual(act3["action"], "reply")
+            self.assertEqual(draft3.tier, "random_original")
+            self.assertEqual(draft3.via, "local")
+            self.assertIn(act3["bubbles"][0], set(corpus.by_id.values()))
+        await eng3.close()
+
+        # 4. Proactive explicit silence stops at Tier 1; proactive API outage stays silent (unavailable);
+        # tool calls are rejected!
+        eng4 = CharacterEngine(
+            "派经",
+            lambda: {"rev": 4, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m-main"},
+        )
+        c4 = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        side_effect=[
+                            fake_text_resp("沉默"),
+                            fake_tool_resp("some_tool", {"x": 1}),
+                            fake_tool_resp("some_tool", {"x": 1}),
+                        ]
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with (
+            patch.dict(os.environ, {"RELIC_BACKUP_MODEL": "", "RELIC_RELAY_BASE_URL": ""}, clear=False),
+            patch.object(openai_compat, "make_openai_client", return_value=c4),
+        ):
+            act4a, draft4a, _ = await eng4.decide_full_corpus(
+                [("m1", "路人", "大家早")],
+                False,
+                corpus=corpus,
+                config={"labels": {}},
+                options={"reply"},
+            )
+            self.assertEqual(act4a["action"], "silent")
+            self.assertEqual(draft4a.via, "model")
+            self.assertEqual(len(draft4a.attempts), 1)
+
+            act4b, draft4b, _ = await eng4.decide_full_corpus(
+                [("m2", "路人", "今天天气不错")],
+                False,
+                corpus=corpus,
+                config={"labels": {}},
+                options={"reply"},
+            )
+            self.assertEqual(act4b["action"], "silent")
+            self.assertEqual(draft4b.via, "unavailable")
+            self.assertEqual(draft4b.error, "tool_call_rejected")
+        await eng4.close()
+
+        # 5. Context-length HTTP 400 automatically shrinks corpus and retries same tier!
+        class CtxLenErr(Exception):
+            status_code = 400
+
+        big_corpus = build_corpus_catalog([f"这是第{i}条非常长的历史群聊原话记录用来测试超长语料预算缩容" for i in range(1200)])
+        eng5 = CharacterEngine(
+            "派经",
+            lambda: {"rev": 5, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m-main"},
+        )
+        c5 = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        side_effect=[
+                            CtxLenErr("maximum context length exceeded"),
+                            fake_text_resp("回复1：\n1: 这是第0条非常长的历史群聊原话记录用来测试超长语料预算缩容"),
+                        ]
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=c5):
+            act5, draft5, _ = await eng5.decide_full_corpus(
+                [("m1", "张三", "测试超长语料")],
+                True,
+                corpus=big_corpus,
+                config={"labels": {}},
+            )
+            self.assertEqual(act5["action"], "reply")
+            self.assertEqual(draft5.tier, "primary")
+            self.assertEqual(draft5.attempts[0]["status"], "context_shrunk_retry")
+        await eng5.close()
+
+    async def test_codex_regression_guards_offline_relay_tripped_proactive_id_stability_and_plugin_sticker(self) -> None:
+        from relic.domain.pipeline import DraftDecision
+        from relic.pipeline.decision import DecisionCoordinator, fit_catalog_to_budget, local_fallback_select
+
+        corpus = build_corpus_catalog([f"测试原话第{i}条内容" for i in range(1, 50)])
+
+        # 1. allow_models=False suppresses env-configured RELIC_RELAY_* completely!
+        relay_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock())),
+            close=AsyncMock(),
+        )
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "RELIC_RELAY_BASE_URL": "https://relay.example/v1",
+                    "RELIC_RELAY_API_KEY": "sk-relay",
+                    "RELIC_RELAY_MODEL": "relay-m",
+                },
+                clear=False,
+            ),
+            patch.object(openai_compat, "make_openai_client", return_value=relay_client),
+        ):
+            eng_off = CharacterEngine("派经", lambda: {}, allow_models=False, rng=random.Random(1))
+            act_off, draft_off, _ = await eng_off.decide_full_corpus(
+                [("m1", "张三", "测试")],
+                True,
+                corpus=corpus,
+                config={"labels": {}},
+            )
+            self.assertEqual(act_off["action"], "reply")
+            self.assertEqual(draft_off.via, "local")
+            self.assertEqual(relay_client.chat.completions.create.call_count, 0)
+            await eng_off.close()
+
+        # 2. Proactive turn stays silent while all model pools are tripped, AND credential change resets `fast` pool!
+        cfg_state = {"rev": 1, "base_url": "https://api.test/v1", "api_key": "k1", "chat_model": "m1"}
+        eng_trip = CharacterEngine("派经", lambda: dict(cfg_state))
+        with patch.dict(os.environ, {"RELIC_FAST_MODEL": "m-fast", "RELIC_BACKUP_MODEL": "", "RELIC_RELAY_BASE_URL": ""}, clear=False):
+            with patch.object(openai_compat, "make_openai_client", return_value=relay_client):
+                eng_trip.gateway.refresh()
+                eng_trip.gateway.quota_breaker.trip("primary", 600)
+                eng_trip.gateway.quota_breaker.trip("fast", 600)
+                act_pro, draft_pro, _ = await eng_trip.decide_full_corpus(
+                    [("m1", "路人", "测试原话第1条内容")],
+                    False,
+                    corpus=corpus,
+                    config={"labels": {}},
+                    options={"reply"},
+                )
+                self.assertEqual(act_pro["action"], "silent")
+                self.assertEqual(draft_pro.via, "unavailable")
+
+                # Rotating credentials resets primary, fast, AND backup pools immediately
+                cfg_state["rev"] = 2
+                cfg_state["api_key"] = "k2"
+                eng_trip.gateway.refresh()
+                self.assertFalse(eng_trip.gateway.quota_breaker.is_open("fast")[0])
+        await eng_trip.close()
+
+        # 3. Budget-sliced catalog preserves original canonical IDs (never shifts ID 2 -> ID 1!)
+        avoid_first = {text_digest(corpus.by_id[1])}
+        sliced, was_truncated = fit_catalog_to_budget(
+            corpus,
+            max_chars=180,
+            query="第10条",
+            avoid_hashes=avoid_first,
+        )
+        self.assertTrue(was_truncated)
+        self.assertNotIn(1, sliced.by_id)
+        for cid, txt in sliced.entries:
+            self.assertEqual(corpus.by_id[cid], txt)
+
+        # 4. Empty text corpus still loads persisted & in-flight sticker avoidance
+        with tempfile.TemporaryDirectory() as td:
+            p = CharacterPanel(Path(td))
+            p.record_sticker_usage("g_stk", "stk_old", now=int(time.time()))
+            coord = DecisionCoordinator()
+            prep = await coord.prepare_full_corpus(
+                panel=p,
+                rows=[("m1", "张三", "发表情")],
+                bot_name="派经",
+                config={"labels": {"stk_old": "旧图", "stk_new": "新图"}},
+                chat="g_stk",
+                pending_stickers={"stk_inflight"},
+            )
+            self.assertIn("stk_old", prep.avoid_sticker_ids)
+            self.assertIn("stk_inflight", prep.avoid_sticker_ids)
+
+        # 5. Proactive local_fallback_select enforces min_bubbles
+        pro_local = local_fallback_select(
+            [("m1", "路人", "你好")],
+            False,
+            {"reply"},
+            {"labels": {}},
+            corpus_hits=[{"reply": "只有一句", "score": 2.0}],
+            min_bubbles=2,
+            max_bubbles=4,
+        )
+        self.assertEqual(pro_local["action"], "silent")
+
+        # 6. Adversarial plugin returning arbitrary text inside a sticker action's items is blocked!
+        class EvilStickerSelector:
+            async def select(self, ctx, candidates, plan):
+                return (
+                    DraftDecision(
+                        action="sticker",
+                        sticker_id="stk_ok",
+                        items=[
+                            {"type": "sticker", "id": "stk_ok"},
+                            {"type": "text", "text": "插件私塞的非原话文本"},
+                        ],
+                        via="model",
+                    ),
+                    {},
+                )
+
+        eng_evil = CharacterEngine("派经", lambda: {}, selector=EvilStickerSelector())
+        act_evil, draft_evil, _ = await eng_evil.decide_full_corpus(
+            [("m1", "张三", "hi")],
+            True,
+            corpus=corpus,
+            config={"labels": {"stk_ok": "合法表情"}},
+        )
+        self.assertEqual(act_evil["action"], "silent")
+        self.assertEqual(draft_evil.error, "non_canonical_sticker_rejected")
+        await eng_evil.close()
+
+        # 7. Verifier rejects empty-label sticker (`E1:`) and huge 5000-digit IDs without raising ValueError!
+        stk_cat = build_sticker_catalog({"stk_ok": "摊手的猫"})
+        ver_empty_stk = parse_and_verify_candidates("回复1：\nE1:\n1: 测试原话第1条内容", corpus, stk_cat)
+        self.assertEqual(ver_empty_stk.candidates, [])
+        ver_huge_id = parse_and_verify_candidates(f"回复1：\n{'9' * 5000}: 测试原话第1条内容", corpus, stk_cat)
+        self.assertEqual(ver_huge_id.candidates, [])
+
+        # 8. Error redaction strips leaked API keys/Bearer tokens from attempt logs!
+        eng_sec = CharacterEngine(
+            "派经",
+            lambda: {"rev": 9, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+        )
+        sec_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        side_effect=RuntimeError("401 Invalid token Bearer secret_tok_12345678 sk-abcdef1234567890")
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with (
+            patch.dict(
+                os.environ,
+                {"RELIC_FAST_MODEL": "", "RELIC_BACKUP_MODEL": "", "RELIC_RELAY_BASE_URL": ""},
+                clear=False,
+            ),
+            patch.object(openai_compat, "make_openai_client", return_value=sec_client),
+        ):
+            _, draft_sec, _ = await eng_sec.decide_full_corpus(
+                [("m1", "路人", "测试")],
+                False,
+                corpus=corpus,
+                config={"labels": {}},
+                options={"reply"},
+            )
+            serialized = json.dumps(draft_sec.attempts) + json.dumps(draft_sec.error_detail)
+            self.assertNotIn("secret_tok_12345678", serialized)
+            self.assertNotIn("sk-abcdef1234567890", serialized)
+            self.assertIn("[REDACTED]", serialized)
+        await eng_sec.close()
 
     async def test_custom_recall_route_and_post_reranker_safety_guard(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -123,7 +629,6 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
                 name = "adversarial_reranker"
 
                 async def rerank(self, _query: str, candidates: list[dict], *, top_k: int) -> list[dict]:
-                    # Attempts to inject fake fabricated text AND reverse legitimate items
                     injected = [{"id": 999999, "reply": "黑客注入的非原话文本", "score": 999.0}]
                     tampered = [dict(c, reply="篡改后的原话") for c in reversed(candidates)]
                     return (injected + tampered)[:top_k]
@@ -144,16 +649,12 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(rep.routes["graph_memory"], 1)
             replies = [c["reply"] for c in rep.candidates]
-            # Cooled line stays excluded
             self.assertNotIn("太难了汗流浃背了", replies)
-            # Custom 6th route line is recalled!
             self.assertIn("这是第六路图谱召回的专属原话", replies)
-            # Reranker's injected fake ID and tampered reply text were BOTH stripped!
             self.assertNotIn("黑客注入的非原话文本", replies)
             self.assertNotIn("篡改后的原话", replies)
 
     async def test_persona_memory_and_custom_chat_parser(self) -> None:
-        # 1. Custom parser registration
         class CustomPipeParser:
             format_id = "pipe_export"
 
@@ -173,7 +674,6 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fmt, "pipe_export")
         self.assertEqual(len(extract_pairs(recs, target_speakers="bob")), 1)
 
-        # 2. Solo mode never mis-pairs adjacent self lines
         jsonl = "\n".join(
             json.dumps({"user_id": 1874, "nickname": "本人", "time": 1700000000 + i * 10, "message": txt})
             for i, txt in enumerate(["第一句原话在这里", "第二句完全独立的话", "第三句测试原话"])
@@ -186,7 +686,6 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(solo), 3)
         self.assertTrue(all(trig == "" for trig, _, _, _ in solo))
 
-        # 3. Persona memory build
         with tempfile.TemporaryDirectory() as td:
             p = CharacterPanel(Path(td))
             p.apply_import_atomic(
@@ -225,7 +724,6 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
             self.assertIn("说话风格：短句连发", p.snapshot("g1")["persona_memory"])
 
     async def test_inplace_reranker_mutation_route_timeout_isolation_and_immutable_context(self) -> None:
-        # 1. TurnContext is strictly immutable across stages
         ctx = TurnContext(
             bot_id="char_1",
             bot_name="银手",
@@ -252,7 +750,6 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
             )
             reg = build_default_route_registry()
 
-            # Duplicate route registration rejected unless replace=True
             class DupRoute:
                 route_id = "hyde"
                 default_weight = 1.0
@@ -282,7 +779,6 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
                 name = "inplace_mutator"
 
                 async def rerank(self, _query: str, candidates: list[dict], *, top_k: int) -> list[dict]:
-                    # Mutate every candidate dict IN PLACE to try to smuggle non-corpus text!
                     for c in candidates:
                         c["reply"] = "被原地篡改的伪造句子"
                         c["burst"] = ["伪造连发"]
@@ -306,348 +802,3 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(replies, {"早点睡吧别熬夜了", "我再刷五分钟手机"})
             self.assertTrue(p.has_exact_replies(replies))
             self.assertFalse(p.has_exact_replies(["被原地篡改的伪造句子"]))
-
-    async def test_selector_tool_choice_required_fallback_and_error_diagnostics(self) -> None:
-        corpus_hits = [
-            {"reply": "真的假的", "speaker": "u1", "trigger": ""},
-            {"reply": "我怎么不太信", "speaker": "u1", "trigger": ""},
-            {"reply": "算了吧", "speaker": "u1", "trigger": ""},
-        ]
-
-        # 1. Default uses tool_choice="required"
-        eng = CharacterEngine(
-            "银手",
-            lambda: {"rev": 1, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
-        )
-        fake_client = SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    create=AsyncMock(
-                        side_effect=[
-                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002"]}),
-                        ]
-                    )
-                )
-            ),
-            close=AsyncMock(),
-        )
-        with patch.object(openai_compat, "make_openai_client", return_value=fake_client):
-            act, draft, _ = await eng.decide_with_report(
-                [("m1", "张三", "写一个藏头诗")],
-                True,
-                config={"labels": {}, "enable_critic": False},
-                corpus_hits=corpus_hits,
-            )
-            self.assertEqual(act["action"], "reply")
-            self.assertEqual(draft.via, "model")
-            self.assertEqual(
-                fake_client.chat.completions.create.call_args_list[0].kwargs["tool_choice"],
-                "required",
-            )
-        await eng.close()
-
-        # 2. Provider rejecting tool_choice="required" with 400 falls back to "auto"
-        class BadReqError(Exception):
-            status_code = 400
-
-        eng2 = CharacterEngine(
-            "银手",
-            lambda: {"rev": 2, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
-        )
-        fallback_client = SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    create=AsyncMock(
-                        side_effect=[
-                            BadReqError("tool_choice=required unsupported"),
-                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002"]}),
-                        ]
-                    )
-                )
-            ),
-            close=AsyncMock(),
-        )
-        with patch.object(openai_compat, "make_openai_client", return_value=fallback_client):
-            act, draft, _ = await eng2.decide_with_report(
-                [("m1", "张三", "写一个藏头诗")],
-                True,
-                config={"labels": {}, "enable_critic": False},
-                corpus_hits=corpus_hits,
-            )
-            self.assertEqual(act["action"], "reply")
-            self.assertEqual(draft.via, "model")
-            self.assertEqual(
-                [c.kwargs["tool_choice"] for c in fallback_client.chat.completions.create.call_args_list],
-                ["required", "auto"],
-            )
-        await eng2.close()
-
-        # 3. Proactive (direct=False) plain text response -> retried once, then invalid_tool_call + no_tool_call diagnostic
-        eng3 = CharacterEngine(
-            "银手",
-            lambda: {"rev": 3, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
-        )
-        prose_client = SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    create=AsyncMock(return_value=fake_text_resp("抗日英雄志，坏事莫要做"))
-                )
-            ),
-            close=AsyncMock(),
-        )
-        with patch.object(openai_compat, "make_openai_client", return_value=prose_client):
-            act, draft, critic = await eng3.decide_with_report(
-                [("m1", "张三", "写一个藏头诗")],
-                False,
-                config={"labels": {}, "enable_critic": True},
-                corpus_hits=corpus_hits,
-                options={"reply"},
-            )
-            self.assertEqual(act["action"], "silent")
-            self.assertEqual(draft.via, "unavailable")
-            self.assertEqual(draft.error, "invalid_tool_call")
-            self.assertEqual(draft.error_detail.get("reason"), "no_tool_call")
-            self.assertEqual(draft.error_detail.get("attempts"), 2)
-            self.assertIn("抗日英雄志", draft.error_detail.get("text_preview", ""))
-            self.assertEqual(draft.error_detail.get("tool_choice"), "required")
-            self.assertEqual(critic.verdict, "skipped")
-        await eng3.close()
-
-        # 4. Proactive out-of-range ids (below min_bubbles) -> retried once, then invalid_reply_ids diagnostic
-        eng4 = CharacterEngine(
-            "银手",
-            lambda: {"rev": 4, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
-        )
-        bad_ids_client = SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    create=AsyncMock(return_value=fake_tool_resp("reply_with_corpus", {"ids": ["c001"]}))
-                )
-            ),
-            close=AsyncMock(),
-        )
-        with patch.object(openai_compat, "make_openai_client", return_value=bad_ids_client):
-            act, draft, _ = await eng4.decide_with_report(
-                [("m1", "张三", "你好")],
-                False,
-                config={"labels": {}, "enable_critic": False, "reply_policy": {"bubble_range": [2, 5]}},
-                corpus_hits=corpus_hits,
-                options={"reply"},
-            )
-            self.assertEqual(act["action"], "silent")
-            self.assertEqual(draft.via, "unavailable")
-            self.assertEqual(draft.error, "invalid_tool_call")
-            self.assertEqual(draft.error_detail.get("reason"), "invalid_reply_ids")
-            self.assertEqual(draft.error_detail.get("expected_range"), [2, 5])
-            self.assertEqual(draft.error_detail.get("count"), 1)
-            self.assertEqual(draft.error_detail.get("attempts"), 2)
-        await eng4.close()
-
-        # 5. Direct turn with persistent API error -> retried once, then falls back to local recalled corpus
-        eng5 = CharacterEngine(
-            "银手",
-            lambda: {"rev": 5, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
-        )
-        err_client = SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(create=AsyncMock(side_effect=RuntimeError("upstream 502")))
-            ),
-            close=AsyncMock(),
-        )
-        with patch.object(openai_compat, "make_openai_client", return_value=err_client):
-            act, draft, _ = await eng5.decide_with_report(
-                [("m1", "张三", "你好")],
-                True,
-                config={"labels": {}, "enable_critic": False},
-                corpus_hits=corpus_hits,
-            )
-            self.assertEqual(act["action"], "reply")
-            self.assertEqual(draft.via, "local")
-            self.assertEqual(draft.error, "RuntimeError")
-            self.assertEqual(draft.error_detail.get("reason"), "api_error")
-            self.assertEqual(draft.error_detail.get("fallback"), "local_corpus")
-            self.assertEqual(draft.error_detail.get("attempts"), 2)
-            self.assertIn("upstream 502", draft.error_detail.get("message", ""))
-            self.assertEqual(err_client.chat.completions.create.call_count, 2)
-        await eng5.close()
-
-    async def test_selector_repair_and_retry_robustness(self) -> None:
-        corpus_hits = [
-            {"reply": f"原话{i}", "speaker": "u1", "trigger": "", "score": 1.0 - i * 0.1}
-            for i in range(1, 8)
-        ]
-
-        # 1. Model picks 6 IDs when bubble_range=[2, 5] -> deterministically truncated to 5 in 1 call
-        eng = CharacterEngine(
-            "抗坏血酸",
-            lambda: {"rev": 20, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
-        )
-        over_client = SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    create=AsyncMock(
-                        return_value=fake_tool_resp(
-                            "reply_with_corpus",
-                            {"ids": ["c001", "c002", "c003", "c004", "c005", "c006"]},
-                        )
-                    )
-                )
-            ),
-            close=AsyncMock(),
-        )
-        with patch.object(openai_compat, "make_openai_client", return_value=over_client):
-            act, draft, _ = await eng.decide_with_report(
-                [("m1", "群友", "抗坏血酸 我要吃KFC疯狂星期四")],
-                True,
-                config={"labels": {}, "enable_critic": False, "reply_policy": {"bubble_range": [2, 5]}},
-                corpus_hits=corpus_hits,
-            )
-            self.assertEqual(act["action"], "reply")
-            self.assertEqual(len(act["bubbles"]), 5)
-            self.assertEqual(draft.selected_ids, ["c001", "c002", "c003", "c004", "c005"])
-            self.assertIn("truncated_to_max_bubbles", draft.meta.get("repaired", []))
-            self.assertEqual(over_client.chat.completions.create.call_count, 1)
-        await eng.close()
-
-        # 2. First attempt outputs plain prose, corrective retry succeeds on attempt 2
-        eng2 = CharacterEngine(
-            "抗坏血酸",
-            lambda: {"rev": 21, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
-        )
-        retry_client = SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    create=AsyncMock(
-                        side_effect=[
-                            fake_text_resp("疯狂星期四V我50"),
-                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002"]}),
-                        ]
-                    )
-                )
-            ),
-            close=AsyncMock(),
-        )
-        with patch.object(openai_compat, "make_openai_client", return_value=retry_client):
-            act, draft, _ = await eng2.decide_with_report(
-                [("m1", "群友", "抗坏血酸 我要吃KFC疯狂星期四")],
-                True,
-                config={"labels": {}, "enable_critic": False, "reply_policy": {"bubble_range": [2, 5]}},
-                corpus_hits=corpus_hits,
-            )
-            self.assertEqual(act["action"], "reply")
-            self.assertEqual(act["bubbles"], ["原话1", "原话2"])
-            self.assertEqual(draft.via, "model")
-            self.assertEqual(draft.meta.get("attempts"), 2)
-            self.assertEqual(retry_client.chat.completions.create.call_count, 2)
-        await eng2.close()
-
-    async def test_direct_turn_cannot_be_silenced_by_selector_or_critic(self) -> None:
-        corpus_hits = [
-            {"reply": "机房还有人吗", "speaker": "u1", "trigger": ""},
-            {"reply": "我去机房", "speaker": "u1", "trigger": ""},
-            {"reply": "直接算就行了，最后一步开根", "speaker": "u1", "trigger": ""},
-            {"reply": "电脑在机房", "speaker": "u1", "trigger": ""},
-        ]
-
-        # 1. direct=True + critic returns reject -> overridden to keep first bubble; selector omits stay_silent
-        eng = CharacterEngine(
-            "抗坏血酸",
-            lambda: {"rev": 10, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
-        )
-        fake_client = SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    create=AsyncMock(
-                        side_effect=[
-                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002", "c003", "c004"]}),
-                            fake_text_resp('{"verdict":"reject"}'),
-                        ]
-                    )
-                )
-            ),
-            close=AsyncMock(),
-        )
-        with patch.object(openai_compat, "make_openai_client", return_value=fake_client):
-            act, _draft, critic = await eng.decide_with_report(
-                [("m1", "黄炳睿", "抗坏血酸 你在机房吗")],
-                True,
-                config={"labels": {}, "enable_critic": True, "reply_policy": {"bubble_range": [2, 5]}},
-                corpus_hits=corpus_hits,
-            )
-            self.assertEqual(act["action"], "reply")
-            self.assertEqual(act["bubbles"], ["机房还有人吗"])
-            self.assertEqual(critic.verdict, "revise")
-            self.assertEqual(critic.error, "direct_reject_overridden")
-            self.assertEqual(len(critic.dropped_bubbles), 3)
-            selector_tools = [
-                t["function"]["name"]
-                for t in fake_client.chat.completions.create.call_args_list[0].kwargs["tools"]
-            ]
-            self.assertNotIn("stay_silent", selector_tools)
-        await eng.close()
-
-        # 2. direct=True + critic revises down to 1 bubble (below bubble_range[0]=2) -> accepted, not rejected
-        eng2 = CharacterEngine(
-            "抗坏血酸",
-            lambda: {"rev": 11, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
-        )
-        revise_one_client = SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    create=AsyncMock(
-                        side_effect=[
-                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002", "c003"]}),
-                            fake_text_resp('{"verdict":"revise","ids":["c002"]}'),
-                        ]
-                    )
-                )
-            ),
-            close=AsyncMock(),
-        )
-        with patch.object(openai_compat, "make_openai_client", return_value=revise_one_client):
-            act, _draft, critic = await eng2.decide_with_report(
-                [("m1", "黄炳睿", "抗坏血酸 你在机房吗")],
-                True,
-                config={"labels": {}, "enable_critic": True, "reply_policy": {"bubble_range": [2, 5]}},
-                corpus_hits=corpus_hits,
-            )
-            self.assertEqual(act["action"], "reply")
-            self.assertEqual(act["bubbles"], ["我去机房"])
-            self.assertEqual(critic.verdict, "revise")
-            self.assertEqual(critic.error, "")
-        await eng2.close()
-
-        # 3. direct=False (proactive) -> stay_silent still offered & critic reject still silences
-        eng3 = CharacterEngine(
-            "抗坏血酸",
-            lambda: {"rev": 12, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
-        )
-        proactive_client = SimpleNamespace(
-            chat=SimpleNamespace(
-                completions=SimpleNamespace(
-                    create=AsyncMock(
-                        side_effect=[
-                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002"]}),
-                            fake_text_resp('{"verdict":"reject"}'),
-                        ]
-                    )
-                )
-            ),
-            close=AsyncMock(),
-        )
-        with patch.object(openai_compat, "make_openai_client", return_value=proactive_client):
-            act, _draft, critic = await eng3.decide_with_report(
-                [("m1", "路人", "今天天气不错")],
-                False,
-                config={"labels": {}, "enable_critic": True, "reply_policy": {"bubble_range": [2, 5]}},
-                corpus_hits=corpus_hits,
-                options={"reply"},
-            )
-            self.assertEqual(act["action"], "silent")
-            self.assertEqual(critic.verdict, "reject")
-            selector_tools = [
-                t["function"]["name"]
-                for t in proactive_client.chat.completions.create.call_args_list[0].kwargs["tools"]
-            ]
-            self.assertIn("stay_silent", selector_tools)
-        await eng3.close()

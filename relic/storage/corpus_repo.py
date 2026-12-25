@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -9,7 +10,16 @@ import sqlite3
 import time
 from typing import Any, Callable, Iterable
 
-from relic.domain.models import CARD_FIELDS, COOLDOWN_SECONDS, text_digest
+from relic.domain.models import (
+    CARD_FIELDS,
+    COOLDOWN_SECONDS,
+    STICKER_AVOID_RECENT_COUNT,
+    STICKER_AVOID_SECONDS,
+    TEXT_AVOID_RECENT_COUNT,
+    TEXT_AVOID_SECONDS,
+    sticker_usage_key,
+    text_digest,
+)
 from relic.pipeline.ingestion.text_utils import retrieve_corpus_bm25, tokenize_terms
 from relic.storage.sqlite import SQLitePool
 
@@ -43,10 +53,12 @@ class CorpusRepo:
         self.pool = pool
         self._burst_cache: tuple[Any, dict[int, tuple[str, ...]]] | None = None
         self._light_cache: tuple[Any, list[tuple[int, str, str, bool]]] | None = None
+        self._unique_cache: tuple[Any, tuple[tuple[str, ...], int, str]] | None = None
 
     def invalidate_caches(self) -> None:
         self._burst_cache = None
         self._light_cache = None
+        self._unique_cache = None
 
     def _insert_corpus_in_tx(
         self,
@@ -188,24 +200,124 @@ class CorpusRepo:
                 (str(chat), text_digest(reply_text), stamp),
             )
 
+    def record_sticker_usage(self, chat: str, sticker_id: str, now: int | None = None) -> None:
+        self.record_usage(chat, sticker_usage_key(sticker_id), now=now)
+
     def get_usage_map(self, chat: str | None = None) -> dict[str, dict[str, int]]:
-        _ = chat  # Bot-wide global cooldown across all rooms for the same character
         with self.pool.connect() as db:
-            return {
-                key: {"use_count": int(count), "last_used_ts": int(ts)}
-                for key, count, ts in db.execute(
-                    "SELECT reply_hash,SUM(use_count),MAX(last_used_ts) FROM corpus_usage GROUP BY reply_hash"
+            if chat is not None and str(chat):
+                rows = db.execute(
+                    "SELECT reply_hash, use_count, last_used_ts FROM corpus_usage WHERE chat=?",
+                    (str(chat),),
                 ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT reply_hash, SUM(use_count), MAX(last_used_ts) FROM corpus_usage GROUP BY reply_hash"
+                ).fetchall()
+            return {
+                str(key): {"use_count": int(count), "last_used_ts": int(ts)}
+                for key, count, ts in rows
             }
 
-    def reply_cooling(self, reply_text: str) -> bool:
+    def get_chat_avoid_state(
+        self,
+        chat: str,
+        *,
+        sticker_ids: Iterable[str] = (),
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Return per-chat avoided text hashes (7d or last 30 msgs) and sticker IDs (2d or last 15 msgs)."""
+        ts_now = float(time.time() if now is None else now)
+        text_cutoff = ts_now - TEXT_AVOID_SECONDS
+        sticker_cutoff = ts_now - STICKER_AVOID_SECONDS
+        sticker_hash_to_id = {
+            text_digest(sticker_usage_key(str(sid))): str(sid)
+            for sid in sticker_ids
+            if str(sid)
+        }
         with self.pool.connect() as db:
+            rows = db.execute(
+                "SELECT reply_hash, last_used_ts FROM corpus_usage WHERE chat=? ORDER BY last_used_ts DESC",
+                (str(chat),),
+            ).fetchall()
+
+        text_hashes: set[str] = set()
+        text_order: list[str] = []
+        avoid_stickers: set[str] = set()
+        for idx, (raw_hash, raw_ts) in enumerate(rows):
+            h = str(raw_hash)
+            used_ts = float(raw_ts or 0)
+            sid = sticker_hash_to_id.get(h)
+            if sid is not None:
+                if idx < STICKER_AVOID_RECENT_COUNT or used_ts > sticker_cutoff:
+                    avoid_stickers.add(sid)
+            else:
+                if idx < TEXT_AVOID_RECENT_COUNT or used_ts > text_cutoff:
+                    text_hashes.add(h)
+                    text_order.append(h)
+        return {
+            "text_hashes": text_hashes,
+            "text_order": text_order,
+            "sticker_ids": avoid_stickers,
+        }
+
+    def reply_cooling(self, reply_text: str, chat: str | None = None, now: float | None = None) -> bool:
+        ts_now = float(time.time() if now is None else now)
+        digest = text_digest(reply_text)
+        with self.pool.connect() as db:
+            if chat is not None and str(chat):
+                cutoff = ts_now - TEXT_AVOID_SECONDS
+                if db.execute(
+                    "SELECT 1 FROM corpus_usage WHERE chat=? AND reply_hash=? AND last_used_ts>? LIMIT 1",
+                    (str(chat), digest, cutoff),
+                ).fetchone():
+                    return True
+                recent_rows = db.execute(
+                    "SELECT reply_hash FROM corpus_usage WHERE chat=? ORDER BY last_used_ts DESC LIMIT ?",
+                    (str(chat), TEXT_AVOID_RECENT_COUNT),
+                ).fetchall()
+                return any(str(r[0]) == digest for r in recent_rows)
             return bool(
                 db.execute(
                     "SELECT 1 FROM corpus_usage WHERE reply_hash=? AND last_used_ts>? LIMIT 1",
-                    (text_digest(reply_text), time.time() - COOLDOWN_SECONDS),
+                    (digest, ts_now - COOLDOWN_SECONDS),
                 ).fetchone()
             )
+
+    def sticker_cooling(self, sticker_id: str, chat: str, now: float | None = None) -> bool:
+        ts_now = float(time.time() if now is None else now)
+        digest = text_digest(sticker_usage_key(sticker_id))
+        with self.pool.connect() as db:
+            if db.execute(
+                "SELECT 1 FROM corpus_usage WHERE chat=? AND reply_hash=? AND last_used_ts>? LIMIT 1",
+                (str(chat), digest, ts_now - STICKER_AVOID_SECONDS),
+            ).fetchone():
+                return True
+            recent_rows = db.execute(
+                "SELECT reply_hash FROM corpus_usage WHERE chat=? ORDER BY last_used_ts DESC LIMIT ?",
+                (str(chat), STICKER_AVOID_RECENT_COUNT),
+            ).fetchall()
+            return any(str(r[0]) == digest for r in recent_rows)
+
+    def get_full_unique_replies(self) -> tuple[tuple[str, ...], int, str]:
+        """Return cached deduplicated canonical corpus utterances in stable order, total row count, and SHA256 digest."""
+        with self.pool.connect() as db:
+            sig = db.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM corpus").fetchone()
+            if self._unique_cache and self._unique_cache[0] == sig:
+                return self._unique_cache[1]
+            total_rows = int(sig[0]) if sig else 0
+            rows = db.execute("SELECT reply_text FROM corpus ORDER BY id ASC").fetchall()
+        seen: dict[str, None] = {}
+        for (raw_reply,) in rows:
+            if isinstance(raw_reply, str) and raw_reply.strip():
+                seen.setdefault(raw_reply, None)
+        unique_replies = tuple(seen.keys())
+        hasher = hashlib.sha256()
+        for idx, line in enumerate(unique_replies, 1):
+            hasher.update(f"{idx}:{line}\n".encode("utf-8"))
+        result = (unique_replies, total_rows, hasher.hexdigest()[:16])
+        self._unique_cache = (sig, result)
+        return result
 
     def has_corpus(self) -> bool:
         with self.pool.connect() as db:

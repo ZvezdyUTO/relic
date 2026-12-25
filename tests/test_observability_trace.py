@@ -53,33 +53,15 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
                     completions=SimpleNamespace(
                         create=AsyncMock(
                             side_effect=[
-                                # Dry-run turn: Plan -> Select -> Critic
+                                # Dry-run turn: single full-corpus 3-candidate LLM call
                                 fake_text_resp(
-                                    json.dumps(
-                                        {
-                                            "reply_intent": "约吃烧烤",
-                                            "mood": "开心",
-                                            "queries": ["去吃烧烤吧", "烤茄子"],
-                                            "response_act": ["playful"],
-                                        },
-                                        ensure_ascii=False,
-                                    )
+                                    "回复1：\n1: 去吃烧烤吧\n2: 顺便来两串烤茄子\n"
+                                    "回复2：\n3: 昨天导员找我签字了"
                                 ),
-                                fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002", "c003"]}),
-                                fake_text_resp('{"verdict":"revise","ids":["c001","c002"]}'),
-                                # Live turn: Plan -> Select -> Critic
+                                # Live turn: single full-corpus LLM call with 2-bubble reply
                                 fake_text_resp(
-                                    json.dumps(
-                                        {
-                                            "reply_intent": "赞同吃烧烤",
-                                            "mood": "馋",
-                                            "queries": ["去吃烧烤吧", "烤茄子"],
-                                        },
-                                        ensure_ascii=False,
-                                    )
+                                    "回复1：\n1: 去吃烧烤吧\n2: 顺便来两串烤茄子"
                                 ),
-                                fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002"]}),
-                                fake_text_resp('{"verdict":"keep"}'),
                             ]
                         )
                     )
@@ -88,6 +70,8 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
             )
 
             with patch.object(openai_compat, "make_openai_client", return_value=fake_client):
+                import random
+
                 eng = CharacterEngine(
                     "银手",
                     lambda: {
@@ -96,6 +80,7 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
                         "api_key": "k",
                         "chat_model": "mock-gpt",
                     },
+                    rng=random.Random(1),
                 )
                 bot = BotEngine(
                     store,
@@ -164,9 +149,10 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
                 assert dry_trace is not None
                 self.assertEqual(dry_trace["outcome"], "dry_run")
                 self.assertEqual(dry_trace["mode"], "observe_dry_run")
-                self.assertEqual(dry_trace["stages"]["plan"]["reply_intent"], "约吃烧烤")
-                self.assertEqual(dry_trace["stages"]["critic"]["verdict"], "revise")
-                self.assertEqual(len(dry_trace["stages"]["critic"]["dropped_bubbles"]), 1)
+                self.assertEqual(dry_trace["stages"]["catalog"]["unique_count"], 3)
+                self.assertEqual(dry_trace["stages"]["select"]["tier"], "primary")
+                self.assertEqual(len(dry_trace["stages"]["select"]["candidates"]), 2)
+                self.assertEqual(dry_trace["stages"]["select"]["chosen_rank"], 1)
                 self.assertEqual(len(dry_trace["final_bubbles"]), 2)
 
                 # 3. Switch to Live mode -> sends bubbles AND records `sent` trace + telemetry metrics!
@@ -196,8 +182,12 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(metrics["last_24h"]["received"], 2)
                 self.assertEqual(metrics["last_24h"]["dry_run"], 1)
                 self.assertEqual(metrics["last_24h"]["sent"], 1)
-                self.assertEqual(metrics["last_24h"]["critic_revise"], 1)
                 self.assertGreaterEqual(metrics["latency"]["samples"], 2)
+                # Confirm only 2 total LLM calls (1 for dry-run, 1 for live) — no HyDE or Critic calls!
+                self.assertEqual(fake_client.chat.completions.create.call_count, 2)
+                # Confirm per-chat avoidance recorded for live sent bubbles
+                self.assertTrue(panel.reply_cooling("去吃烧烤吧", chat="111111"))
+                self.assertFalse(panel.reply_cooling("去吃烧烤吧", chat="999999"))
 
                 # Live bus received real-time events
                 self.assertFalse(sub_q.empty())
@@ -394,5 +384,120 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(trace["stages"]["select"]["error_detail"]["reason"], "no_tool_call")
             self.assertEqual(trace["stages"]["delivery"]["reason"], "select_unavailable")
             self.assertEqual(trace["stages"]["delivery"]["error"], "invalid_tool_call")
+            obs.close()
+            store.close()
+
+    async def test_mixed_text_and_sticker_burst_and_presend_backup_candidate_swap(self) -> None:
+        from relic.providers.media import save_sticker_bytes
+        from tests.helpers import make_png_bytes
+
+        with tempfile.TemporaryDirectory() as td:
+            panel = CharacterPanel(Path(td))
+            asset_id, fname = save_sticker_bytes(Path(td), make_png_bytes())
+            panel.add_asset(asset_id, fname, "u1", 1000, fname)
+            panel.apply_import_atomic(
+                "seed.jsonl",
+                "jsonl",
+                [
+                    ("报错", "别着急，让监控再跑一会儿", "u1", 1000),
+                    ("报错", "这个锅先放着，等它自己凉", "u1", 1005),
+                ],
+            )
+            rev, st = panel.state()
+            st["enabled_groups"] = ["333333"]
+            st["live_reply"] = True
+            st["stickers_enabled"] = True
+            st["stickers"] = [{"id": asset_id, "text": "摊手的猫", "on": True}]
+            panel.save(rev, st)
+
+            store = ChatStateRepo(Path(td) / "state.db")
+            obs = ObservabilityRepo(store)
+            sent_ops: list[tuple[str, str | None]] = []
+
+            class CaptureSend:
+                stickers: dict[str, str] = {}
+
+                async def __call__(self, chat_type, chat_id, action, line=None, index=0):
+                    sent_ops.append((action["action"], action.get("id") if action["action"] == "sticker" else line))
+                    return f"mix_mid_{len(sent_ops)}"
+
+            # Simulate a concurrent turn consuming candidate 1's text right before send -> _reserve_lock swaps to backup candidate 2 (mixed text + sticker)!
+            class BackupSwapEngine:
+                name = "派经"
+                model = "mock"
+                vision = ""
+
+                async def decide_full_corpus(self, *a, **kw):
+                    from relic.domain.pipeline import CriticReport, DraftDecision
+
+                    panel.record_corpus_usage("333333", "别着急，让监控再跑一会儿")
+                    action = {
+                        "action": "reply",
+                        "bubbles": ["别着急，让监控再跑一会儿"],
+                        "items": [{"type": "text", "text": "别着急，让监控再跑一会儿"}],
+                        "via": "model",
+                        "source": "corpus",
+                        "meta": {
+                            "backup_candidates": [
+                                {
+                                    "rank": 2,
+                                    "weight": 3,
+                                    "items": [
+                                        {"type": "text", "text": "这个锅先放着，等它自己凉"},
+                                        {"type": "sticker", "id": asset_id},
+                                    ],
+                                    "bubbles": ["这个锅先放着，等它自己凉"],
+                                    "sticker_id": asset_id,
+                                }
+                            ]
+                        },
+                    }
+                    draft = DraftDecision(
+                        action="reply",
+                        bubbles=["别着急，让监控再跑一会儿"],
+                        items=action["items"],
+                        via="model",
+                        tier="primary",
+                        model="mock",
+                    )
+                    return action, draft, CriticReport(enabled=False, verdict="skipped")
+
+            bot = BotEngine(
+                store,
+                BackupSwapEngine(),
+                CaptureSend(),
+                owner="90001",
+                self_id="10001",
+                name="派经",
+                obs_repo=obs,
+            )
+            bot.panel = panel
+            with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.01):
+                bot.receive(
+                    {
+                        "post_type": "message",
+                        "message_type": "group",
+                        "self_id": 10001,
+                        "group_id": 333333,
+                        "user_id": 777,
+                        "message_id": "m_mix",
+                        "sender": {"nickname": "测试群友"},
+                        "message": [
+                            {"type": "at", "data": {"qq": "10001"}},
+                            {"type": "text", "data": {"text": "线上报错了"}},
+                        ],
+                    }
+                )
+                await asyncio.gather(*list(bot.jobs | bot.bg_jobs))
+
+            self.assertEqual(
+                sent_ops,
+                [
+                    ("quote_reply", "这个锅先放着，等它自己凉"),
+                    ("sticker", asset_id),
+                ],
+            )
+            self.assertTrue(panel.reply_cooling("这个锅先放着，等它自己凉", chat="333333"))
+            self.assertTrue(panel.sticker_cooling(asset_id, chat="333333"))
             obs.close()
             store.close()

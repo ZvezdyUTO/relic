@@ -261,11 +261,29 @@ class CharacterPanel:
     def record_corpus_usage(self, chat: str, reply_text: str, now: int | None = None) -> None:
         self.corpus.record_usage(chat, reply_text, now=now)
 
+    def record_sticker_usage(self, chat: str, sticker_id: str, now: int | None = None) -> None:
+        self.corpus.record_sticker_usage(chat, sticker_id, now=now)
+
     def get_usage_map(self, chat: str | None = None) -> dict[str, dict[str, int]]:
         return self.corpus.get_usage_map(chat)
 
-    def reply_cooling(self, reply_text: str) -> bool:
-        return self.corpus.reply_cooling(reply_text)
+    def get_chat_avoid_state(
+        self,
+        chat: str,
+        *,
+        sticker_ids: Iterable[str] = (),
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        return self.corpus.get_chat_avoid_state(chat, sticker_ids=sticker_ids, now=now)
+
+    def reply_cooling(self, reply_text: str, chat: str | None = None, now: float | None = None) -> bool:
+        return self.corpus.reply_cooling(reply_text, chat=chat, now=now)
+
+    def sticker_cooling(self, sticker_id: str, chat: str, now: float | None = None) -> bool:
+        return self.corpus.sticker_cooling(sticker_id, chat, now=now)
+
+    def get_full_unique_replies(self) -> tuple[tuple[str, ...], int, str]:
+        return self.corpus.get_full_unique_replies()
 
     def has_corpus(self) -> bool:
         return self.corpus.has_corpus()

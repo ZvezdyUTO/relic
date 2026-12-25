@@ -1,31 +1,36 @@
 # 决策管线与可观测性
 
-决策管线（`relic/pipeline/`）将离线语料整理为可检索记忆体，在线按「规划 → 混合召回 → 选句与只删不改审稿」三阶段产出纯原话回复；可观测性层（`relic/observability/` 与 `relic/storage/observability_repo.py`）记录全链路事件与回放图。
+决策管线（`relic/pipeline/`）将离线语料整理为去重短编号原话库，在线按「全量语料装配与按群避重 → 全量挑梗与双重核对 → 6:3:1 加权抽签与六级降级」产出纯原话回复；可观测性层（`relic/observability/` 与 `relic/storage/observability_repo.py`）记录全链路事件与回放图。
 
-入口：`relic/pipeline/decision/coordinator.py`、`relic/pipeline/retrieval/service.py`、`relic/pipeline/ingestion/`、`relic/observability/bus.py`、`relic/observability/tracer.py`。
+入口：`relic/pipeline/decision/coordinator.py`、`relic/pipeline/decision/catalog.py`、`relic/pipeline/decision/prompting.py`、`relic/pipeline/decision/verifier.py`、`relic/pipeline/decision/sampler.py`、`relic/pipeline/decision/selector.py`、`relic/pipeline/retrieval/service.py`、`relic/pipeline/ingestion/`、`relic/observability/bus.py`、`relic/observability/tracer.py`。
 
 ## 离线语料与人物记忆
 
 - **解析与双模式抽取**：`ParserRegistry`（`relic/pipeline/ingestion/parsers.py`）支持多格式聊天导出并允许注册自定义 `ChatLogParser`。抽取阶段自动区分多人对话对（`pairs`）与单人纯原话（`solo`），入库时原子写入 `corpus` 与倒排表 `corpus_terms`；短间隔连发图谱（`burst_map`）在查询阶段按时间戳动态推导并缓存（`relic/storage/corpus_repo.py`），不作为独立表在导入时落盘。
 - **人物记忆提炼**：`relic/pipeline/ingestion/persona_builder.py` 分层均匀抽样原话做 Map-Reduce 归纳，写入 `panel.db` 的 `persona_memory` 表，并以 `0600` 权限原子替换镜像至 `data/<bot_id>/persona_memory.md`。
 
-## 在线三阶段决策与纯原话不变量
+## 全量语料「只挑不写」在线决策与纯原话不变量
 
-1. **Stage 1 · 规划（`RetrievalPlanner`）**：`HydeRetrievalPlanner`（`relic/pipeline/decision/planner.py`）在接触候选原话前，基于最近上下文、引用消息、视觉标签与人物记忆产出意图、情绪、口语化假设检索句与动作桶。
-2. **Stage 2 · 多路召回、MMR 与安全重排（`RetrievalPipeline`）**：
-   - `RecallRouteRegistry` 并发执行所有已注册 `RecallRoute`，单路超时或异常隔离记录在 `route_errors`，不拖垮整轮召回；`asyncio.CancelledError` 必须向上传播。
-   - 当 `hyde` 路有命中时，`raw` 路权重自动降权（反之升权），经 RRF 融合、本地质量乘子、跨会话 3 小时硬冷却（`COOLDOWN_SECONDS`）与分层贪心 MMR 选出多样候选。
-   - **PostReranker 规范快照护栏**：在执行所有 reranker 之前，`RetrievalPipeline` 一次性构建候选的 `copy.deepcopy` 规范快照（`canonical`）。每个 reranker 返回后仅提取合法 `id` 并从 `canonical` 重建候选：忽略对正文的修改、过滤未知 `id`、去除重复 `id`，保留合法子集及顺序；若返回结果全部被过滤，则保留该 reranker 之前的 `hits`；超时、异常或非列表返回记入 `reranker_errors` 并降级跳过。由于 `canonical` 在多 reranker 循环外创建，后续 reranker 仍可重选前一个 reranker 过滤掉的原始合法候选。
-3. **Stage 3 · 纯原话选句与只删不改审稿（`ReplySelector` + `ReplyCritic`）**：
-   - **纯原话多层复核**：除 `ToolCallingSelector`（`relic/pipeline/decision/selector.py`）仅暴露 `reply_with_corpus(ids)`、`send_sticker(id)` 与 `stay_silent()` 外，`DecisionCoordinator`（`relic/pipeline/decision/coordinator.py`）会复核候选正文，`BotEngine`（`relic/runtime/bot_engine.py`）在发送前还会对数据库原话做精确校验、并发预留与冷却复查。
-   - **Direct 与 Proactive 差异**：
-     - `direct` 轮次只要存在可用回复或表情包工具，`reply_tools()` 不提供 `stay_silent`（仅当候选不足且无可用表情包时才提供 `stay_silent`）；但模型 API 失败、工具参数非法、冷却或运行时策略仍可能导致静默。
-     - `DeletionOnlyCritic`（`relic/pipeline/decision/critic.py`）只允许按原顺序保留子集，禁止改写原话：`proactive` 轮次最低保留条数为配置的 `min_bubbles`（`reject` 或删后不足则整轮静默）；`direct` 轮次最低保留 1 条，且当 Critic 明确 `reject` 或返回非法删改时，只要草稿有效就兜底保留首句而非整轮静默。
-   - 模型不调用工具或返回自由文本时按失败/静默处理并记录诊断信息，必要时兼容不支持 `tool_choice="required"` 的后端做受控回退。
+1. **全量语料装配与按群四维避重（`DecisionCoordinator.prepare_full_corpus`、`CorpusCatalog`）**：
+   - 在线请求默认不做词面预筛选，直接从 `CorpusRepo.get_full_unique_replies()` 读取缓存的去重原话表，按稳定顺序编排为短编号 `1: 原句`（表情包白名单按 `asset_id` 稳定排序为 `E1: 内容说明`）；仅当语料超出硬字符预算或上游返回上下文超长错误时才触发确定性预算缩容。
+   - **动静分离 Prompt**：角色规则、接话三原则、全量语料与表情包白名单固定置于 `system` 前缀以利于前缀缓存；当轮对话（含说话人消歧、引用链、无视觉标签图片提示）与最多 400 条本群避重列表置于 `user` 消息，且首行固定前缀避免斜杠命令劫持。
+   - **按群四维避重**（各会话独立互不阻断）：① 对方刚说的那句（若本身在语料库内）；② 本群最近 30 条去重发出记录内或 7 天内发过的文字；③ 本群最近 15 条去重发出记录内或 2 天内发过的表情包；④ 本群并发在途尚未发完的原话与表情包。
+2. **编号 + 原文双重核对与 6:3:1 加权抽签（`verifier.py`、`sampler.py`）**：
+   - 模型按名次输出 3 个候选（可含连发文字与最多 1 张表情包）。服务端对每一行执行「编号用来找，原文用来对」三态校验：① 编号与原文大体一致（容忍标点、全半角、轻微抄错或只抄开头）→ 一律采用语料库精确原句；② 编号错但原文唯一命中语料库 → 按原文认回库内原句；③ 均对不上 → 丢弃该行并**立即截断该候选后续句子**。
+   - **避重滤除与开头抢救**：任一行命中四维避重的候选整条滤除，剩余完整候选按原始名次权重 `6:3:1` 抽签；若全部候选均命中避重，依次尝试各候选最长的无避重开头前缀并按权重抽签；仍无可用项则直接进入本地匹配兜底。
+   - **纯原话多层复核**：除 `parse_and_verify_candidates` 与 `CharacterEngine.decide_full_corpus` 校验外，`BotEngine` 在发送前还在 `_reserve_lock` 下对 `panel.db` 执行 `has_exact_replies` 精确原话复核、表情包白名单复核、并发冲突占坑与备选候选切换。
+3. **六级降级链路与 Direct/Proactive 差异（`FullCorpusSelector`、`OpenAICompatGateway`）**：
+   - 模型无可用候选（超时、接口报错、返回为空、试图调用工具、零有效核对行或额度耗尽）时，依次尝试：① 常规请求（`primary`）→ ② 快速请求（`fast`）→ ③ 可选备用模型（`backup`）→ ④ 可选 Relay 兼容接口（`relay`）→ ⑤ 本地字词匹配（`local_match`）→ ⑥ 随机原句（`random_original`，仅 `direct`）。
+   - 识别到 429 或额度耗尽错误时，`QuotaCircuitBreaker` 对对应额度池熔断（按恢复提示跳过，最长 30 分钟；切换 API 配置或密钥后立即重置）。
+   - `direct` 轮次在语料非空时由六级降级兜底保证产出合法原话；`proactive` 轮次允许模型显式输出沉默，且模型全线异常时降级为静默（`via="unavailable"`）而不强行发送低置信本地匹配。
+4. **可插拔本地/混合召回与 PostReranker 安全护栏（`RetrievalPipeline`）**：
+   - `RecallRouteRegistry` 并发执行已注册 `RecallRoute`，单路超时或异常隔离记录在 `route_errors`，`asyncio.CancelledError` 必须向上传播。
+   - `PostReranker` 执行前一次性构建候选的 `copy.deepcopy` 规范快照（`canonical`），返回后仅按合法 `id` 从规范快照重建候选，彻底阻断插件篡改原话正文或注入未知 `id`。
 
 ## 可观测性、批量落盘与隐私边界
 
 - **写入与读一致性**：`ObservabilityRepo`（`relic/storage/observability_repo.py`）在文件库模式下使用有界缓冲队列（`MAX_WRITE_BUFFER`）与后台守护线程批量提交；查询前自动 `flush()` 保证读侧看到最新已入队记录。极端背压下优先丢弃最旧的普通事件/指标，尽量保留 `decision_traces`。内存库模式直接同步写入。
+- **全链路决策审计**：每轮 Trace 在 `stages.catalog` 记录全量语料去重数、估算 Token、语料指纹与避重条数；在 `stages.select` 记录命中降级层级、全部模型尝试链、3 个候选及抽签状态、双重核对统计与避重抢救策略。
 - **SSE 实时总线**：`BotLiveBus`（`relic/observability/bus.py`）支持从工作线程通过 `call_soon_threadsafe` 投递事件，订阅队列满时丢弃最旧事件（有损实时流，不可替代持久化查询）。`pending_rooms` 通过递增 `seq` 防止旧任务清理误删新任务的待发状态。
-- **观察模式试跑隔离**：`live_reply=False` 时默认零模型消耗；开启 `dry_run_in_observe=True` 后执行完整规划、召回、选句与审稿并落盘 `decision_traces`（`mode="observe_dry_run"`、`outcome="dry_run"`）。其隔离边界是：**绝不外发消息、不写入发送气泡/回复轮次账本、不写入 `corpus_usage` 冷却表、不标记触发消息已回复**；但仍可能按常规入站流程记录消息历史、在 `rate_events` 中记录 `mention` 事件以及执行自动语料采集。
+- **观察模式试跑隔离**：`live_reply=False` 时默认零模型消耗；开启 `dry_run_in_observe=True` 后执行完整语料装配、全量选句、双重核对与避重抽签并落盘 `decision_traces`（`mode="observe_dry_run"`、`outcome="dry_run"`）。其隔离边界是：**绝不外发消息、不写入发送气泡/回复轮次账本、不写入 `corpus_usage` 避重表、不标记触发消息已回复**；但仍可能按常规入站流程记录消息历史、在 `rate_events` 中记录 `mention` 事件以及执行自动语料采集。
 - **非白名单群隐私边界**：未开启白名单的群聊在进入记录前即被拦截，不产生 `messages`、`event_logs`、`decision_traces` 或 SSE 广播。

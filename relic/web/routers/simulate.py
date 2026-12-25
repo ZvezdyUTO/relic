@@ -52,7 +52,7 @@ def build_simulate_router(ctx: WebContext) -> APIRouter:
         bot_name = bot_card["name"] if bot_card else "Relic"
         platform = bot_card["platform"] if bot_card else "onebot_v11"
         provider = ctx.reg.get_api_config if use_model else (lambda: {})
-        eng = CharacterEngine(bot_name, provider)
+        eng = CharacterEngine(bot_name, provider, allow_models=use_model)
 
         tracer = TurnTraceBuilder(
             bot_id=bid,
@@ -78,37 +78,27 @@ def build_simulate_router(ctx: WebContext) -> APIRouter:
 
         try:
             attempted = bool(eng.model)
-            corpus_hits, meta, plan_obj, recall_rep = await DEFAULT_DECISION_COORDINATOR.run_retrieval(
+            action, draft_rep, _critic, prepared = await DEFAULT_DECISION_COORDINATOR.run_turn(
                 panel=store,
-                rows=rows,
-                engine=eng,
-                direct=direct,
-                config=cfg,
-                chat="sim",
-                bot_id=bid,
-                exclude_current=exclude_current,
-                quoted_message=quoted_message,
-                tracer=tracer,
-            )
-            action, _draft, _critic = await DEFAULT_DECISION_COORDINATOR.run_selection_and_critic(
                 engine=eng,
                 rows=rows,
                 direct=direct,
                 bot_id=bid,
                 chat_key="sim",
                 config=cfg,
-                corpus_hits=corpus_hits,
                 options={"reply"},
                 quoted_message=quoted_message,
-                plan=plan_obj,
-                cooling_hashes=recall_rep.cooling_hashes,
+                exclude_current=exclude_current,
                 tracer=tracer,
             )
+            corpus_hits = prepared.legacy_hits
+            meta = prepared.summary.to_dict()
         finally:
             await eng.close()
 
         bubbles = list(action.get("bubbles") or [])
-        stk_id = str(action.get("id") or "") if action.get("action") == "sticker" else ""
+        items = list(action.get("items") or [])
+        stk_id = str(action.get("id") or action.get("sticker_id") or "")
         outcome = "silent" if action.get("action") == "silent" else "dry_run"
         final_trace = tracer.finalize(
             outcome=outcome,
@@ -128,6 +118,8 @@ def build_simulate_router(ctx: WebContext) -> APIRouter:
         used_model = via == "model"
         return {
             "action": action,
+            "items": items,
+            "tier": draft_rep.tier,
             "used_model": used_model,
             "unavailable": bool(attempted and via == "unavailable"),
             "fallback": bool(attempted and via == "local"),

@@ -5,10 +5,11 @@ import { renderGraph } from "../graph.js";
 
 const stageNames = {
   vision: "识图中",
-  planning: "Stage 1 规划中",
-  recalling: "Stage 2 五路召回中",
-  selecting: "Stage 3 选句审稿中",
-  sending: "Stage 4 发送中",
+  preparing: "装配全量语料与避重",
+  planning: "规划中",
+  recalling: "召回中",
+  selecting: "全量挑梗与双重核对中",
+  sending: "拟人连发中",
 };
 
 const eventBadges = {

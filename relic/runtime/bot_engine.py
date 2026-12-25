@@ -37,6 +37,51 @@ STOP_TURN_RE = re.compile(
 )
 
 
+def _normalize_outbound_items(
+    action: dict[str, Any],
+    *,
+    max_text: int,
+) -> list[dict[str, Any]]:
+    """Normalize reply/sticker/mixed actions into an ordered outbound item list."""
+    raw_items = action.get("items")
+    out: list[dict[str, Any]] = []
+    text_cnt = 0
+    has_sticker = False
+    if isinstance(raw_items, list) and raw_items:
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            kind = str(it.get("type") or "")
+            if kind == "sticker":
+                sid = str(it.get("id") or "")
+                if sid and not has_sticker:
+                    out.append({"type": "sticker", "id": sid})
+                    has_sticker = True
+            elif kind == "text":
+                txt = str(it.get("text") or "")
+                if txt and text_cnt < max_text:
+                    out.append({"type": "text", "text": txt})
+                    text_cnt += 1
+        return out
+    if action.get("action") == "sticker" and action.get("id"):
+        return [{"type": "sticker", "id": str(action["id"])}]
+    for b in list(action.get("bubbles") or [])[:max_text]:
+        if isinstance(b, str) and b:
+            out.append({"type": "text", "text": b})
+    return out
+
+
+def _bubble_pause_seconds(item: dict[str, Any]) -> float:
+    """Compute human-like typing pause before subsequent messages, scaling with BUBBLE_INTERVAL."""
+    if BUBBLE_INTERVAL <= 0:
+        return 0.0
+    if item.get("type") == "sticker":
+        return round(BUBBLE_INTERVAL * 0.85, 3)
+    text_len = len(str(item.get("text") or ""))
+    factor = 0.65 + min(1.75, text_len * 0.065)
+    return round(BUBBLE_INTERVAL * factor, 3)
+
+
 class BotEngine:
     """Platform-agnostic per-character message processor, state machine, and trace recorder."""
 
@@ -77,7 +122,9 @@ class BotEngine:
         self.non_interruptible_sends: set[asyncio.Task[Any]] = set()
         self.vision: Any = None
         self.panel: Any = None
-        self.pending_replies: set[str] = set()
+        self._reserve_lock = asyncio.Lock()
+        self.pending_replies: dict[str, set[str]] = defaultdict(set)
+        self.pending_stickers: dict[str, set[str]] = defaultdict(set)
         self.coordinator = coordinator or DEFAULT_DECISION_COORDINATOR
         self.obs: ObservabilityRepo | None = obs_repo or (
             ObservabilityRepo(store) if isinstance(store, ChatStateRepo) else None
@@ -1005,7 +1052,8 @@ class BotEngine:
         private = chat_type == "private"
         is_dry_run = pinned_mode == "observe_dry_run"
         cur_task = asyncio.current_task()
-        reserved: set[str] = set()
+        reserved_texts: set[str] = set()
+        reserved_stickers: set[str] = set()
         tracer: TurnTraceBuilder | None = None
         trace_closed = False
         planned_bubbles: list[str] = []
@@ -1092,11 +1140,21 @@ class BotEngine:
                         return None
                 if not direct and not continuing and snap.get("proactive_interval", 180) <= 0:
                     return None
-                if action and action.get("action") == "sticker":
-                    if not snap.get("stickers_enabled") or action["id"] not in snap.get("labels", {}):
-                        return None
-                    if hasattr(self.send, "stickers"):
-                        self.send.stickers = dict(snap.get("keys") or {})
+                if action:
+                    check_stk_ids: list[str] = []
+                    if action.get("action") == "sticker" and action.get("id"):
+                        check_stk_ids.append(str(action["id"]))
+                    for it in action.get("items") or ():
+                        if isinstance(it, dict) and it.get("type") == "sticker" and it.get("id"):
+                            check_stk_ids.append(str(it["id"]))
+                    if check_stk_ids:
+                        labels_now = snap.get("labels", {})
+                        if not snap.get("stickers_enabled") or any(
+                            sid not in labels_now for sid in check_stk_ids
+                        ):
+                            return None
+                        if hasattr(self.send, "stickers"):
+                            self.send.stickers = dict(snap.get("keys") or {})
                 if not _sync_ok(time.time(), continuing=continuing):
                     return None
             return snap or {}
@@ -1346,31 +1404,29 @@ class BotEngine:
                     vision_ms=vision_ms,
                 )
 
-                corpus_hits: list[dict[str, Any]] = []
-                plan_obj = None
-                cooling_hashes: set[str] | None = None
-                if self.panel and (direct or (options and "reply" in options)):
-                    corpus_hits, _meta, plan_obj, recall_rep = await self.coordinator.run_retrieval(
-                        panel=self.panel,
-                        rows=rows,
-                        engine=self.engine,
-                        direct=direct,
-                        config=config or {},
-                        chat=chat,
-                        bot_id=self.bot_id,
-                        private=private,
-                        exclude_current=True,
-                        quoted_message=quoted_message,
-                        visual=visual,
-                        timing=timing,
-                        tracer=tracer,
-                    )
-                    cooling_hashes = recall_rep.cooling_hashes
-                    if await ready(time.time()) is None:
-                        _close_trace("preempted", reason="preempted_after_recall")
-                        return
+                async with self._reserve_lock:
+                    cur_pending_texts = set(self.pending_replies.get(chat) or ())
+                    cur_pending_stickers = set(self.pending_stickers.get(chat) or ())
 
-                action, _draft, critic_rep = await self.coordinator.run_selection_and_critic(
+                prepared = await self.coordinator.prepare_full_corpus(
+                    panel=self.panel,
+                    rows=rows,
+                    bot_name=str(getattr(self.engine, "name", self.name) or self.name),
+                    config=config or {},
+                    chat=chat,
+                    quoted_message=quoted_message,
+                    pending_texts=cur_pending_texts,
+                    pending_stickers=cur_pending_stickers,
+                    exclude_current=True,
+                    tracer=tracer,
+                )
+                if await ready(time.time()) is None:
+                    _close_trace("preempted", reason="preempted_after_prepare")
+                    return
+
+                action, _draft, critic_rep = await self.coordinator.run_prepared_selection(
+                    prepared=prepared,
+                    panel=self.panel,
                     engine=self.engine,
                     rows=rows,
                     direct=direct,
@@ -1378,13 +1434,10 @@ class BotEngine:
                     chat_key=chat,
                     private=private,
                     config=config,
-                    corpus_hits=corpus_hits,
                     options=options,
                     timing=timing,
                     quoted_message=quoted_message,
                     visual=visual,
-                    plan=plan_obj,
-                    cooling_hashes=cooling_hashes,
                     tracer=tracer,
                 )
 
@@ -1412,6 +1465,7 @@ class BotEngine:
                     )
                     silent_detail: dict[str, Any] = {
                         "via": action.get("via", ""),
+                        "tier": _draft.tier,
                         "critic": critic_rep.verdict,
                         "reason": silent_reason,
                     }
@@ -1433,7 +1487,7 @@ class BotEngine:
                 # Observe Dry-Run mode: NEVER send, NEVER mutate history/answered/cooldown/quota!
                 if is_dry_run:
                     dry_bubbles = list(action.get("bubbles") or [])
-                    stk_id = str(action.get("id") or "")
+                    stk_id = str(action.get("id") or action.get("sticker_id") or "")
                     self._safe_metric("dry_run", chat)
                     _close_trace(
                         "dry_run",
@@ -1442,11 +1496,10 @@ class BotEngine:
                         planned=dry_bubbles,
                         bubbles=[],
                     )
-                    preview = (
-                        " / ".join(dry_bubbles)
-                        if dry_bubbles
-                        else sticker_text(stk_id, (config or {}).get("labels") or {})
-                    )
+                    preview_parts = list(dry_bubbles)
+                    if stk_id:
+                        preview_parts.append(sticker_text(stk_id, (config or {}).get("labels") or {}))
+                    preview = " / ".join(preview_parts)
                     self._safe_log_event(
                         "observe",
                         f"[观察试跑未实发] {preview[:120]}",
@@ -1462,32 +1515,94 @@ class BotEngine:
 
                 br = policy.get("bubble_range") or [2, 5]
                 max_b = max(1, int(br[1])) if len(br) == 2 else 5
-                bubbles: list[str | None] = (
-                    list(action["bubbles"])[:max_b] if action.get("bubbles") else [None]
-                )
-                planned_bubbles = [b for b in bubbles if b]
-                if self.panel and action.get("bubbles"):
-                    str_bubbles = [b for b in bubbles if b]
-                    # Final pure-original utterance verification directly against panel.db corpus!
-                    if hasattr(self.panel, "has_exact_replies"):
-                        exact_ok = await asyncio.to_thread(self.panel.has_exact_replies, str_bubbles)
-                        if not exact_ok:
-                            _close_trace("error", reason="non_original_utterance_blocked")
+                send_items = _normalize_outbound_items(action, max_text=max_b)
+                if not send_items:
+                    _close_trace("skipped", reason="empty_outbound_items")
+                    return
+
+                relaxed_avoid = bool((action.get("meta") or {}).get("relaxed_avoid"))
+                backup_candidates = list((action.get("meta") or {}).get("backup_candidates") or ())
+
+                if self.panel:
+                    # Atomic pre-send re-check & reservation under _reserve_lock (派经 d.2, f.1, h.1).
+                    async with self._reserve_lock:
+                        candidate_choices: list[list[dict[str, Any]]] = [send_items]
+                        for b_cand in backup_candidates:
+                            if isinstance(b_cand, dict) and b_cand.get("items"):
+                                norm_b = _normalize_outbound_items({"items": b_cand["items"]}, max_text=max_b)
+                                if norm_b:
+                                    candidate_choices.append(norm_b)
+
+                        chosen_items: list[dict[str, Any]] | None = None
+                        block_reason = ""
+                        fresh_snap = await asyncio.to_thread(self.panel.snapshot, chat)
+                        fresh_stk_on = bool(fresh_snap.get("stickers_enabled"))
+                        fresh_labels = dict(fresh_snap.get("labels") or {})
+                        for choice_idx, cand_items in enumerate(candidate_choices):
+                            cand_texts = [it["text"] for it in cand_items if it["type"] == "text"]
+                            cand_stks = [it["id"] for it in cand_items if it["type"] == "sticker"]
+                            # 1. Final pure-original DB & sticker allowlist verification before sending!
+                            if cand_stks and (
+                                not fresh_stk_on or any(sid not in fresh_labels for sid in cand_stks)
+                            ):
+                                if choice_idx == 0:
+                                    block_reason = "sticker_disabled_or_unknown"
+                                continue
+                            if cand_texts and hasattr(self.panel, "has_exact_replies"):
+                                exact_ok = await asyncio.to_thread(
+                                    self.panel.has_exact_replies, cand_texts
+                                )
+                                if not exact_ok:
+                                    if choice_idx == 0:
+                                        block_reason = "non_original_utterance_blocked"
+                                    continue
+                            # 2. Check concurrent in-flight collisions for THIS chat!
+                            chat_pending_t = self.pending_replies[chat]
+                            chat_pending_s = self.pending_stickers[chat]
+                            if (set(cand_texts) & chat_pending_t) or (set(cand_stks) & chat_pending_s):
+                                if choice_idx == 0:
+                                    block_reason = "concurrent_duplicate_reply"
+                                continue
+                            # 3. Check per-chat avoidance window in panel.db!
+                            if not relaxed_avoid:
+                                cooling_hit = False
+                                if cand_texts:
+                                    cooling_hit = await asyncio.to_thread(
+                                        lambda ts=cand_texts: any(
+                                            self.panel.reply_cooling(t, chat=chat) for t in ts
+                                        )
+                                    )
+                                if not cooling_hit and cand_stks and hasattr(self.panel, "sticker_cooling"):
+                                    cooling_hit = await asyncio.to_thread(
+                                        lambda ss=cand_stks: any(
+                                            self.panel.sticker_cooling(sid, chat=chat) for sid in ss
+                                        )
+                                    )
+                                if cooling_hit:
+                                    if choice_idx == 0:
+                                        block_reason = "reply_entered_cooldown"
+                                    continue
+                            chosen_items = cand_items
+                            self.pending_replies[chat].update(cand_texts)
+                            self.pending_stickers[chat].update(cand_stks)
+                            reserved_texts = set(cand_texts)
+                            reserved_stickers = set(cand_stks)
+                            break
+
+                        if chosen_items is None:
+                            outcome = "error" if block_reason == "non_original_utterance_blocked" else "skipped"
+                            _close_trace(outcome, reason=block_reason or "reply_entered_cooldown")
                             return
-                    keys = set(str_bubbles) | {"\n".join(str_bubbles)}
-                    if keys & self.pending_replies:
-                        _close_trace("skipped", reason="concurrent_duplicate_reply")
-                        return
-                    self.pending_replies.update(keys)
-                    reserved = keys
-                    if await asyncio.to_thread(
-                        lambda: any(self.panel.reply_cooling(k) for k in keys)
-                    ):
-                        _close_trace("skipped", reason="reply_entered_cooldown")
-                        return
+                        send_items = chosen_items
+
+                planned_text_bubbles = [it["text"] for it in send_items if it["type"] == "text"]
+                planned_bubbles = list(planned_text_bubbles)
+                planned_stk_id = next(
+                    (it["id"] for it in send_items if it["type"] == "sticker"), ""
+                )
 
                 tracer.mark_stage("sending", model=getattr(self.engine, "model", ""))
-                for i, line in enumerate(bubbles):
+                for i, item in enumerate(send_items):
                     if i:
                         if self._stopped:
                             self._safe_metric("sent", chat)
@@ -1499,10 +1614,10 @@ class BotEngine:
                             return
                         if not direct and cur_task is not None:
                             room.proactive_cancellable.add(cur_task)
-                        await asyncio.sleep(BUBBLE_INTERVAL)
+                        await asyncio.sleep(_bubble_pause_seconds(item))
                     now = time.time()
                     if not direct:
-                        if not room.has_space(now, len(bubbles) - i) or not await asyncio.to_thread(
+                        if not room.has_space(now, len(send_items) - i) or not await asyncio.to_thread(
                             self.store.can_interject, chat, now, i > 0, interval, quiet_hours
                         ):
                             if sent_bubbles:
@@ -1513,8 +1628,14 @@ class BotEngine:
                                 reason="proactive_quota_or_quiet_hours",
                             )
                             return
+
+                    item_gate_action: dict[str, Any] = (
+                        {"action": "sticker", "id": item["id"]}
+                        if item["type"] == "sticker"
+                        else {"action": "reply", "bubbles": planned_text_bubbles}
+                    )
                     # Final fresh policy/sequence gate with ZERO awaits before self.send()!
-                    fresh_cfg = await ready(time.time(), continuing=i > 0, action=action)
+                    fresh_cfg = await ready(time.time(), continuing=i > 0, action=item_gate_action)
                     if fresh_cfg is None:
                         if sent_bubbles:
                             self._safe_metric("sent", chat)
@@ -1568,19 +1689,28 @@ class BotEngine:
                                 reason="entered_quiet_hours",
                             )
                             return
-                    outgoing = action
-                    if (
-                        i == 0
-                        and not private
-                        and target
-                        and action["action"] == "reply"
-                        and (direct or len(bubbles) > 1)
-                    ):
-                        outgoing = {
-                            "action": "quote_reply",
-                            "target": target,
-                            "bubbles": action["bubbles"],
-                        }
+
+                    if item["type"] == "sticker":
+                        outgoing = {"action": "sticker", "id": item["id"]}
+                        line: str | None = None
+                    else:
+                        line = item["text"]
+                        if (
+                            i == 0
+                            and not private
+                            and target
+                            and (direct or len(send_items) > 1)
+                        ):
+                            outgoing = {
+                                "action": "quote_reply",
+                                "target": target,
+                                "bubbles": planned_text_bubbles,
+                            }
+                        else:
+                            outgoing = {
+                                "action": "reply",
+                                "bubbles": planned_text_bubbles,
+                            }
 
                     # Enter non-cancellable atomic send + bookkeeping phase.
                     if not direct and cur_task is not None:
@@ -1626,21 +1756,26 @@ class BotEngine:
                             self._record_rate_event(chat, "bubble", count=1, ts=room.last_sent)
                         sent_bubbles.append(saved)
                         sent_mids.append(str(mid))
-                        if self.panel and action.get("bubbles") and line:
+                        if self.panel:
                             try:
-                                await asyncio.to_thread(
-                                    self.panel.record_corpus_usage, chat, line
-                                )
+                                if outgoing["action"] == "sticker" and hasattr(self.panel, "record_sticker_usage"):
+                                    await asyncio.to_thread(
+                                        self.panel.record_sticker_usage, chat, outgoing["id"]
+                                    )
+                                elif line:
+                                    await asyncio.to_thread(
+                                        self.panel.record_corpus_usage, chat, line
+                                    )
                             except Exception as exc:
                                 log.warning(
-                                    "record_corpus_usage skipped: %s", type(exc).__name__
+                                    "record_usage skipped: %s", type(exc).__name__
                                 )
                     finally:
                         if cur_task is not None:
                             self.non_interruptible_sends.discard(cur_task)
 
                     # Immediately stop multi-bubble loop if bot was paused while this bubble was in flight!
-                    if self._stopped and i + 1 < len(bubbles):
+                    if self._stopped and i + 1 < len(send_items):
                         self._safe_metric("sent", chat)
                         _close_trace(
                             "sent",
@@ -1649,9 +1784,8 @@ class BotEngine:
                         )
                         return
 
-                stk_id = str(action.get("id") or "") if action.get("action") == "sticker" else ""
                 self._safe_metric("sent", chat)
-                _close_trace("sent", sticker_id=stk_id)
+                _close_trace("sent", sticker_id=planned_stk_id)
         except asyncio.CancelledError:
             if sent_bubbles:
                 self._safe_metric("sent", chat)
@@ -1687,7 +1821,14 @@ class BotEngine:
                 self.non_interruptible_sends.discard(cur_task)
                 if not direct:
                     room.proactive_cancellable.discard(cur_task)
-            self.pending_replies.difference_update(reserved)
+            if reserved_texts:
+                self.pending_replies[chat].difference_update(reserved_texts)
+                if not self.pending_replies[chat]:
+                    self.pending_replies.pop(chat, None)
+            if reserved_stickers:
+                self.pending_stickers[chat].difference_update(reserved_stickers)
+                if not self.pending_stickers[chat]:
+                    self.pending_stickers.pop(chat, None)
             if not direct and generation == room.generation:
                 room.clear_proactive()
 

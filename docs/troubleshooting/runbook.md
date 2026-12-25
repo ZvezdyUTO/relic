@@ -15,9 +15,9 @@
 3. 若 `event_logs` 显示跳过原因或未生成 Trace：
    - 对照角色设置（`panel.db` 的 `settings`）确认 `live_reply` 与 `quiet_hours`（注意 `quiet_hours` 表示 Asia/Shanghai 时区下**允许主动插话**的时段，且主动任务在创建 Trace 前可能因时段、间隔或抑频早退）；
    - 结合 `/api/bots/{bot_id}/metrics` 中的 `policy_status` 核对滚动 60 分钟限流与高频 @ 抑频状态（`policy_status` 不含 `quiet_hours`、`live_reply` 与概率掷骰结果，需结合 `settings` 与事件摘要判别）。
-4. 若已进入决策：按 `trace_id` 查询 `/api/bots/{bot_id}/traces/{trace_id}`，依次核对 Stage 2 召回命中数（是否全在 3 小时冷却或语料为空）、Stage 3 Selector 工具调用结果与诊断（如 `no_tool_call`、模型接口不可用）以及 Critic 判定（注意 `direct` 轮次 Critic 拒稿会兜底保留首句，而 `proactive` 轮次删后不足 `min_bubbles` 或 `reject` 会整轮静默）。
+4. 若已进入决策：按 `trace_id` 查询 `/api/bots/{bot_id}/traces/{trace_id}`，依次核对 `stages.catalog`（去重语料数是否为空、避重条数）与 `stages.select`（命中降级层级 `tier`、降级尝试链 `attempts`、双重核对统计 `verification`、额度熔断 `quota_exhausted`/`quota_skipped` 或主动轮次模型显式静默）。
 
-**代码入口**：`relic/runtime/bot_engine.py`、`relic/pipeline/retrieval/service.py`、`relic/pipeline/decision/selector.py`、`relic/pipeline/decision/critic.py`。
+**代码入口**：`relic/runtime/bot_engine.py`、`relic/pipeline/decision/coordinator.py`、`relic/pipeline/decision/selector.py`、`relic/pipeline/decision/verifier.py`。
 
 ## 2. 多气泡只发出一部分或记账不一致
 

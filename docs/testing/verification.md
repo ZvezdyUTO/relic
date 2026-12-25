@@ -27,7 +27,7 @@ python3 scripts/check_docs.py --stale
 
 - 迁移、多角色隔离、账号/平台永久绑定、origin 密钥守卫：`tests/test_migrations_and_registry.py`
 - 平台驱动（OneBot v11 / Generic Webhook）、SSRF、表情包路径穿越、引用跨群校验：`tests/test_platforms_multi.py`
-- 可插拔语料解析、自定义召回路、`PostReranker` 安全护栏、Function Calling 选句与 Critic：`tests/test_pipeline_pluggable.py`
+- 可插拔语料解析、全量语料双重核对、按群避重、6:3:1 抽签、六级降级与 `PostReranker` 安全护栏：`tests/test_pipeline_pluggable.py`
 - 回复策略校验、分群覆盖、小时限流、高频 @ 动态抑频：`tests/test_reply_policy.py`
 - `BotManager` 启停与 `epoch` 守卫、并发回溯乱序、叫停与发中记账保护：`tests/test_runtime_concurrency.py`
 - 白名单隐私隔离、观察模式试跑、全链路 Trace、工作线程 SSE 投递：`tests/test_observability_trace.py`

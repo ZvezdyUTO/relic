@@ -1,4 +1,4 @@
-"""Isolated OpenAI-compatible client gateway supporting hot-reloaded config, JSON fallback, Vision, and Embeddings."""
+"""Isolated OpenAI-compatible client gateway supporting full-corpus completions, fallback tiers, quota breakers, Vision, and Embeddings."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import base64
 import math
 import os
+import re
 import threading
 import time
 from array import array
@@ -17,6 +18,124 @@ import httpx
 from relic.providers.media import VISION_PROMPT, parse_vision_labels
 
 _ENV_ISOLATION_LOCK = threading.Lock()
+
+MAX_QUOTA_SKIP_SECONDS = 1800.0
+DEFAULT_RATE_LIMIT_SKIP_SECONDS = 300.0
+DEFAULT_CLIENT_TIMEOUT = 180.0
+
+_QUOTA_ERR_RE = re.compile(
+    r"(?:quota|rate[\s_-]?limit|too many requests|insufficient[_\s]quota|credit|balance|"
+    r"额度用完|配额|超出限额|请求过于频繁)",
+    re.IGNORECASE,
+)
+_HARD_QUOTA_RE = re.compile(
+    r"(?:insufficient[_\s]quota|quota.{0,20}(?:exceed|exhaust|limit)|额度用完|余额不足)",
+    re.IGNORECASE,
+)
+_CONTEXT_LEN_RE = re.compile(
+    r"(?:maximum context length|context_length_exceeded|too many tokens|prompt is too long|"
+    r"context window|input length|token limit|exceeds.{0,24}(?:limit|length|tokens))",
+    re.IGNORECASE,
+)
+_WAIT_SECONDS_RE = re.compile(r"(?:retry|reset|after|in|等待)\s*(\d+(?:\.\d+)?)\s*(s|sec|seconds|秒|m|min|minutes|分钟)", re.IGNORECASE)
+
+
+def _env_float(name: str, default: float, *, lo: float = 5.0, hi: float = 600.0) -> float:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        if math.isfinite(val):
+            return max(lo, min(hi, val))
+    except ValueError:
+        pass
+    return default
+
+
+def is_context_length_error(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    msg = str(exc or "")
+    if status in (400, 413, 422) and _CONTEXT_LEN_RE.search(msg):
+        return True
+    return bool(_CONTEXT_LEN_RE.search(msg))
+
+
+def detect_quota_exhausted(exc: Exception) -> tuple[bool, float]:
+    """Detect quota / rate-limit errors and return (is_quota_error, skip_seconds <= 1800s)."""
+    status = getattr(exc, "status_code", None)
+    msg = str(exc or "")
+    if status != 429 and not _QUOTA_ERR_RE.search(msg):
+        return False, 0.0
+
+    # Check HTTP Retry-After header when available
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None)
+    if headers and hasattr(headers, "get"):
+        ra = headers.get("retry-after") or headers.get("Retry-After")
+        if ra is not None:
+            try:
+                sec = float(str(ra).strip())
+                if math.isfinite(sec) and sec > 0:
+                    return True, max(30.0, min(MAX_QUOTA_SKIP_SECONDS, sec))
+            except ValueError:
+                pass
+
+    m = _WAIT_SECONDS_RE.search(msg)
+    if m:
+        val = float(m.group(1))
+        unit = m.group(2).lower()
+        sec = val * 60.0 if unit in ("m", "min", "minutes", "分钟") else val
+        return True, max(30.0, min(MAX_QUOTA_SKIP_SECONDS, sec))
+
+    if _HARD_QUOTA_RE.search(msg):
+        return True, MAX_QUOTA_SKIP_SECONDS
+    return True, DEFAULT_RATE_LIMIT_SKIP_SECONDS
+
+
+class QuotaCircuitBreaker:
+    """Temporarily skips a quota-exhausted model pool for up to 30 minutes, resetting immediately on credential change."""
+
+    def __init__(self, clock: Callable[[], float] | None = None) -> None:
+        self._clock = clock or time.monotonic
+        self._tripped: dict[str, tuple[float, str]] = {}
+        self._generations: dict[str, int] = {}
+
+    def generation(self, pool: str) -> int:
+        return self._generations.get(pool, 0)
+
+    def is_open(self, pool: str) -> tuple[bool, float, str]:
+        entry = self._tripped.get(pool)
+        if not entry:
+            return False, 0.0, ""
+        until, reason = entry
+        rem = until - self._clock()
+        if rem <= 0:
+            self._tripped.pop(pool, None)
+            return False, 0.0, ""
+        return True, round(rem, 1), reason
+
+    def trip(
+        self,
+        pool: str,
+        seconds: float,
+        reason: str = "quota_exhausted",
+        *,
+        expected_gen: int | None = None,
+    ) -> None:
+        if expected_gen is not None and self.generation(pool) != expected_gen:
+            return
+        dur = max(1.0, min(MAX_QUOTA_SKIP_SECONDS, float(seconds)))
+        self._tripped[pool] = (self._clock() + dur, reason)
+
+    def reset(self, pool: str | None = None) -> None:
+        if pool is None:
+            for k in list(self._generations.keys()) + list(self._tripped.keys()):
+                self._generations[k] = self._generations.get(k, 0) + 1
+            self._tripped.clear()
+        else:
+            self._generations[pool] = self._generations.get(pool, 0) + 1
+            self._tripped.pop(pool, None)
 
 
 @contextmanager
@@ -31,7 +150,11 @@ def isolated_openai_env() -> Iterator[None]:
             os.environ.update(saved)
 
 
-def make_openai_client(api_key: str, base_url: str, timeout: float = 18.0) -> Any:
+def make_openai_client(
+    api_key: str,
+    base_url: str,
+    timeout: float = DEFAULT_CLIENT_TIMEOUT,
+) -> Any:
     """Build an isolated AsyncOpenAI client that never inherits host OpenAI credentials/headers."""
     from openai import AsyncOpenAI
 
@@ -81,29 +204,52 @@ async def test_api_connection(base_url: str, api_key: str, model: str) -> dict[s
 
 
 class OpenAICompatGateway:
-    """Hot-reloadable LLM/Vision/Embedding gateway bound to a dynamic config provider."""
+    """Hot-reloadable LLM/Vision/Embedding gateway with optional backup/relay fallback pools and quota breaker."""
 
-    def __init__(self, api_provider: Callable[[], dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        api_provider: Callable[[], dict[str, Any]],
+        *,
+        allow_models: bool = True,
+    ) -> None:
         self.api_provider = api_provider
+        self.allow_models = bool(allow_models)
         self._cached_sig: tuple[Any, ...] | None = None
         self._client: Any = None
         self._cfg: dict[str, Any] = {}
-        self._retired_clients: set[Any] = set()
+        self._relay_sig: tuple[str, str, str] | None = None
+        self._relay_client: Any = None
+        self._retired_clients: dict[int, Any] = {}
         self._retire_tasks: set[asyncio.Task[Any]] = set()
+        self.quota_breaker = QuotaCircuitBreaker()
 
-    async def _retire_client_later(self, client: Any, delay: float = 20.0) -> None:
+    def _schedule_retire(self, client: Any) -> None:
+        if client is None:
+            return
+        cid = id(client)
+        self._retired_clients[cid] = client
+        try:
+            t = asyncio.get_running_loop().create_task(self._retire_client_later(cid, client))
+            self._retire_tasks.add(t)
+            t.add_done_callback(self._retire_tasks.discard)
+        except RuntimeError:
+            self._retired_clients.pop(cid, None)
+
+    async def _retire_client_later(self, cid: int, client: Any, delay: float = 20.0) -> None:
         try:
             await asyncio.sleep(delay)
         except asyncio.CancelledError:
             pass
         finally:
-            self._retired_clients.discard(client)
+            self._retired_clients.pop(cid, None)
             try:
                 await client.close()
             except Exception:
                 pass
 
     def refresh(self) -> tuple[dict[str, Any], Any]:
+        if not self.allow_models:
+            return {}, None
         cfg = self.api_provider() if callable(self.api_provider) else {}
         sig = (
             cfg.get("rev"),
@@ -116,32 +262,115 @@ class OpenAICompatGateway:
         if sig != self._cached_sig:
             self._cached_sig = sig
             self._cfg = dict(cfg)
+            self.quota_breaker.reset("primary")
+            self.quota_breaker.reset("fast")
+            self.quota_breaker.reset("backup")
             old_client = self._client
             self._client = None
-            if old_client is not None:
-                self._retired_clients.add(old_client)
-                try:
-                    t = asyncio.get_running_loop().create_task(self._retire_client_later(old_client))
-                    self._retire_tasks.add(t)
-                    t.add_done_callback(self._retire_tasks.discard)
-                except RuntimeError:
-                    self._retired_clients.discard(old_client)
+            self._schedule_retire(old_client)
             if cfg.get("base_url") and cfg.get("api_key") and (
                 cfg.get("chat_model") or cfg.get("vision_model") or cfg.get("embedding_model")
             ):
-                self._client = make_openai_client(cfg["api_key"], cfg["base_url"], timeout=18)
+                self._client = make_openai_client(
+                    cfg["api_key"], cfg["base_url"], timeout=DEFAULT_CLIENT_TIMEOUT
+                )
         return dict(self._cfg), self._client
+
+    def relay_snapshot(self) -> tuple[Any, str]:
+        """Return optional (relay_client, relay_model) configured via RELIC_RELAY_* env vars."""
+        if not self.allow_models:
+            return None, ""
+        base = (os.getenv("RELIC_RELAY_BASE_URL") or "").strip()
+        key = (os.getenv("RELIC_RELAY_API_KEY") or "").strip()
+        model = (os.getenv("RELIC_RELAY_MODEL") or "").strip()
+        sig = (base, key, model)
+        if sig != self._relay_sig:
+            self._relay_sig = sig
+            self.quota_breaker.reset("relay")
+            old_relay = self._relay_client
+            self._relay_client = None
+            self._schedule_retire(old_relay)
+            if base and key and model:
+                self._relay_client = make_openai_client(
+                    key, base, timeout=_env_float("RELIC_RELAY_TIMEOUT", 180.0)
+                )
+        return self._relay_client, model
+
+    def tier_specs(self) -> list[dict[str, Any]]:
+        """Build the ordered model fallback chain: primary -> fast -> optional backup -> optional relay."""
+        if not self.allow_models:
+            return []
+        cfg, client = self.refresh()
+        chat_model = str(cfg.get("chat_model") or "").strip()
+        specs: list[dict[str, Any]] = []
+        if client and chat_model:
+            primary_to = _env_float("RELIC_PRIMARY_TIMEOUT", 120.0)
+            fast_to = _env_float("RELIC_FAST_TIMEOUT", 45.0)
+            fast_model = (os.getenv("RELIC_FAST_MODEL") or "").strip() or chat_model
+            fast_pool = "primary" if fast_model == chat_model else "fast"
+            specs.append(
+                {
+                    "tier": "primary",
+                    "pool": "primary",
+                    "pool_gen": self.quota_breaker.generation("primary"),
+                    "client": client,
+                    "model": chat_model,
+                    "timeout": primary_to,
+                    "fast_mode": False,
+                }
+            )
+            specs.append(
+                {
+                    "tier": "fast",
+                    "pool": fast_pool,
+                    "pool_gen": self.quota_breaker.generation(fast_pool),
+                    "client": client,
+                    "model": fast_model,
+                    "timeout": fast_to,
+                    "fast_mode": True,
+                }
+            )
+            backup_model = (os.getenv("RELIC_BACKUP_MODEL") or "").strip()
+            if backup_model and backup_model not in (chat_model, fast_model):
+                specs.append(
+                    {
+                        "tier": "backup",
+                        "pool": "backup",
+                        "pool_gen": self.quota_breaker.generation("backup"),
+                        "client": client,
+                        "model": backup_model,
+                        "timeout": _env_float("RELIC_BACKUP_TIMEOUT", 60.0),
+                        "fast_mode": False,
+                    }
+                )
+        relay_client, relay_model = self.relay_snapshot()
+        if relay_client and relay_model:
+            specs.append(
+                {
+                    "tier": "relay",
+                    "pool": "relay",
+                    "pool_gen": self.quota_breaker.generation("relay"),
+                    "client": relay_client,
+                    "model": relay_model,
+                    "timeout": _env_float("RELIC_RELAY_TIMEOUT", 180.0),
+                    "fast_mode": False,
+                }
+            )
+        return specs
 
     async def close(self) -> None:
         for t in list(self._retire_tasks):
             t.cancel()
         if self._retire_tasks:
             await asyncio.gather(*list(self._retire_tasks), return_exceptions=True)
-        clients = list(self._retired_clients)
+        clients = list(self._retired_clients.values())
         self._retired_clients.clear()
         if self._client is not None:
             clients.append(self._client)
             self._client = None
+        if self._relay_client is not None:
+            clients.append(self._relay_client)
+            self._relay_client = None
         for c in clients:
             try:
                 await c.close()
@@ -166,6 +395,50 @@ class OpenAICompatGateway:
     def embedding_base_url(self) -> str:
         cfg, _ = self.refresh()
         return str(cfg.get("base_url") or "")
+
+    async def create_text_completion(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        max_tokens: int = 2048,
+        model: str = "",
+        timeout: float = 120.0,
+        client_override: Any = None,
+        reasoning_effort: str | None = None,
+    ) -> Any:
+        client = client_override
+        target_model = model
+        if client is None or not target_model:
+            cfg, primary_client = self.refresh()
+            client = client or primary_client
+            target_model = target_model or str(cfg.get("chat_model") or "")
+        if not client or not target_model:
+            raise RuntimeError("chat model not configured")
+
+        kwargs: dict[str, Any] = {
+            "model": target_model,
+            "max_tokens": max_tokens,
+            "messages": messages,
+        }
+        if reasoning_effort:
+            kwargs["reasoning_effort"] = reasoning_effort
+
+        async def _call(call_kwargs: dict[str, Any]) -> Any:
+            return await asyncio.wait_for(
+                client.chat.completions.create(**call_kwargs),
+                timeout=timeout,
+            )
+
+        try:
+            return await _call(kwargs)
+        except Exception as exc:
+            if reasoning_effort and (
+                getattr(exc, "status_code", None) in (400, 404, 422) or isinstance(exc, TypeError)
+            ):
+                fallback_kwargs = dict(kwargs)
+                fallback_kwargs.pop("reasoning_effort", None)
+                return await _call(fallback_kwargs)
+            raise
 
     async def create_json_completion(
         self,

@@ -6,7 +6,13 @@ import secrets
 import time
 from typing import Any
 
-from relic.domain.pipeline import CriticReport, DraftDecision, RecallReport, RetrievalPlan
+from relic.domain.pipeline import (
+    CatalogSummary,
+    CriticReport,
+    DraftDecision,
+    RecallReport,
+    RetrievalPlan,
+)
 from relic.domain.trace import DecisionTrace
 from relic.observability.bus import BotLiveBus
 
@@ -53,6 +59,7 @@ class TurnTraceBuilder:
             started_at=time.time(),
             stages={
                 "context": {},
+                "catalog": {},
                 "plan": {},
                 "recall": {},
                 "select": {},
@@ -95,6 +102,9 @@ class TurnTraceBuilder:
             "visual_tags": visual_tags or "",
             "vision_ms": vision_ms,
         }
+
+    def record_catalog(self, summary: CatalogSummary) -> None:
+        self.trace.stages["catalog"] = summary.to_dict()
 
     def record_plan(self, plan: RetrievalPlan) -> None:
         if plan.model:
@@ -146,14 +156,21 @@ class TurnTraceBuilder:
             self.trace.model = draft.model
         self.trace.stages["select"] = {
             "via": draft.via,
+            "tier": draft.tier,
             "model": draft.model,
             "elapsed_ms": draft.elapsed_ms,
             "action": draft.action,
             "tool": draft.tool_name,
             "selected_ids": list(draft.selected_ids),
             "draft_bubbles": list(draft.bubbles),
+            "items": list(draft.items),
             "sticker_id": draft.sticker_id,
             "source": draft.source,
+            "chosen_rank": draft.chosen_rank,
+            "candidates": list(draft.candidates),
+            "attempts": list(draft.attempts),
+            "verification": dict(draft.verification),
+            "avoidance": dict(draft.avoidance),
             "error": draft.error,
             "error_detail": dict(draft.error_detail),
         }

@@ -7,7 +7,7 @@ Relic 使用三类本地 SQLite 数据库（均启用 `WAL` 模式），全部�
 | 数据库 | 位置 | 仓库与迁移入口 | 职责 |
 | --- | --- | --- | --- |
 | `registry.db` | `data/registry.db` | `relic/storage/registry_repo.py`（`REGISTRY_MIGRATIONS`） | 多角色注册表、永久平台/账号绑定（`bot_accounts`、`bot_platforms`）、共享模型 API 配置 |
-| `panel.db` | `data/<bot_id>/panel.db` | `relic/storage/panel.py`（`_make_panel_migrations`） | 单角色设置与乐观锁 `rev`、已知群聊、表情包资产、语料与倒排/向量/卡片索引、3 小时冷却表 `corpus_usage`、人物记忆 `persona_memory` |
+| `panel.db` | `data/<bot_id>/panel.db` | `relic/storage/panel.py`（`_make_panel_migrations`） | 单角色设置与乐观锁 `rev`、已知群聊、表情包资产、语料与倒排/向量/卡片索引、按群避重表 `corpus_usage`、人物记忆 `persona_memory` |
 | `state.db` | `data/<bot_id>/state.db` | `relic/storage/chat_state_repo.py`（`STATE_MIGRATIONS`） | 单角色聊天历史 `messages`、媒体引用表 `media`（含旧媒体隔离表 `media_legacy_unmatched`）、限流账本 `rate_events`、可观测性表（`event_logs`、`decision_traces`、`telemetry`） |
 
 ## 迁移硬规则

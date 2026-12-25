@@ -7,7 +7,7 @@ export function chatHint(s) {
   const external = $("useModel").checked;
   $("chatHint").textContent = (s.dirty ? "有未保存的更改，试聊使用上次保存的设置。" : "试聊不会外发至真实会话。") +
     ($("recordTrace").checked ? " 本轮决策将保存至本地。" : " 不保存本轮决策。") +
-    (external ? " 模型将完整执行 Stage 1 规划 → Stage 2 五路召回 → Stage 3 选句与审稿。" : " 当前仅使用离线本地检索。");
+    (external ? " 模型将直接阅读全量去重语料给出 3 个候选，经编号+原文双重核对、按群避重与 6:3:1 加权抽签产出回复。" : " 当前仅使用离线本地匹配与随机原句兜底。");
 }
 
 function clearChat(s) {
@@ -52,7 +52,7 @@ async function simulate(s) {
   bubble.append(node("span", text));
   messageRow(s, true).append(bubble);
   const reply = messageRow(s, false);
-  reply.append(node("small", "正在执行规划与检索…"));
+  reply.append(node("small", "正在全量语料挑梗与核对…"));
   $("message").value = $("quotedText").value = "";
   chat.scrollTop = chat.scrollHeight;
 
@@ -61,19 +61,37 @@ async function simulate(s) {
     if (!valid()) return;
     reply.replaceChildren();
     const act = result.action || {};
+    const items = Array.isArray(act.items) && act.items.length ? act.items : null;
     const lines = act.bubbles || [];
-    if (act.action === "sticker" && act.id) {
+    const historyLines = [];
+    if (items) {
+      for (const it of items) {
+        if (it.type === "sticker" && it.id) {
+          const label = s.saved.stickers.find((a) => a.id === it.id)?.text || "表情包";
+          reply.append(thumbnail(s, it.id, label), node("small", label));
+          historyLines.push(`[表情包：${label}]`);
+        } else if (it.text) {
+          reply.append(node("div", it.text, "bubble"));
+          historyLines.push(it.text);
+        }
+      }
+    } else if (act.action === "sticker" && act.id) {
       const label = s.saved.stickers.find((a) => a.id === act.id)?.text || "表情包";
       reply.append(thumbnail(s, act.id, label), node("small", label));
+      historyLines.push(`[表情包：${label}]`);
     } else if (lines.length) {
-      for (const line of lines) reply.append(node("div", line, "bubble"));
+      for (const line of lines) {
+        reply.append(node("div", line, "bubble"));
+        historyLines.push(line);
+      }
     } else {
       reply.append(node("small", "本次保持沉默"));
     }
     if (result.trace) {
-      reply.append(node("small", `试聊耗时 ${result.trace.elapsed_ms} ms`));
+      const tierTag = result.tier ? ` · ${result.tier}` : "";
+      reply.append(node("small", `试聊耗时 ${result.trace.elapsed_ms} ms${tierTag}`));
     }
-    s.history.push(["本人", text], ...lines.map((line) => ["机器人", line]));
+    s.history.push(["本人", text], ...historyLines.map((line) => ["机器人", line]));
     s.history = s.history.slice(-24);
   } catch (e) {
     if (!valid()) return;
