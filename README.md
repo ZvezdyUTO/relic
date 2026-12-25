@@ -32,25 +32,9 @@
 
 Relic 采用 **单进程 `asyncio` 异步架构（FastAPI + Uvicorn）**，在一个服务进程内同时运行多个独立的 QQ 机器人角色，通过 **运行时实例、本地存储、账号身份、NapCat 实例四层隔离** 保证多开互不干扰：
 
-```mermaid
-flowchart LR
-  UI["Relic Web 控制台<br/>127.0.0.1:18785"] --> API["FastAPI 控制面 & 安全中间件<br/>Host / Origin / X-Relic / CSP"]
-  API --> BM["BotManager（单进程 asyncio 事件循环）"]
-
-  subgraph BOTS["多角色独立运行时（按 bot_id 隔离）"]
-    direction TB
-    B1["BotRuntime #1<br/>OneBotBridge · Bot · Engine · Vision<br/>data/role_a/ (panel.db · state.db · stickers)"]
-    B2["BotRuntime #2<br/>OneBotBridge · Bot · Engine · Vision<br/>data/role_b/ (panel.db · state.db · stickers)"]
-  end
-
-  BM --> B1
-  BM --> B2
-
-  B1 <-->|"正向 OneBot v11 WS + HTTP"| N1["独立 NapCat 实例 #1<br/>独立 HOME / 端口 / Token"]
-  B2 <-->|"正向 OneBot v11 WS + HTTP"| N2["独立 NapCat 实例 #2<br/>独立 HOME / 端口 / Token"]
-
-  B1 & B2 --> LLM["共享模型网关（热更新）<br/>Chat / Vision / Embedding"]
-```
+<p align="center">
+  <img src="assets/architecture.svg" alt="Relic 多账号单进程架构" width="100%" />
+</p>
 
 - **单进程多角色调度与生命周期锁**
   - `BotManager` 为每个 `bot_id` 维护独立的 `BotRuntime`（含正向 WebSocket 客户端 `OneBotBridge`、发送器 `OneBotSender`、群状态机 `Bot`、决策引擎 `Engine`、识图器 `Vision` 与缓存 `Panel`）。
@@ -72,16 +56,9 @@ flowchart LR
 
 Relic 的核心算法由 **离线索引与画像提炼**、**上下文装配与调度** 以及 **三阶段在线推理（意图规划 → 五路召回与分层 MMR → 工具选句与删句审稿）** 组成，确保回复“懂上下文、像本人、只说原话、不复读”：
 
-```mermaid
-flowchart TD
-  MSG["群聊事件 / 被 @ / 引用回复"] --> CTX["1. 上下文装配<br/>12-36 条活跃窗口 + 相对时间 + get_msg 引用回溯 + 视觉标签"]
-  CTX --> PLAN["2. 意图检索规划（Plan / HyDE）<br/>输入最近 16 条 + quoted_message + persona_memory<br/>输出 reply_intent · mood · 2-4 条 HyDE 短句 · response_act"]
-  PLAN --> RECALL["3. 五路混合召回（RRF, k=60）<br/>HyDE(1.0) · 向量(0.90) · 12类动作桶(0.85) · 原句与引用(0.35) · 条件探索(0.10)"]
-  RECALL --> MMR["4. 质量加权 · 3h 跨群冷却 · 200 候选分层 MMR<br/>短反应锚点 10% · HyDE 43% · 动作桶 27% · 原生连发 17%"]
-  MMR --> DECIDE["5. 严格 Function Calling 选句（Decide）<br/>仅允许 reply_with_corpus(2-5 IDs) / send_sticker / stay_silent"]
-  DECIDE --> CRITIC["6. 只删不改审稿（Deletion-Only Critic）<br/>结合最近 8 条 + 引用 + 识图复核连贯性，剔除跑偏句"]
-  CRITIC --> SEND["7. 逐条连发与原子记账<br/>首条引用原消息 · 间隔 0.85s · 发送成功后写入 3h 跨群冷却"]
-```
+<p align="center">
+  <img src="assets/pipeline.svg" alt="Relic 纯原话检索与决策管线" width="100%" />
+</p>
 
 #### ① 离线语料索引与人物记忆提炼
 - **双模式语料解析**：支持 QQ TXT / OneBot JSON / JSONL / CSV / TSV。多人聊天提取「他人前文 → 本人回复」对话对（`pairs`）；纯单人发言记录走 `solo` 模式，不会将本人相邻两句误配为触发语。

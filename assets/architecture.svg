@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1320" height="680" viewBox="0 0 1320 680" role="img" aria-labelledby="title description" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
+  <title id="title">Relic 多账号单进程架构</title>
+  <desc id="description">Web 控制台通过 FastAPI 安全网关管理 BotManager。单进程里的两个角色独占运行时、存储和 NapCat 实例，共享热更新模型网关。独立目录、账号绑定、事件过滤和复合主键提供四层隔离。</desc>
+  <defs>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1.15" fill="#CBD5E1" opacity="0.45"/></pattern>
+    <filter id="soft" x="-15%" y="-15%" width="130%" height="140%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.06" result="shadow"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <marker id="blueArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#3B82F6"/></marker>
+    <marker id="greenArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#059669"/></marker>
+    <marker id="greenStart" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M10 0 0 5 10 10Z" fill="#059669"/></marker>
+    <marker id="goldArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#D97706"/></marker>
+    <style>
+      text{fill:#334155;font-size:16px}
+      .title{font-size:27px;font-weight:700;fill:#0F172A}
+      .heading{font-size:20px;font-weight:700}
+      .code{font-family:ui-monospace, SFMono-Regular, Menlo, monospace;font-size:15px}
+      .small{font-size:14px}.bold{font-weight:700}.mid{text-anchor:middle}
+      .blue{fill:#1E40AF}.purple{fill:#5B21B6}.green{fill:#065F46}.gold{fill:#92400E}.muted{fill:#475569}
+      .control{fill:#EFF6FF;stroke:#93C5FD}.engine{fill:#F5F3FF;stroke:#C4B5FD}
+      .storage{fill:#F8FAFC;stroke:#CBD5E1}.access{fill:#ECFDF5;stroke:#6EE7B7}
+      .icon{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.9}
+      .account{stroke:#059669;stroke-width:2;fill:none;marker-start:url(#greenStart);marker-end:url(#greenArrow)}
+      .model{stroke:#D97706;stroke-width:2;stroke-dasharray:6 5;fill:none}
+    </style>
+    <g id="chip" class="icon" stroke="#fff">
+      <rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/>
+      <path d="M9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3"/>
+    </g>
+    <g id="shield" class="icon" stroke="#2563EB">
+      <path d="M12 1 22 5v6c0 6-5 10-10 12C7 21 2 17 2 11V5Z"/><path d="m7 12 3 3 7-7"/>
+    </g>
+    <g id="runtime">
+      <rect width="462" height="152" rx="12" class="engine" filter="url(#soft)"/>
+      <g class="icon" stroke="#7C3AED" transform="translate(18 11)">
+        <circle cx="11" cy="7" r="5"/><path d="M2 22v-2a7 6 0 0 1 7-6h4a7 6 0 0 1 7 6v2Z"/>
+      </g>
+      <rect x="363" y="11" width="82" height="26" rx="7" fill="#EDE9FE" stroke="#DDD6FE"/>
+      <text x="19" y="64" class="code purple bold" style="font-size:16px">OneBotBridge · Bot · Engine · Vision</text>
+      <rect x="12" y="77" width="438" height="63" rx="9" class="storage"/>
+      <g class="icon" stroke="#64748B" transform="translate(25 87) scale(.84)">
+        <ellipse cx="11" cy="4" rx="10" ry="3.5"/><path d="M1 4v15c0 4.7 20 4.7 20 0V4M1 11.5c0 4.7 20 4.7 20 0"/>
+      </g>
+      <text x="26" y="129" class="code small" font-size="11">panel.db · state.db · persona_memory.md · stickers/</text>
+    </g>
+    <g id="napcat">
+      <rect width="288" height="148" rx="12" class="access" filter="url(#soft)"/>
+      <g class="icon" stroke="#059669" transform="translate(20 19)">
+        <rect x="0" y="0" width="25" height="10" rx="3"/><rect x="0" y="14" width="25" height="10" rx="3"/>
+        <path d="M5 5h2m-2 14h2M19 5h1m-1 14h1"/>
+      </g>
+      <path d="M20 60H268" stroke="#A7F3D0"/>
+      <text x="20" y="88" class="green">独立 HOME、端口与 Token</text>
+      <g transform="translate(20 107)" class="icon" stroke="#059669">
+        <path d="M0 6V0h6m8 0h6v6M0 14v6h6m8 0h6v-6M3 10h14"/>
+      </g>
+      <text x="51" y="123" class="green bold">WebUI 扫码登录</text>
+    </g>
+    <g id="onebot">
+      <path d="M831 0H997" class="account"/>
+      <text x="914" y="-14" class="green mid bold" style="font-size:15px">正向 OneBot v11</text>
+      <text x="914" y="25" class="green mid code">WS + HTTP</text>
+    </g>
+  </defs>
+
+  <rect x=".5" y=".5" width="1319" height="679" rx="18" fill="#FAFBFD" stroke="#E2E8F0"/>
+  <rect x="1" y="1" width="1318" height="678" rx="18" fill="url(#dots)"/>
+  <g transform="translate(32 25)">
+    <rect width="38" height="38" rx="11" fill="#2563EB"/><use xlink:href="#chip" x="7" y="7"/>
+    <text x="52" y="29" class="title">Relic 多账号单进程架构</text>
+  </g>
+  <g transform="translate(829 44)">
+    <path d="M0 0H34" stroke="#3B82F6" stroke-width="2" marker-end="url(#blueArrow)"/><text x="45" y="6" class="muted">控制请求</text>
+    <path d="M149 0H183" class="account"/><text x="194" y="6" class="muted">账号连接</text>
+    <path d="M298 0H332" class="model" marker-end="url(#goldArrow)"/><text x="343" y="6" class="muted">共享模型调用</text>
+  </g>
+
+  <!-- Console and safety checks -->
+  <g filter="url(#soft)">
+    <rect x="32" y="90" width="244" height="168" rx="12" class="control"/>
+    <rect x="32" y="306" width="244" height="248" rx="12" class="control"/>
+  </g>
+  <g transform="translate(106 110)">
+    <rect width="96" height="62" rx="7" fill="white" stroke="#60A5FA" stroke-width="1.8"/>
+    <path d="M0 15H96M25 15V62" stroke="#93C5FD" stroke-width="1.5"/>
+    <g fill="#60A5FA"><circle cx="9" cy="8" r="2"/><circle cx="16" cy="8" r="2"/><circle cx="23" cy="8" r="2"/></g>
+    <path d="M8 25h9M8 33h9M8 41h9" stroke="#93C5FD" stroke-width="3" stroke-linecap="round"/>
+    <rect x="34" y="23" width="53" height="9" rx="3" fill="#DBEAFE"/>
+    <path d="M35 47h11l6-8 9 14 7-10 5 4h12" stroke="#2563EB" class="icon"/>
+  </g>
+  <g class="mid">
+    <text x="154" y="207" class="heading blue">Relic Web 控制台</text>
+    <text x="154" y="235" class="code blue">127.0.0.1:18785</text>
+    <use xlink:href="#shield" transform="translate(135 329) scale(1.55)"/>
+    <text x="154" y="400" class="heading blue">FastAPI 控制面</text>
+    <text x="154" y="427" class="blue">安全网关</text>
+    <g fill="white" stroke="#BFDBFE">
+      <rect x="52" y="447" width="97" height="36" rx="8"/><rect x="159" y="447" width="97" height="36" rx="8"/>
+      <rect x="52" y="494" width="97" height="36" rx="8"/><rect x="159" y="494" width="97" height="36" rx="8"/>
+    </g>
+    <text x="100" y="470" class="code blue">Host</text><text x="207" y="470" class="code blue">Origin</text>
+    <text x="100" y="517" class="code blue">X-Relic</text><text x="207" y="517" class="code blue">CSP</text>
+  </g>
+  <path d="M154 259V303" fill="none" stroke="#3B82F6" stroke-width="2" marker-end="url(#blueArrow)"/>
+  <path d="M277 414H321" fill="none" stroke="#3B82F6" stroke-width="2" marker-end="url(#blueArrow)"/>
+
+  <!-- One process, two separate runtimes and stores -->
+  <rect x="324" y="90" width="526" height="464" rx="16" fill="#FCFBFF" stroke="#A78BFA" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <g class="icon" stroke="#7C3AED" transform="translate(347 109)">
+    <path d="m0 7 13-6 13 6-13 6Zm0 6 13 6 13-6M0 19l13 6 13-6"/>
+  </g>
+  <text x="385" y="130" class="heading purple" style="font-size:23px">BotManager</text>
+  <rect x="598" y="105" width="230" height="32" rx="16" fill="#EDE9FE"/>
+  <text x="713" y="127" class="purple mid bold">单进程 asyncio 事件循环</text>
+  <text x="347" y="162" class="muted">每个角色独享 <tspan class="code purple">asyncio.Lock</tspan>　·　生命周期 <tspan class="code purple">epoch</tspan> 防护</text>
+  <g transform="translate(366 184)">
+    <use xlink:href="#runtime"/>
+    <text x="51" y="31" class="heading purple">角色 A</text><text x="404" y="29" class="code purple mid">role_a</text>
+    <text x="54" y="103" class="code bold">data/role_a/</text>
+  </g>
+  <g transform="translate(366 358)">
+    <use xlink:href="#runtime"/>
+    <text x="51" y="31" class="heading purple">角色 B</text><text x="404" y="29" class="code purple mid">role_b</text>
+    <text x="54" y="103" class="code bold">data/role_b/</text>
+  </g>
+
+  <!-- Each forward OneBot connection stays on its own row. -->
+  <use xlink:href="#onebot" y="226"/><use xlink:href="#onebot" y="400"/>
+  <use xlink:href="#napcat" x="1000" y="112"/><text x="1059" y="151" class="heading green">NapCat 实例 A</text>
+  <use xlink:href="#napcat" x="1000" y="286"/><text x="1059" y="325" class="heading green">NapCat 实例 B</text>
+
+  <!-- Both engines call the same model gateway. -->
+  <path d="M366 248H355Q345 248 345 258V523Q345 533 355 533H997" class="model" marker-end="url(#goldArrow)"/>
+  <path d="M366 422H345" class="model"/>
+  <g fill="#D97706"><circle cx="366" cy="248" r="3.6"/><circle cx="366" cy="422" r="3.6"/><circle cx="345" cy="422" r="3.6"/></g>
+  <rect x="1000" y="458" width="288" height="96" rx="12" fill="#FFFBEB" stroke="#FCD34D" filter="url(#soft)"/>
+  <text x="1019" y="486" class="heading gold">共享模型网关</text>
+  <rect x="1197" y="467" width="72" height="25" rx="12" fill="#FEF3C7"/><text x="1233" y="485" class="gold bold mid small">热更新</text>
+  <text x="1019" y="514" class="code gold">Chat / Vision / Embedding</text>
+  <text x="1019" y="539" class="gold" style="font-size:15px">切换来源时禁止复用旧 Key</text>
+
+  <!-- Isolation guarantees -->
+  <rect x="32" y="582" width="1256" height="70" rx="12" fill="white" stroke="#CBD5E1"/>
+  <use xlink:href="#shield" x="55" y="605"/><text x="91" y="624" class="bold" style="font-size:18px">四层隔离</text>
+  <g class="storage">
+    <rect x="191" y="597" width="158" height="40" rx="10"/><rect x="363" y="597" width="336" height="40" rx="10"/>
+    <rect x="713" y="597" width="263" height="40" rx="10"/><rect x="990" y="597" width="277" height="40" rx="10"/>
+  </g>
+  <g class="mid">
+    <text x="270" y="623">独立目录</text>
+    <text x="531" y="623">原子账号绑定 <tspan class="code">(bot_accounts)</tspan></text>
+    <text x="844" y="623">事件级 <tspan class="code">self_id</tspan> 过滤</text>
+    <text x="1128" y="623"><tspan class="code">(chat, mid)</tspan> 复合主键</text>
+  </g>
+</svg>
