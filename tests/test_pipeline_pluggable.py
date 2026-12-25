@@ -463,3 +463,114 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(draft.error_detail.get("reason"), "api_error")
             self.assertIn("upstream 502", draft.error_detail.get("message", ""))
         await eng5.close()
+
+    async def test_direct_turn_cannot_be_silenced_by_selector_or_critic(self) -> None:
+        corpus_hits = [
+            {"reply": "机房还有人吗", "speaker": "u1", "trigger": ""},
+            {"reply": "我去机房", "speaker": "u1", "trigger": ""},
+            {"reply": "直接算就行了，最后一步开根", "speaker": "u1", "trigger": ""},
+            {"reply": "电脑在机房", "speaker": "u1", "trigger": ""},
+        ]
+
+        # 1. direct=True + critic returns reject -> overridden to keep first bubble; selector omits stay_silent
+        eng = CharacterEngine(
+            "抗坏血酸",
+            lambda: {"rev": 10, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+        )
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        side_effect=[
+                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002", "c003", "c004"]}),
+                            fake_text_resp('{"verdict":"reject"}'),
+                        ]
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=fake_client):
+            act, _draft, critic = await eng.decide_with_report(
+                [("m1", "黄炳睿", "抗坏血酸 你在机房吗")],
+                True,
+                config={"labels": {}, "enable_critic": True, "reply_policy": {"bubble_range": [2, 5]}},
+                corpus_hits=corpus_hits,
+            )
+            self.assertEqual(act["action"], "reply")
+            self.assertEqual(act["bubbles"], ["机房还有人吗"])
+            self.assertEqual(critic.verdict, "revise")
+            self.assertEqual(critic.error, "direct_reject_overridden")
+            self.assertEqual(len(critic.dropped_bubbles), 3)
+            selector_tools = [
+                t["function"]["name"]
+                for t in fake_client.chat.completions.create.call_args_list[0].kwargs["tools"]
+            ]
+            self.assertNotIn("stay_silent", selector_tools)
+        await eng.close()
+
+        # 2. direct=True + critic revises down to 1 bubble (below bubble_range[0]=2) -> accepted, not rejected
+        eng2 = CharacterEngine(
+            "抗坏血酸",
+            lambda: {"rev": 11, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+        )
+        revise_one_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        side_effect=[
+                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002", "c003"]}),
+                            fake_text_resp('{"verdict":"revise","ids":["c002"]}'),
+                        ]
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=revise_one_client):
+            act, _draft, critic = await eng2.decide_with_report(
+                [("m1", "黄炳睿", "抗坏血酸 你在机房吗")],
+                True,
+                config={"labels": {}, "enable_critic": True, "reply_policy": {"bubble_range": [2, 5]}},
+                corpus_hits=corpus_hits,
+            )
+            self.assertEqual(act["action"], "reply")
+            self.assertEqual(act["bubbles"], ["我去机房"])
+            self.assertEqual(critic.verdict, "revise")
+            self.assertEqual(critic.error, "")
+        await eng2.close()
+
+        # 3. direct=False (proactive) -> stay_silent still offered & critic reject still silences
+        eng3 = CharacterEngine(
+            "抗坏血酸",
+            lambda: {"rev": 12, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+        )
+        proactive_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        side_effect=[
+                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002"]}),
+                            fake_text_resp('{"verdict":"reject"}'),
+                        ]
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=proactive_client):
+            act, _draft, critic = await eng3.decide_with_report(
+                [("m1", "路人", "今天天气不错")],
+                False,
+                config={"labels": {}, "enable_critic": True, "reply_policy": {"bubble_range": [2, 5]}},
+                corpus_hits=corpus_hits,
+                options={"reply"},
+            )
+            self.assertEqual(act["action"], "silent")
+            self.assertEqual(critic.verdict, "reject")
+            selector_tools = [
+                t["function"]["name"]
+                for t in proactive_client.chat.completions.create.call_args_list[0].kwargs["tools"]
+            ]
+            self.assertIn("stay_silent", selector_tools)
+        await eng3.close()

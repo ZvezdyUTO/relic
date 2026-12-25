@@ -55,11 +55,16 @@ class DeletionOnlyCritic:
             task_hint["mood"] = plan.mood
 
         min_b, max_b = ctx.min_bubbles, ctx.max_bubbles
-        reject_rule = (
-            '如果没有一句自然合适则返回 {"verdict":"reject"}。'
-            if min_b <= 1
-            else f'凑不成 {min_b} 条自然的回应则返回 {{"verdict":"reject"}}。'
-        )
+        effective_min_b = 1 if ctx.direct else min_b
+        if ctx.direct:
+            reject_rule = (
+                "对方正在直接点名或 @ 你，本轮必须回复，不要返回 reject；"
+                "若只需删去不自然的句子，请用 revise 至少保留 1 条最能接住对方的话。"
+            )
+        elif min_b <= 1:
+            reject_rule = '如果没有一句自然合适则返回 {"verdict":"reject"}。'
+        else:
+            reject_rule = f'凑不成 {min_b} 条自然的回应则返回 {{"verdict":"reject"}}。'
         critic_prompt = (
             "你准备在群里连发 draft 这几条话。把它们接在 reply_to 后面读一遍"
             "（若有 quoted_message 或 image_tags，一起结合理解语境）。"
@@ -70,6 +75,7 @@ class DeletionOnlyCritic:
         )
         ages = ctx.timing[0] if ctx.timing else None
         critic_payload = {
+            "direct": ctx.direct,
             "task_hint": task_hint or None,
             "quoted_message": (
                 [ctx.quoted_message[0], clip_head_tail(ctx.quoted_message[1], 240)]
@@ -82,6 +88,33 @@ class DeletionOnlyCritic:
             "draft": draft.bubbles,
             "choices": {cid: item["reply"] for cid, item in shortlist.items()},
         }
+
+        def _reject_or_direct_fallback(elapsed_ms: int) -> CriticReport:
+            if ctx.direct and draft.selected_ids and draft.bubbles:
+                first_id = draft.selected_ids[0]
+                first_bubble = draft.bubbles[0]
+                dropped = list(draft.bubbles[1:])
+                return CriticReport(
+                    enabled=True,
+                    verdict="revise" if dropped else "keep",
+                    input_ids=list(draft.selected_ids),
+                    kept_ids=[first_id],
+                    input_bubbles=list(draft.bubbles),
+                    dropped_bubbles=dropped,
+                    final_bubbles=[first_bubble],
+                    elapsed_ms=elapsed_ms,
+                    error="direct_reject_overridden",
+                )
+            return CriticReport(
+                enabled=True,
+                verdict="reject",
+                input_ids=list(draft.selected_ids),
+                kept_ids=[],
+                input_bubbles=list(draft.bubbles),
+                dropped_bubbles=list(draft.bubbles),
+                final_bubbles=[],
+                elapsed_ms=elapsed_ms,
+            )
 
         try:
             resp = await self.gateway.create_json_completion(
@@ -111,36 +144,18 @@ class DeletionOnlyCritic:
                 if not isinstance(ids, list) or ids != [
                     cid for cid in draft.selected_ids if cid in ids
                 ]:
-                    return CriticReport(
-                        enabled=True,
-                        verdict="reject",
-                        input_ids=list(draft.selected_ids),
-                        kept_ids=[],
-                        input_bubbles=list(draft.bubbles),
-                        dropped_bubbles=list(draft.bubbles),
-                        final_bubbles=[],
-                        elapsed_ms=elapsed,
-                    )
+                    return _reject_or_direct_fallback(elapsed)
                 revised = parse_reply_action(
                     {"action": "corpus", "ids": ids},
                     {"cooling": ctx.cooling, "labels": ctx.labels},
                     ctx.rows[-1][0],
                     {"reply"},
                     shortlist,
-                    min_bubbles=min_b,
+                    min_bubbles=effective_min_b,
                     max_bubbles=max_b,
                 )
                 if not revised:
-                    return CriticReport(
-                        enabled=True,
-                        verdict="reject",
-                        input_ids=list(draft.selected_ids),
-                        kept_ids=[],
-                        input_bubbles=list(draft.bubbles),
-                        dropped_bubbles=list(draft.bubbles),
-                        final_bubbles=[],
-                        elapsed_ms=elapsed,
-                    )
+                    return _reject_or_direct_fallback(elapsed)
                 kept_set = set(ids)
                 dropped = [
                     corpus_map[cid]["reply"]
@@ -159,16 +174,7 @@ class DeletionOnlyCritic:
                 )
 
             if verdict == "reject":
-                return CriticReport(
-                    enabled=True,
-                    verdict="reject",
-                    input_ids=list(draft.selected_ids),
-                    kept_ids=[],
-                    input_bubbles=list(draft.bubbles),
-                    dropped_bubbles=list(draft.bubbles),
-                    final_bubbles=[],
-                    elapsed_ms=elapsed,
-                )
+                return _reject_or_direct_fallback(elapsed)
 
             return CriticReport(
                 enabled=True,
