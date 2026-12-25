@@ -3,6 +3,7 @@
 from relic.pipeline.ingestion.enrichment import enrich_corpus, generate_card, vector_model_key
 from relic.pipeline.ingestion.extractors import (
     extract_pairs,
+    extract_pairs_with_stats,
     extract_quote_candidates,
     extract_solo_entries,
     extract_solo_entries_with_stats,
@@ -11,6 +12,7 @@ from relic.pipeline.ingestion.extractors import (
 from relic.pipeline.ingestion.parsers import (
     DEFAULT_PARSER_REGISTRY,
     ParserRegistry,
+    diagnose_parse_failure,
     parse_chat_log,
     register_chat_parser,
 )
@@ -30,8 +32,10 @@ __all__ = [
     "ParserRegistry",
     "build_persona_memory",
     "clean_text",
+    "diagnose_parse_failure",
     "enrich_corpus",
     "extract_pairs",
+    "extract_pairs_with_stats",
     "extract_quote_candidates",
     "extract_solo_entries",
     "extract_solo_entries_with_stats",

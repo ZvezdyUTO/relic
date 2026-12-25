@@ -378,3 +378,110 @@ class TestWebApi(unittest.TestCase):
                     headers={"Authorization": "Bearer hook-key-123"},
                 )
                 self.assertEqual(res.status_code, 200)
+
+    def test_import_preview_apply_formats_modes_and_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            reg = RegistryRepo(Path(td))
+            reg.register(
+                "imp_bot",
+                "导入测试",
+                platform="generic_webhook",
+                platform_config={"inbound_secret": "s1"},
+            )
+            app = create_app(reg, ORIGIN, platforms=_make_offline_platforms(), auto_connect=False)
+            with TestClient(app, base_url=ORIGIN) as client:
+                # Invalid format / mode rejected with clear 400
+                bad_fmt = client.post(
+                    "/api/bots/imp_bot/import/preview",
+                    json={"content": "你好呀", "format": "xml"},
+                    headers=MUT_HEADERS,
+                )
+                self.assertEqual(bad_fmt.status_code, 400)
+                bad_mode = client.post(
+                    "/api/bots/imp_bot/import/preview",
+                    json={"content": "你好呀", "mode": "weird"},
+                    headers=MUT_HEADERS,
+                )
+                self.assertEqual(bad_mode.status_code, 400)
+
+                # Actionable parse diagnostics for CSV missing content col & invalid JSON
+                bad_csv = client.post(
+                    "/api/bots/imp_bot/import/preview",
+                    json={"content": "name,age\n张三,18", "format": "csv", "filename": "a.csv"},
+                    headers=MUT_HEADERS,
+                )
+                self.assertEqual(bad_csv.status_code, 400)
+                self.assertIn("表头缺少内容列", bad_csv.json()["error"])
+
+                bad_json = client.post(
+                    "/api/bots/imp_bot/import/preview",
+                    json={"content": '{"foo": 1}', "format": "json"},
+                    headers=MUT_HEADERS,
+                )
+                self.assertEqual(bad_json.status_code, 400)
+                self.assertIn("未找到消息数组", bad_json.json()["error"])
+
+                # Multi-speaker JSONL: pairs mode vs solo mode with target_speaker
+                jsonl_text = "\n".join(
+                    [
+                        json.dumps({"speaker": "甲", "user_id": "101", "text": "今晚打游戏吗", "time": 1700000000}),
+                        json.dumps({"speaker": "乙", "user_id": "102", "text": "必须打一把", "time": 1700000010}),
+                        json.dumps({"speaker": "乙", "user_id": "102", "text": "我已经上号了", "time": 1700000020}),
+                        json.dumps({"speaker": "甲", "user_id": "101", "text": "[图片]", "time": 1700000030}),
+                    ]
+                )
+                prev_pairs = client.post(
+                    "/api/bots/imp_bot/import/preview",
+                    json={"content": jsonl_text, "format": "jsonl", "mode": "pairs"},
+                    headers=MUT_HEADERS,
+                )
+                self.assertEqual(prev_pairs.status_code, 200)
+                pj = prev_pairs.json()
+                self.assertEqual(pj["format"], "jsonl")
+                self.assertEqual(pj["mode"], "pairs")
+                self.assertEqual(pj["corpus_mode"], "pairs")
+                self.assertEqual(pj["pair_count"], 1)
+                self.assertEqual(pj["stats"]["filtered_total"], 1)
+
+                # Solo mode allows extracting a single target speaker even from multi-speaker logs
+                prev_solo = client.post(
+                    "/api/bots/imp_bot/import/preview",
+                    json={
+                        "content": jsonl_text,
+                        "format": "jsonl",
+                        "mode": "solo",
+                        "target_speaker": "qq:102",
+                    },
+                    headers=MUT_HEADERS,
+                )
+                self.assertEqual(prev_solo.status_code, 200)
+                sj = prev_solo.json()
+                self.assertEqual(sj["corpus_mode"], "solo")
+                self.assertEqual(sj["pair_count"], 2)
+                self.assertEqual(sj["stats"]["speaker_mismatch"], 2)
+
+                # Solo-only text in explicit pairs mode returns empty_hint guiding user to solo/auto
+                solo_only = client.post(
+                    "/api/bots/imp_bot/import/preview",
+                    json={"content": "今天天气真好\n晚点去吃火锅", "format": "lines", "mode": "pairs"},
+                    headers=MUT_HEADERS,
+                )
+                self.assertEqual(solo_only.status_code, 200)
+                self.assertEqual(solo_only.json()["pair_count"], 0)
+                self.assertIn("独立原话", solo_only.json()["empty_hint"])
+
+                # Apply in solo mode persists entries
+                applied = client.post(
+                    "/api/bots/imp_bot/import/apply",
+                    json={
+                        "content": jsonl_text,
+                        "format": "jsonl",
+                        "mode": "solo",
+                        "filename": "chat.jsonl",
+                        "target_speaker": "qq:102",
+                    },
+                    headers=MUT_HEADERS,
+                )
+                self.assertEqual(applied.status_code, 200)
+                self.assertEqual(applied.json()["corpus_mode"], "solo")
+                self.assertEqual(applied.json()["pairs_added"], 2)

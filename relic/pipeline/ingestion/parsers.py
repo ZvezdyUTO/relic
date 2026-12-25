@@ -370,6 +370,8 @@ class PlainLinesParser:
 class ParserRegistry:
     """Extensible registry of offline chat log parsers."""
 
+    BUILTIN_FORMATS = ("qq_txt", "json", "jsonl", "csv", "lines")
+
     def __init__(self) -> None:
         self._custom_parsers: list[ChatLogParser] = []
         self._json = JsonChatParser()
@@ -383,6 +385,13 @@ class ParserRegistry:
             p for p in self._custom_parsers if p.format_id != parser.format_id
         ]
         self._custom_parsers.insert(0, parser)
+
+    def known_formats(self) -> tuple[str, ...]:
+        seen: list[str] = []
+        for fmt_id in (*self.BUILTIN_FORMATS, *(p.format_id for p in self._custom_parsers)):
+            if fmt_id not in seen:
+                seen.append(fmt_id)
+        return tuple(seen)
 
     def parse(
         self,
@@ -402,8 +411,14 @@ class ParserRegistry:
                 if recs or fmt_norm == custom.format_id:
                     return custom.format_id, recs
 
-        if fmt_norm in ("json", "jsonl") or (
-            fmt_norm == "auto" and (ext in ("json", "jsonl") or text.lstrip().startswith(("{", "[")))
+        if fmt_norm == "jsonl":
+            return "jsonl", self._jsonl.parse(text, filename)
+
+        if fmt_norm == "json":
+            return "json", self._json.parse(text, filename)
+
+        if fmt_norm == "auto" and (
+            ext in ("json", "jsonl") or text.lstrip().startswith(("{", "["))
         ):
             recs = self._json.parse(text, filename)
             if recs:
@@ -411,8 +426,8 @@ class ParserRegistry:
             recs = self._jsonl.parse(text, filename)
             if recs:
                 return "jsonl", recs
-            if fmt_norm in ("json", "jsonl") or ext in ("json", "jsonl"):
-                return (ext if ext in ("json", "jsonl") else fmt_norm), []
+            if ext in ("json", "jsonl"):
+                return ext, []
 
         if fmt_norm == "csv" or (fmt_norm == "auto" and ext in ("csv", "tsv")):
             recs = self._csv.parse(text, filename)
@@ -434,6 +449,75 @@ class ParserRegistry:
                 return "csv", recs
 
         return "lines", self._lines.parse(text, filename)
+
+
+def diagnose_parse_failure(raw_text: str, fmt: str = "auto", filename: str = "") -> str:
+    """Return an actionable Chinese diagnostic when parse_chat_log yields no records."""
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        return "内容为空，请先粘贴聊天记录或选择文件。"
+    text = raw_text.lstrip("\ufeff")
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    fmt_norm = (fmt or "auto").strip().lower()
+
+    if fmt_norm == "jsonl" or (fmt_norm == "auto" and ext == "jsonl"):
+        bad_line = 0
+        for idx, raw_line in enumerate(text.splitlines(), 1):
+            ln = raw_line.strip()
+            if not ln:
+                continue
+            try:
+                obj = json.loads(ln)
+            except ValueError:
+                bad_line = idx
+                break
+            if not isinstance(obj, dict):
+                return f"JSONL 第 {idx} 行不是 JSON 对象，每行需为一条包含 text / content / message 字段的对象。"
+        if bad_line:
+            return f"JSONL 第 {bad_line} 行语法有误，请确认每行都是合法的 JSON 对象。"
+        return "JSONL 未识别到有效消息文本，请确认每行对象包含 text / content / message / raw_message 字段。"
+
+    if fmt_norm == "json" or (
+        fmt_norm == "auto" and (ext == "json" or text.lstrip().startswith(("{", "[")))
+    ):
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            if fmt_norm == "auto":
+                return "检测到 JSON 开头但语法无效；若是每行一条 JSON，请将格式切换为 JSONL，或检查括号与引号。"
+            return "JSON 语法有误，请检查括号、引号或逗号；若是每行一条 JSON，请切换为 JSONL。"
+        if isinstance(obj, dict):
+            has_list = any(
+                isinstance(obj.get(k), list) for k in ("messages", "records", "chatHistory", "data")
+            ) or (isinstance(obj.get("data"), dict) and isinstance(obj["data"].get("messages"), list))
+            if not has_list:
+                return "JSON 根节点未找到消息数组，需为数组或包含 messages / records / chatHistory / data 列表。"
+        return "JSON 中未找到有效消息文本，每条对象需包含 text / content / message / raw_message 字段。"
+
+    if fmt_norm == "csv" or (fmt_norm == "auto" and ext in ("csv", "tsv")):
+        header_line = next((ln for ln in text.splitlines() if ln.strip()), "")
+        delimiter = (
+            "\t"
+            if filename.lower().endswith(".tsv")
+            or (not filename.lower().endswith(".csv") and header_line.count("\t") > header_line.count(","))
+            else ","
+        )
+        reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+        fields = {f.strip().lower() for f in (reader.fieldnames or []) if f}
+        text_cols = {"text", "content", "message", "msg", "内容", "消息", "正文"}
+        if not (fields & text_cols):
+            return "CSV/TSV 表头缺少内容列，请确保第一行包含 text、content、message、内容、消息 或 正文 之一。"
+        return "CSV/TSV 内容列均为空，未提取到有效消息。"
+
+    if fmt_norm == "qq_txt":
+        return (
+            "未匹配到 QQ 导出记录格式（需包含「YYYY-MM-DD HH:MM:SS 昵称(QQ号)」+ 换行正文，或「[时间] 昵称: 内容」）；"
+            "若是无时间戳的纯对话或语录，请将格式切换为「纯文本行」。"
+        )
+
+    if fmt_norm == "lines":
+        return "未提取到有效文本行，可能仅包含空行或系统提示行。"
+
+    return "未能识别到有效聊天记录，可展开「支持格式与示例」核对字段，或手动指定格式后重试。"
 
 
 DEFAULT_PARSER_REGISTRY = ParserRegistry()

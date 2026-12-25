@@ -20,7 +20,7 @@ from relic.pipeline.ingestion.extractors import (
     extract_solo_entries_with_stats,
     is_solo_speaker_records,
 )
-from relic.pipeline.ingestion.parsers import parse_chat_log
+from relic.pipeline.ingestion.parsers import diagnose_parse_failure, parse_chat_log
 from relic.pipeline.ingestion.persona_builder import build_persona_memory
 from relic.platforms.onebot.provisioning import add_provision_arguments, run_provision_from_ns
 from relic.providers.openai_compat import make_openai_client
@@ -47,15 +47,16 @@ def cli_import(
     speaker: str = "",
     mode: str = "auto",
     offline_dir: str = "",
+    fmt: str = "auto",
 ) -> None:
     path = Path(file_path)
     if not path.is_file():
         sys.exit(f"找不到文件：{path}")
     store = CharacterPanel(Path(offline_dir)) if offline_dir else reg.panel(bot_id)  # type: ignore[union-attr]
     raw = path.read_text(encoding="utf-8", errors="replace")
-    detected, records = parse_chat_log(raw, fmt="auto", filename=path.name)
+    detected, records = parse_chat_log(raw, fmt=fmt, filename=path.name)
     if not records:
-        sys.exit("未解析到有效聊天记录")
+        sys.exit(diagnose_parse_failure(raw, fmt=fmt, filename=path.name))
     if mode == "solo" or (mode == "auto" and is_solo_speaker_records(records)):
         pairs, stats = extract_solo_entries_with_stats(
             records, target_speakers=speaker, max_entries=None
@@ -166,11 +167,26 @@ def main(argv: list[str] | None = None) -> None:
 
     sub.add_parser("test", help="运行离线单元测试套件")
 
-    p_imp = sub.add_parser("import", help="命令行全量导入大体积聊天记录文件")
+    p_imp = sub.add_parser(
+        "import",
+        help="命令行全量导入大体积聊天记录文件（支持 QQ 导出 TXT、JSON、JSONL、CSV/TSV、纯文本行）",
+    )
     p_imp.add_argument("bot_id", help="目标角色 ID（配合 --offline-dir 可写独立离线目录）")
     p_imp.add_argument("file", help="聊天记录文件路径（TXT/JSON/JSONL/CSV/TSV）")
+    p_imp.add_argument(
+        "--format",
+        dest="fmt",
+        choices=["auto", "qq_txt", "json", "jsonl", "csv", "lines"],
+        default="auto",
+        help="文件格式（默认 auto 自动识别；支持 qq_txt/json/jsonl/csv/lines）",
+    )
     p_imp.add_argument("--speaker", default="", help="重点模仿的昵称或账号 ID（逗号分隔，可留空）")
-    p_imp.add_argument("--mode", choices=["auto", "pairs", "solo"], default="auto", help="导入模式")
+    p_imp.add_argument(
+        "--mode",
+        choices=["auto", "pairs", "solo"],
+        default="auto",
+        help="提取模式：auto 自动 / pairs 对话对（前文→原话） / solo 独立原话",
+    )
     p_imp.add_argument("--offline-dir", default="", help="独立未联网本地语料库目录")
 
     p_prof = sub.add_parser("profile", help="根据语料库提炼并写入本地人物记忆档案")
@@ -219,6 +235,7 @@ def main(argv: list[str] | None = None) -> None:
             args.speaker,
             mode=args.mode,
             offline_dir=args.offline_dir,
+            fmt=args.fmt,
         )
         return
 
@@ -226,7 +243,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command in ("import", "profile"):
         reg = RegistryRepo(data_dir)
         if args.command == "import":
-            cli_import(reg, args.bot_id, args.file, args.speaker, mode=args.mode)
+            cli_import(reg, args.bot_id, args.file, args.speaker, mode=args.mode, fmt=args.fmt)
             return
         cfg = reg.get_api_config()
         if not (cfg["base_url"] and cfg["api_key"] and cfg["chat_model"]):

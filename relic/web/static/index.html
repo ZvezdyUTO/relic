@@ -333,17 +333,55 @@
 
       <section id="memory" class="stack" hidden>
         <div class="cols">
-          <section class="card stack">
+          <section class="card stack" id="importCard">
             <div class="row wrap"><h2><svg class="i"><use href="#book"/></svg>导入语料</h2><span id="corpusCount" class="tag good"></span></div>
-            <label class="field">聊天记录文件<input id="file" type="file" accept=".txt,.csv,.tsv,.json,.jsonl"><small>支持导出 TXT、CSV、TSV、JSON 和 JSONL，最大 10 MB。</small></label>
-            <label class="field">或粘贴聊天记录<textarea rows="4" id="content" placeholder="将聊天记录粘贴到这里，先预览再导入"></textarea></label>
-            <label class="field">目标发言人<input id="speaker" placeholder="昵称或账号 ID，用逗号分隔，留空导入全部"></label>
-            <div class="actions"><button id="preview">解析预览</button><button class="primary" id="import" disabled>确认导入</button><small>确认后立即入库</small></div>
+            <details id="formatGuide" class="box">
+              <summary><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>格式说明与示例</summary>
+              <div class="stack">
+                <div id="formatChoices" class="tags" role="group" aria-label="查看格式示例"></div>
+                <div id="formatNotes"></div>
+                <pre><code id="formatExample"></code></pre>
+                <div class="actions"><button id="useExample" class="thin">填入此示例并预览</button><button id="copyExample" class="bare">复制示例</button></div>
+              </div>
+            </details>
+            <input id="file" type="file" accept=".txt,.csv,.tsv,.json,.jsonl" hidden>
+            <div id="fileDrop" class="flex">
+              <button id="chooseFile" class="grow">
+                <svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg>
+                <span><strong id="fileName">选择文件或拖到这里</strong><small id="fileMeta">TXT、CSV、TSV、JSON、JSONL · 最大 10 MB</small></span>
+              </button>
+              <button id="clearFile" class="bare" hidden>清除</button>
+            </div>
+            <label class="field"><span id="contentLabel">或粘贴聊天记录</span>
+              <textarea rows="4" id="content" spellcheck="false" placeholder="小明：周六去爬山吗？&#10;小雨：好啊，几点出发？"></textarea>
+            </label>
+            <div>
+              <div class="import-options">
+                <label class="field">文件格式<select id="importFormat"><option value="auto">自动识别</option></select></label>
+                <label class="field">提取模式
+                  <select id="importMode" aria-describedby="importModeHint">
+                    <option value="auto">自动判断</option>
+                    <option value="pairs">对话对（前文 → 原话）</option>
+                    <option value="solo">独立原话</option>
+                  </select>
+                </label>
+              </div>
+              <small id="importModeHint">多人聊天按「前文 → 原话」配对，单人语录自动按独立原话收录。想收录某人的全部发言，可选「独立原话」。</small>
+            </div>
+            <label class="field">目标发言人（可选）<input id="speaker" placeholder="昵称或账号 ID，多个用逗号分隔，留空不限"></label>
+            <div class="actions"><button id="preview">解析预览</button><button class="primary" id="import" disabled>确认导入</button><small>确认后才会入库</small></div>
             <p id="importMsg" class="notice" role="status"></p>
             <div id="previewBox" hidden class="stack sep">
-              <div><h3>高频发言人</h3><small>点选账号筛选并重新解析</small></div>
-              <div id="speakers" class="tags"></div>
-              <div id="samples"></div>
+              <div id="importSummary" class="box" role="status"></div>
+              <p id="importTruncated" class="notice warn"></p>
+              <small id="importStats"></small>
+              <p id="emptyHint" class="notice warn"></p>
+              <div class="actions" id="importFixes"></div>
+              <div id="speakerFilters">
+                <div class="row wrap"><h3>高频发言人</h3><small>点击筛选发言人，可多选</small></div>
+                <div id="speakers" class="tags"></div>
+              </div>
+              <div id="samplePreview"><h3>导入预览</h3><div id="samples"></div></div>
             </div>
             <details class="sep"><summary>已导入批次 <span id="batchCount" class="tag"></span></summary><div id="batches"></div><button id="refreshBatches" class="bare">刷新批次 ↻</button></details>
           </section>

@@ -9,7 +9,6 @@ from typing import Any
 from relic.domain.models import ChatRecord
 from relic.pipeline.ingestion.text_utils import (
     MAX_REPLY_TOTAL_LEN,
-    is_usable_message,
     sanitize_quote_text,
     unusable_reason,
 )
@@ -60,18 +59,22 @@ def _matches_target(record: ChatRecord, targets: list[str]) -> bool:
     return False
 
 
-def extract_pairs(
+def extract_pairs_with_stats(
     records: list[ChatRecord],
     target_speakers: str = "",
     max_gap_seconds: int = 600,
     max_pairs: int | None = 5000,
-) -> list[tuple[str, str, str, int]]:
-    """Extract complete (trigger_text, reply_text, speaker, ts) dialogue pairs per conversation."""
+) -> tuple[list[tuple[str, str, str, int]], dict[str, Any]]:
+    """Extract (trigger_text, reply_text, speaker, ts) dialogue pairs with filter/drop diagnostics."""
     targets = [
         t.strip().casefold() for t in re.split(r"[,，\n]+", target_speakers or "") if t.strip()
     ]
     turns_by_chat: dict[str, list[dict[str, Any] | None]] = {}
     chat_order: list[str] = []
+    filtered: Counter[str] = Counter()
+    speaker_mismatch = 0
+    time_gap_skipped = 0
+    duplicate_count = 0
 
     for rec in records:
         ckey = rec.chat_key or ""
@@ -79,7 +82,9 @@ def extract_pairs(
             turns_by_chat[ckey] = []
             chat_order.append(ckey)
         turns = turns_by_chat[ckey]
-        if not is_usable_message(rec.text):
+        reason = unusable_reason(rec.text)
+        if reason is not None:
+            filtered[reason] += 1
             if turns and turns[-1] is not None:
                 turns.append(None)
             continue
@@ -110,7 +115,10 @@ def extract_pairs(
 
     pairs: list[tuple[str, str, str, int]] = []
     seen: set[tuple[str, str]] = set()
+    reached_limit = False
     for ckey in chat_order:
+        if reached_limit:
+            break
         turns = turns_by_chat[ckey]
         for i in range(1, len(turns)):
             prev, cur = turns[i - 1], turns[i]
@@ -121,21 +129,52 @@ def extract_pairs(
             if prev["ts"] and cur["ts"] and (
                 cur["ts"] - prev["ts"] > max_gap_seconds or cur["ts"] < prev["ts"]
             ):
+                time_gap_skipped += 1
                 continue
             cur_rec = ChatRecord(cur["speaker"], cur["user_id"], "", cur["ts"], ckey)
             if targets and not _matches_target(cur_rec, targets):
+                speaker_mismatch += 1
                 continue
             trigger = " / ".join(prev["lines"])[:220]
             reply = "\n".join(cur["lines"])
             if len(reply) > MAX_REPLY_TOTAL_LEN:
+                filtered["len>360"] += 1
                 continue
             key = (trigger, reply)
             if key in seen:
+                duplicate_count += 1
                 continue
             seen.add(key)
             pairs.append((trigger, reply, cur["speaker"], cur["ts"]))
             if max_pairs is not None and len(pairs) >= max_pairs:
-                return pairs
+                reached_limit = True
+                break
+
+    stats = {
+        "total_records": len(records),
+        "speaker_mismatch": speaker_mismatch,
+        "time_gap_skipped": time_gap_skipped,
+        "filtered_total": sum(filtered.values()),
+        "filtered_reasons": dict(filtered),
+        "duplicate_count": duplicate_count,
+        "kept_count": len(pairs),
+    }
+    return pairs, stats
+
+
+def extract_pairs(
+    records: list[ChatRecord],
+    target_speakers: str = "",
+    max_gap_seconds: int = 600,
+    max_pairs: int | None = 5000,
+) -> list[tuple[str, str, str, int]]:
+    """Extract complete (trigger_text, reply_text, speaker, ts) dialogue pairs per conversation."""
+    pairs, _ = extract_pairs_with_stats(
+        records,
+        target_speakers=target_speakers,
+        max_gap_seconds=max_gap_seconds,
+        max_pairs=max_pairs,
+    )
     return pairs
 
 
