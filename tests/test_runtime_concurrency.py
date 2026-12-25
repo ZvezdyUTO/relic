@@ -650,5 +650,9 @@ class TestRuntimeConcurrency(unittest.IsolatedAsyncioTestCase):
                     ["第一条原话气泡", "第二条不应发出的原话"],
                 )
                 self.assertTrue(traces[0]["stages"]["delivery"]["partial_delivery"])
+                delivered = obs.list_events(kind="sent")
+                self.assertEqual([ev["trace_id"] for ev in delivered], [traces[0]["trace_id"]])
+                self.assertTrue(delivered[0]["detail"]["partial"])
+                self.assertEqual(delivered[0]["detail"]["bubbles"], sent_texts)
             finally:
                 await mgr.stop_all()

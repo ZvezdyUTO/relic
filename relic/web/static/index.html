@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="dark">
 <title>Relic · 多平台纯原话记忆体控制台</title>
 <link rel="stylesheet" href="/static/styles.css">
+<link rel="stylesheet" href="/static/trace.css">
 <script type="module" src="/static/js/main.js"></script>
 </head>
 <body>
@@ -46,7 +47,7 @@
   <header><div class="row bar">
     <div class="flex grow">
       <button class="square" id="menu" aria-label="打开角色导航" aria-expanded="false"><svg class="i"><use href="#menuIcon"/></svg></button>
-      <div class="grow"><h1 id="roleTitle">Relic</h1><div id="identity" class="flex sub">正在载入控制台…</div></div>
+      <div class="grow"><div class="flex"><h1 id="roleTitle">Relic</h1><button id="renameRole" class="bare" type="button" hidden>改名</button></div><div id="identity" class="flex sub">正在载入控制台…</div></div>
     </div>
     <div class="actions" id="roleActions" hidden>
       <div class="mode" role="group" aria-label="真实会话回复模式">
@@ -99,7 +100,7 @@
       </section>
 
       <nav class="tabs" aria-label="角色工作区">
-        <button data-tab="monitor"><svg class="i"><use href="#pulse"/></svg>实时追踪 &amp; 日志</button>
+        <button data-tab="monitor"><svg class="i"><use href="#pulse"/></svg>可观测性 · 实时追踪</button>
         <button data-tab="rules"><svg class="i"><use href="#people"/></svg>白名单 &amp; 规则</button>
         <button data-tab="memory"><svg class="i"><use href="#book"/></svg>语料 &amp; 人物记忆</button>
         <button data-tab="stickers"><svg class="i"><use href="#smile"/></svg>表情包</button>
@@ -107,40 +108,29 @@
       </nav>
 
       <section id="monitor" class="stack" hidden>
+        <div class="row wrap">
+          <h2>角色概览 · 近 24 小时</h2>
+          <div class="actions">
+            <small id="eventStreamHint" role="status"></small>
+            <label class="check"><input type="checkbox" class="toggle" id="autoStream" checked>实时推送</label>
+            <button id="refreshMonitor" class="thin"><svg class="i"><use href="#sync"/></svg>刷新</button>
+          </div>
+        </div>
         <div class="metrics-grid" id="metricsGrid"></div>
         <section class="card stack" id="liveStageCard" hidden>
           <div class="row wrap"><h2><svg class="i"><use href="#pulse"/></svg>正在执行的推理与队列</h2><small id="streamStatus"></small></div>
           <div class="live-workers" id="liveWorkers"></div>
         </section>
-        <div class="cols">
-          <section class="card stack">
-            <div class="row wrap">
-              <h2><svg class="i"><use href="#chip"/></svg>模型决策 Trace 回放</h2>
-              <div class="actions">
-                <select id="traceOutcome" aria-label="筛选决策结果">
-                  <option value="">全部结果</option>
-                  <option value="sent">已实发</option>
-                  <option value="dry_run">观察试跑 / 沙盒</option>
-                  <option value="silent">保持静默</option>
-                  <option value="preempted">被抢占/叫停</option>
-                  <option value="error">异常</option>
-                </select>
-                <button id="refreshTraces" class="thin"><svg class="i"><use href="#sync"/></svg>刷新</button>
-              </div>
+        <section class="card stack">
+          <div class="row wrap">
+            <h2><svg class="i"><use href="#talk"/></svg>实时事件流</h2>
+            <div class="actions">
+              <button id="resetFilters" class="bare">重置筛选</button>
+              <button id="clearObs" class="bare danger">清空角色记录</button>
             </div>
-            <small>展开任意一轮 Trace，可完整查看上下文、HyDE 意图规划、五路召回分布、工具选句与 Critic 删句对比。</small>
-            <div id="traceList"></div>
-          </section>
-
-          <section class="card stack">
-            <div class="row wrap">
-              <h2><svg class="i"><use href="#talk"/></svg>收到消息 &amp; 实时事件流</h2>
-              <div class="actions">
-                <label class="check"><input type="checkbox" class="toggle" id="autoStream" checked>实时推送</label>
-                <button id="clearObs" class="bare danger">清空记录</button>
-              </div>
-            </div>
-            <div class="monitor-filters">
+          </div>
+          <div class="monitor-filters">
+            <select id="monitorChat" aria-label="筛选会话"><option value="">全部会话</option></select>
               <select id="eventKind" aria-label="事件类型">
                 <option value="">全部事件</option>
                 <option value="received">收到消息</option>
@@ -148,15 +138,16 @@
                 <option value="observe">观察试跑</option>
                 <option value="silent">保持静默</option>
                 <option value="collect">自动收录</option>
+                <option value="platform">平台状态</option>
+                <option value="skip">跳过</option>
                 <option value="config">配置变更</option>
                 <option value="error">错误</option>
               </select>
               <input type="search" id="eventSearch" placeholder="按会话、昵称或消息内容过滤" aria-label="搜索事件">
-            </div>
-            <small id="eventStreamHint"></small>
-            <div id="eventList" class="list"></div>
-          </section>
-        </div>
+          </div>
+          <small id="chatMetrics"></small>
+          <div id="eventList"></div>
+        </section>
       </section>
 
       <section id="rules" class="stack" hidden>
@@ -240,7 +231,8 @@
             <div id="profile" class="stack"></div>
             <small id="memoryMeta"></small>
             <div class="sep stack">
-              <small>从全部批次抽取最多 480 条，将前文、原话和分批摘要发给对话模型。新档案保存在本地，替换后立即生效。</small>
+              <small>从全部批次抽样，将前文、原话和分批摘要发给对话模型。新档案保存在本地，替换后立即生效。</small>
+              <label class="field">抽样上限（40–800 条）<input id="sampleLimit" type="number" min="40" max="800" value="480" required></label>
               <div class="actions"><button id="buildMemory" class="primary">提炼人物记忆</button><button class="bare" id="reloadMemory">重新读取</button></div>
               <p id="memoryMsg" class="notice" role="status"></p>
             </div>
@@ -296,7 +288,7 @@
             <div class="pair"><label class="field">引用发言人<input maxlength="20" id="quotedBy" placeholder="群友"></label><label class="field">被引用内容<input maxlength="300" id="quotedText" placeholder="输入被引用的原话"></label></div>
           </details>
           <div class="flex"><input class="grow" id="message" aria-label="试聊消息" placeholder="输入消息，按 Enter 发送" maxlength="500" required><button class="primary" id="send"><svg class="i"><use href="#sendIcon"/></svg>发送</button></div>
-          <div class="actions"><label class="check"><input type="checkbox" id="direct" checked>模拟被 @</label><label class="check"><input type="checkbox" id="useModel" checked>调用大模型</label></div>
+          <div class="actions"><label class="check"><input type="checkbox" id="direct" checked>模拟被 @</label><label class="check"><input type="checkbox" id="useModel" checked>调用大模型</label><label class="check"><input type="checkbox" id="recordTrace" checked>保存试聊记录</label></div>
           <small id="chatHint"></small>
         </form>
       </section>
@@ -327,7 +319,7 @@
 <template id="connectionFields">
   <div class="pair">
     <label class="field">角色 ID<input name="bot_id" required maxlength="48" pattern="[a-zA-Z0-9_\-]{2,48}" placeholder="如 qq_main" spellcheck="false"></label>
-    <label class="field">角色名称<input name="name" maxlength="40" placeholder="群里点名用的昵称" required></label>
+    <label class="field">角色名称<input name="name" maxlength="40" placeholder="群里点名用的昵称" required><small>用于控制台显示和群聊点名识别，修改后不影响平台昵称或角色 ID。</small></label>
   </div>
   <label class="field">接入消息平台
     <select name="platform">

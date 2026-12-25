@@ -1,12 +1,12 @@
 import { botApi, current } from "../api.js";
 import { $, first, node, onSubmit, toast } from "../dom.js";
-import { renderTraceStages } from "../trace_view.js";
 import { thumbnail } from "./stickers.js";
 
 export function chatHint(s) {
   if (!$("useModel")) return;
   const external = $("useModel").checked;
-  $("chatHint").textContent = (s.dirty ? "有未保存的更改，试聊使用上次保存的设置。" : "试聊不会外发至真实会话，但会记录完整沙盒 Trace。") +
+  $("chatHint").textContent = (s.dirty ? "有未保存的更改，试聊使用上次保存的设置。" : "试聊不会外发至真实会话。") +
+    ($("recordTrace").checked ? " 本轮决策将保存至本地。" : " 不保存本轮决策。") +
     (external ? " 模型将完整执行 Stage 1 规划 → Stage 2 五路召回 → Stage 3 选句与审稿。" : " 当前仅使用离线本地检索。");
 }
 
@@ -17,7 +17,7 @@ function clearChat(s) {
   $("quotedBy").value = $("quotedText").value = $("message").value = "";
   $("quote").open = false;
   const empty = node("div", null, "empty");
-  empty.append(node("strong", "在这里试试 " + s.bot.name + " 的反应"), node("span", "发送一条消息，实时查看纯原话回复与四阶段完整决策 Trace。"));
+  empty.append(node("strong", "在这里试试 " + s.bot.name + " 的反应"), node("span", "发送一条消息，查看模拟回复。"));
   $("chat").replaceChildren(empty);
 }
 
@@ -37,6 +37,7 @@ async function simulate(s) {
   const body = {
     message: text,
     direct: $("direct").checked,
+    record_trace: $("recordTrace").checked,
     use_model: $("useModel").checked,
     history: s.history.slice(-24),
     quoted_message: quote,
@@ -70,10 +71,7 @@ async function simulate(s) {
       reply.append(node("small", "本次保持沉默"));
     }
     if (result.trace) {
-      const det = node("details", null, "diag");
-      det.open = true;
-      det.append(node("summary", `查看本轮完整决策 Trace · ${result.trace.elapsed_ms || 0} ms`), renderTraceStages(result.trace));
-      reply.append(det);
+      reply.append(node("small", `试聊耗时 ${result.trace.elapsed_ms} ms`));
     }
     s.history.push(["本人", text], ...lines.map((line) => ["机器人", line]));
     s.history = s.history.slice(-24);
@@ -93,6 +91,7 @@ async function simulate(s) {
 export function initChat(s) {
   clearChat(s);
   $("clearChat").onclick = () => clearChat(s);
+  $("recordTrace").onchange = () => chatHint(s);
   $("useModel").onchange = () => {
     if (s.history.length || s.sending) {
       clearChat(s);

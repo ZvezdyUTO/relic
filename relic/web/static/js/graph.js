@@ -1,0 +1,145 @@
+import { button, date, node } from "./dom.js";
+
+const routeLabels = { hyde: "HyDE", vector: "向量", act: "动作桶", raw: "原句", exploration: "条件探索" };
+const result = t => t.stages.delivery?.partial_delivery ? "部分发送" : "已发送";
+const ms = value => value == null ? "—" : value + " ms";
+const present = data => !!data && Object.keys(data).length > 0;
+
+function describe(t) {
+  const { context = {}, plan = {}, recall = {}, select = {}, critic = {}, delivery = {} } = t.stages;
+  const { routes = {}, route_latencies_ms: times = {}, route_errors: errors = {} } = recall;
+  const routeIds = new Set([...Object.keys(routes), ...Object.keys(times), ...Object.keys(errors)]);
+  routeIds.delete("lexical");
+  const branches = [...routeIds].map(id => ({
+    title: Object.hasOwn(routeLabels, id) ? routeLabels[id] : id,
+    route: id, time: times[id], subtitle: (routes[id] ?? 0) + " 条",
+    missing: times[id] == null && !routes[id] && !Object.hasOwn(errors, id),
+    error: Object.hasOwn(errors, id) ? errors[id] : "",
+    data: { route: id, hits: routes[id], elapsed_ms: times[id], error: errors[id] },
+  }));
+  const stages = [
+    { title: "消息上下文", data: context, subtitle: t.trigger_text,
+      fields: { 触发消息: [t.trigger_speaker, t.trigger_text].filter(Boolean).join(" · "), 会话: t.chat_name || t.chat_key,
+        上下文条数: context.window_count, 引用: t.quoted_message, 视觉标签: t.visual_tags, 识图耗时: context.vision_ms ? ms(context.vision_ms) : null } },
+    { title: "意图规划", data: plan, subtitle: plan.reply_intent || plan.model || "本地检索",
+      fields: { 模型: plan.model, 回复意图: plan.reply_intent, 情绪: plan.mood, 动作: plan.response_act, "HyDE 查询": plan.queries } },
+    { title: "召回与融合", data: recall, subtitle: `${recall.recalled ?? 0} 条召回 → ${recall.candidate_count ?? 0} 条候选`,
+      error: [recall.vector_error, ...Object.values(recall.reranker_errors || {})].filter(Boolean).join("\n"),
+      fields: { 耗时口径: "包含并行召回与融合，分支耗时不可累加。", 总召回: recall.recalled, 冷却过滤: recall.cooldown_filtered, 候选数: recall.candidate_count } },
+    { title: "原话选句", data: select, subtitle: select.tool || select.via,
+      fields: { 模型: select.model, 工具: select.tool, 编号: select.selected_ids, 草稿: select.draft_bubbles, 表情: select.sticker_id } },
+    { title: "审稿", data: critic, subtitle: ({ keep:"保留", revise:"删改", reject:"拦截", skipped:"已跳过" })[critic.verdict] || critic.verdict,
+      missing: critic.verdict === "skipped", fields: { 结论: critic.verdict, 输入: critic.input_bubbles, 删除: critic.dropped_bubbles, 保留: critic.final_bubbles } },
+    { title: "投递结果", data: delivery, subtitle: result(t), error: delivery.error || (delivery.partial_delivery ? "仅部分投递成功" : ""),
+      fields: { 结果: result(t), 原因: delivery.reason, 计划: t.planned_bubbles, 实发: delivery.sent_bubbles, 表情: t.sticker_id, 回执: delivery.sent_mids, 全程耗时: ms(t.elapsed_ms) } },
+  ];
+  for (const stage of stages) {
+    stage.time ??= stage.data.elapsed_ms;
+    stage.missing ||= !present(stage.data);
+    stage.error ||= stage.data.error;
+  }
+  stages[2].candidates = recall.top_candidates;
+  for (const branch of branches) {
+    branch.fields = { 命中数: routes[branch.route] ?? 0, 预览范围: "仅展示进入候选预览的原话，按最终来源标记筛选。" };
+    branch.candidates = (recall.top_candidates || []).filter(c => c.route === branch.route);
+  }
+  const rows = stages.map(stage => [stage]);
+  if (branches.length) rows.splice(2, 0, branches);
+  return rows;
+}
+
+// Each expanded event owns its selection and edge geometry.
+class DecisionGraph extends HTMLElement {
+  connectedCallback() { this.observer?.observe(this.querySelector(".graph")); }
+  disconnectedCallback() { this.observer?.disconnect(); }
+}
+customElements.define("decision-graph", DecisionGraph);
+
+export function renderGraph(t) {
+  const root = node("decision-graph");
+  const graph = node("div", null, "graph");
+  const inspector = node("section", null, "inspector");
+  const canvas = node("div", null, "canvas");
+  canvas.append(graph);
+  const head = node("div", null, "row wrap graph-head");
+  head.append(node("strong", "决策图 · " + ms(t.elapsed_ms)), node("small", date(t.started_at) + " · " + t.trace_id, "num"));
+  root.append(head, canvas, inspector);
+  const layers = describe(t);
+  let active;
+
+  function inspect(stage, scroll) {
+    active = stage;
+    for (const item of layers.flat()) item.el.setAttribute("aria-pressed", item === stage);
+    drawEdges();
+    const box = inspector;
+    box.replaceChildren(node("small", "节点详情  /  " + ms(stage.time), "num"), node("h2", stage.title));
+    if (stage.error) box.append(node("p", stage.error, "notice err"));
+    if (stage.missing) box.append(node("small", "本轮跳过或没有独立执行记录。"));
+    for (const [label, value] of Object.entries(stage.fields)) {
+      if (stage.missing && !stage.error && !stage.route && !present(stage.data)) break;
+      if (value == null || value === "" || value?.length === 0) continue;
+      box.append(node("h3", label), node("p", Array.isArray(value) ? value.join("\n") : value));
+    }
+    if (stage.candidates?.length) {
+      box.append(node("h3", "候选预览 · " + stage.candidates.length));
+      for (const c of stage.candidates) {
+        const chosen = t.stages.select?.selected_ids?.includes(c.cid);
+        const card = node("div", null, "candidate" + (chosen ? " chosen" : ""));
+        card.append(node("small", [c.cid, c.route, c.score, chosen && "已选"].filter(v => v !== false && v != null).join(" · "), "num"));
+        if (c.trigger) card.append(node("small", c.trigger));
+        card.append(node("p", c.reply));
+        box.append(card);
+      }
+    }
+    const raw = node("details");
+    raw.append(node("summary", "节点原始数据"), node("pre", JSON.stringify(stage.data, null, 2)));
+    box.append(raw);
+    box.scrollTop = 0;
+    if (scroll && root.clientWidth < 810) {
+      box.append(button("返回决策图 ↑", () => stage.el.scrollIntoView({ block: "center" }), "thin"));
+      box.scrollIntoView({ block: "start" });
+    }
+  }
+
+  // Connect adjacent layers using the measured card positions, including custom retrieval routes.
+  function drawEdges() {
+    const svg = graph.querySelector("svg");
+    if (!svg) return;
+    const origin = svg.getBoundingClientRect();
+    svg.replaceChildren();
+    for (let i = 1; i < layers.length; i++) {
+      for (const a of layers[i - 1]) for (const b of layers[i]) {
+        const from = a.el.getBoundingClientRect(), to = b.el.getBoundingClientRect();
+        const x = from.left + from.width / 2 - origin.left, y = from.bottom - origin.top;
+        const u = to.left + to.width / 2 - origin.left, v = to.top - origin.top;
+        const mid = (y + v) / 2;
+        const edge = document.createElementNS(svg.namespaceURI, "path");
+        edge.setAttribute("d", `M${x} ${y} C${x} ${mid} ${u} ${mid} ${u} ${v - 4} M${u-3} ${v-7} l3 3 3 -3`);
+        if (a.missing || b.missing) edge.classList.add("missing");
+        else if (a === active || b === active) edge.classList.add("active");
+        svg.append(edge);
+      }
+    }
+  }
+  root.observer = new ResizeObserver(drawEdges);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  graph.replaceChildren(svg);
+  for (const layer of layers) {
+    const row = node("div", null, "layer" + (layer[0].route ? " parallel" : ""));
+    row.onscroll = drawEdges;
+    for (const stage of layer) {
+      const el = stage.el = button(null, () => inspect(stage, true), "step");
+      if (stage.route) el.classList.add("route");
+      if (stage.error) el.classList.add("warn");
+      else if (stage.missing) el.classList.add("missing");
+      el.append(node("b", stage.title), node("span", stage.title === "召回与融合" ? "合计 " + ms(stage.time) : ms(stage.time), "num"),
+        node("small", stage.error ? "异常 · 查看详情" : stage.missing ? "跳过 / 未记录" : stage.subtitle || "已记录"));
+      row.append(el);
+    }
+    graph.append(row);
+  }
+  const all = layers.flat();
+  inspect(all.find(item => item.error) || all.find(item => item.candidates && !item.route) || all[0]);
+  return root;
+}

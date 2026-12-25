@@ -960,6 +960,21 @@ class BotEngine:
             )
             self._safe_save_trace(tracer)
             self._safe_metric("turn_latency_ms", chat, float(tracer.trace.elapsed_ms))
+            # One feed entry per delivered turn, including interruptions between bubbles.
+            if actual_sent and not is_dry_run:
+                status = "已部分发送" if partial else "已发送"
+                self._safe_log_event(
+                    "sent",
+                    f"{status}（{'直连' if direct else '主动'} · {len(actual_sent)} 条）：{' / '.join(actual_sent)[:120]}",
+                    chat_key=chat,
+                    trace_id=tracer.trace_id,
+                    detail={
+                        "direct": direct,
+                        "partial": partial,
+                        "bubbles": list(actual_sent),
+                        "message_ids": list(sent_mids),
+                    },
+                )
 
         def _sync_ok(t: float, *, continuing: bool = False) -> bool:
             if self._stopped or not self._epoch_ok():
@@ -1353,34 +1368,11 @@ class BotEngine:
                             partial=True,
                             reason="bot_stopped_after_bubble",
                         )
-                        self._safe_log_event(
-                            "sent",
-                            f"已部分发送（暂停中断 · {len(sent_bubbles)}/{len(bubbles)} 条）：{' / '.join(sent_bubbles)[:120]}",
-                            chat_key=chat,
-                            trace_id=tracer.trace_id,
-                            detail={
-                                "direct": direct,
-                                "partial": True,
-                                "bubbles": list(sent_bubbles),
-                                "message_ids": list(sent_mids),
-                            },
-                        )
                         return
 
                 stk_id = str(action.get("id") or "") if action.get("action") == "sticker" else ""
                 self._safe_metric("sent", chat)
                 _close_trace("sent", sticker_id=stk_id)
-                self._safe_log_event(
-                    "sent",
-                    f"已发送（{'直连' if direct else '主动'} · {len(sent_bubbles)} 条）：{' / '.join(sent_bubbles)[:120]}",
-                    chat_key=chat,
-                    trace_id=tracer.trace_id,
-                    detail={
-                        "direct": direct,
-                        "bubbles": list(sent_bubbles),
-                        "message_ids": list(sent_mids),
-                    },
-                )
         except asyncio.CancelledError:
             if sent_bubbles:
                 self._safe_metric("sent", chat)

@@ -113,6 +113,7 @@ export function initMemory(s, { getConfig, patchRole }) {
 
   async function memoryAction(build) {
     if (s.building || s.reading) return;
+    if (build && !$("sampleLimit").reportValidity()) return;
     s.building = build;
     s.reading = !build;
     paintMemoryControls(s, getConfig());
@@ -120,7 +121,7 @@ export function initMemory(s, { getConfig, patchRole }) {
     let pending = builds.get(s.id);
     try {
       if (build && !pending) {
-        pending = request(s.path + "/persona-memory/build", { body: { sample_limit: 480 } });
+        pending = request(s.path + "/persona-memory/build", { body: { sample_limit: $("sampleLimit").valueAsNumber } });
         builds.set(s.id, pending);
       }
       const data = build ? await pending : await botApi(s, "/persona-memory");

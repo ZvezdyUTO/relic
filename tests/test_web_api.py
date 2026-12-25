@@ -98,6 +98,8 @@ class TestWebApi(unittest.TestCase):
                 self.assertEqual(client.get("/").status_code, 200)
                 self.assertEqual(client.get("/static/styles.css").status_code, 200)
                 self.assertEqual(client.get("/static/js/main.js").status_code, 200)
+                for asset in ("trace.css", "js/graph.js", "js/tabs/monitor.js"):
+                    self.assertEqual(client.get("/static/" + asset).status_code, 200)
                 ui_redir = client.get("/ui.js", follow_redirects=False)
                 self.assertEqual(ui_redir.status_code, 307)
                 self.assertEqual(ui_redir.headers["location"], "/static/js/main.js")
@@ -223,6 +225,18 @@ class TestWebApi(unittest.TestCase):
                 sim_json = sim.json()
                 self.assertEqual(sim_json["action"]["action"], "reply")
                 trace_id = sim_json["trace"]["trace_id"]
+
+                preview = client.post(
+                    "/api/bots/v_silver/simulate",
+                    json={"message": "真的吗", "use_model": False, "record_trace": False},
+                    headers=MUT_HEADERS,
+                )
+                self.assertIn("stages", preview.json()["trace"])
+                traces_url = "/api/bots/v_silver/traces"
+                filtered = client.get(traces_url, params={"mode": "simulate", "chat_key": "sandbox"})
+                self.assertEqual([t["trace_id"] for t in filtered.json()["traces"]], [trace_id])
+                for params in ({"mode": "live"}, {"chat_key": "other"}, {"outcome": "sent"}):
+                    self.assertEqual(client.get(traces_url, params=params).json()["traces"], [])
 
                 # Observability REST endpoints: traces, trace detail, events, metrics
                 tr_list = client.get("/api/bots/v_silver/traces").json()["traces"]

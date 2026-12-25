@@ -1,6 +1,6 @@
-import { botApi, current, tokenKey } from "../api.js";
-import { $, format, node, timeShort, toast } from "../dom.js";
-import { renderTraceCard } from "../trace_view.js";
+import { botApi, current, run, tokenKey } from "../api.js";
+import { $, button, format, node, timeShort, toast } from "../dom.js";
+import { renderGraph } from "../graph.js";
 
 const stageNames = {
   vision: "识图中",
@@ -16,9 +16,32 @@ const eventBadges = {
   observe: ["观察试跑", "purple"],
   silent: ["静默", ""],
   collect: ["自动收录", "good"],
+  platform: ["平台状态", ""],
+  skip: ["跳过", ""],
   config: ["配置", "warn"],
   error: ["异常", "err"],
 };
+
+function paintChatFilter(s) {
+  const select = $("monitorChat");
+  const selected = select.value;
+  const stats = s.metrics?.by_chat || {};
+  const rooms = new Map(s.rooms);
+  for (const key of Object.keys(stats)) if (!rooms.has(key)) rooms.set(key, key);
+  if (selected && !rooms.has(selected)) rooms.set(selected, selected);
+  const options = [...rooms].sort(([a], [b]) => (stats[b]?.received || 0) - (stats[a]?.received || 0));
+  const signature = JSON.stringify(options);
+  if (s.chatOptions !== signature) {
+    s.chatOptions = signature;
+    select.replaceChildren(new Option("全部会话", ""), ...options.map(([id, name]) =>
+      new Option(name && name !== id ? name + " · " + id : id, id)));
+    select.value = selected;
+  }
+  const counts = stats[selected];
+  $("chatMetrics").textContent = !selected ? "最新事件在前 · 点击已发送的回复展开决策图" : counts
+    ? `近 24 小时 · 收到 ${format(counts.received)} · 直连 ${format(counts.direct)} · 已发 ${format(counts.sent)} · 试跑 ${format(counts.dry_run)} · 静默 ${format(counts.silent)} · 异常 ${format(counts.error)}`
+    : "近 24 小时暂无会话计数";
+}
 
 function paintMetrics(s, metrics, runtime) {
   if (metrics) s.metrics = metrics;
@@ -28,13 +51,15 @@ function paintMetrics(s, metrics, runtime) {
   const workers = s.runtime?.active_workers || [];
   const pending = s.runtime?.pending_rooms || [];
 
+  paintChatFilter(s);
   const cards = [
-    ["24h 收到消息", format(day.received || 0)],
+    ["收到消息", format(day.received || 0)],
     ["被 @ / 引用", format(day.direct || 0)],
     ["实际发出回复", format(day.sent || 0)],
     ["观察试跑 / 静默", `${format(day.dry_run || 0)} / ${format(day.silent || 0)}`],
     ["自动收录原话", format(day.auto_collect || 0)],
     ["Critic 删句 / 拦截", `${format(day.critic_revise || 0)} / ${format(day.critic_reject || 0)}`],
+    ["决策记录 / 异常", `${format(day.traces)} / ${format(day.error)}`],
     ["平均 / P95 耗时", lat.samples ? `${lat.avg_ms} / ${lat.p95_ms} ms` : "—"],
   ];
 
@@ -49,42 +74,54 @@ function paintMetrics(s, metrics, runtime) {
     stageCard.hidden = true;
   } else {
     stageCard.hidden = false;
+    $("streamStatus").textContent = `执行 ${workers.length} · 等待 ${pending.length}`;
     const pills = [];
     for (const w of workers) {
-      pills.push(node("span", `${w.chat_name} · ${stageNames[w.stage] || w.stage} (${w.elapsed_sec}s)`, "tag good"));
+      pills.push(node("span", `${w.chat_name} · ${stageNames[w.stage] || w.stage} (${w.elapsed_sec}s) ${w.model || ""} ${w.trigger_text || ""}`, "tag good"));
     }
     for (const p of pending) {
-      pills.push(node("span", `${p.chat_name} · 等待触发 (${p.remaining_sec}s)`, "tag warn"));
+      pills.push(node("span", `${p.chat_name} · 等待触发 (${p.remaining_sec}s) ${p.preview || ""}`, "tag warn"));
     }
     $("liveWorkers").replaceChildren(...pills);
   }
 }
 
-export async function loadTraces(s) {
-  if (!current(s)) return;
-  const ticket = (s.traceLoadSeq = (s.traceLoadSeq || 0) + 1);
-  const outcome = $("traceOutcome").value;
-  const qs = new URLSearchParams({ limit: "50" });
-  if (outcome) qs.set("outcome", outcome);
-  const data = await botApi(s, "/traces?" + qs.toString());
-  if (!current(s) || ticket !== s.traceLoadSeq) return;
-  const openIds = new Set(
-    Array.from(document.querySelectorAll("#traceList details[open]")).map((el) => el.dataset.traceId)
-  );
-  const box = $("traceList");
-  box.replaceChildren();
-  if (!data.traces?.length) {
-    const empty = node("div", null, "empty");
-    empty.append(node("strong", "暂无模型决策 Trace"), node("span", "当白名单群触发回复、开启观察试跑或在试聊沙盒测试后，每轮完整决策都会记录在此。"));
-    box.append(empty);
-    return;
+function eventRow(s, ev) {
+  const sent = ev.kind === "sent" && !!ev.trace_id;
+  const expandable = sent || Object.keys(ev.detail || {}).length > 0;
+  const row = node(expandable ? "details" : "div", null, "event-row");
+  row.dataset.eventId = ev.id;
+  const head = node(expandable ? "summary" : "div", null, "event-head");
+  const [label, tone] = eventBadges[ev.kind] || [ev.kind, ""];
+  const text = node("div", null, "event-text");
+  const room = ev.chat_name || ev.chat_key;
+  if (room) text.append(node("small", room));
+  const lines = sent && ev.detail?.bubbles;
+  text.append(node("div", lines?.length ? lines.join(" / ") : ev.summary));
+  head.append(node("time", timeShort(ev.created_at)),
+    node("span", ev.detail?.partial ? "部分发送" : label, "tag " + (ev.detail?.partial ? "warn" : tone)), text);
+  row.append(head);
+  if (sent) {
+    row.classList.add("outgoing");
+    head.append(node("span", "决策图", "expand-label"));
+    const panel = node("div", null, "event-graph");
+    row.append(panel);
+    async function load() {
+      panel.textContent = "正在读取决策图…";
+      try {
+        const { trace } = await botApi(s, "/traces/" + encodeURIComponent(ev.trace_id));
+        if (current(s)) panel.replaceChildren(renderGraph(trace));
+      } catch (e) {
+        if (current(s)) panel.replaceChildren(node("small", e.message), button("重试", load, "thin"));
+      }
+    }
+    row.ontoggle = () => {
+      if (row.open && !panel.hasChildNodes()) load();
+    };
+  } else if (expandable) {
+    row.append(node("pre", JSON.stringify(ev.detail, null, 2)));
   }
-  for (const tr of data.traces) {
-    box.append(renderTraceCard(tr, {
-      autoOpen: openIds.has(tr.trace_id),
-      loadDetail: async (tid) => (await botApi(s, "/traces/" + encodeURIComponent(tid))).trace,
-    }));
-  }
+  return row;
 }
 
 export async function loadEvents(s) {
@@ -93,32 +130,25 @@ export async function loadEvents(s) {
   const kind = $("eventKind").value;
   const q = $("eventSearch").value.trim();
   const qs = new URLSearchParams({ limit: "150" });
+  if ($("monitorChat").value) qs.set("chat_key", $("monitorChat").value);
   if (kind) qs.set("kind", kind);
   if (q) qs.set("q", q);
   const data = await botApi(s, "/events?" + qs.toString());
   if (!current(s) || ticket !== s.eventLoadSeq) return;
   const box = $("eventList");
-  box.replaceChildren();
   if (!data.events?.length) {
     const empty = node("div", null, "empty");
-    empty.append(node("strong", "暂无收到消息或事件记录"), node("span", "仅记录已启用白名单会话的消息与系统动作。"));
-    box.append(empty);
+    empty.append(node("strong", "暂无匹配事件"), node("span", "等待新事件或调整筛选条件。"));
+    box.replaceChildren(empty);
     return;
   }
+  // Keep existing nodes mounted so live updates preserve focus and expanded diagrams.
+  const ids = new Set(data.events.map(ev => String(ev.id)));
+  for (const row of [...box.children]) if (!ids.has(row.dataset.eventId)) row.remove();
+  let cursor = box.firstElementChild;
   for (const ev of data.events) {
-    const row = node("div", null, "event-row");
-    const [lbl, tone] = eventBadges[ev.kind] || [ev.kind, ""];
-    const body = node("div");
-    const prefix = ev.chat_name || ev.chat_key;
-    if (prefix) body.append(node("small", `${prefix}${ev.detail?.disposition ? " · " + ev.detail.disposition : ""}`));
-    body.append(node("div", ev.summary));
-    if (ev.detail && Object.keys(ev.detail).length) {
-      const det = node("details");
-      det.append(node("summary", "详情"), node("pre", JSON.stringify(ev.detail, null, 2)));
-      body.append(det);
-    }
-    row.append(node("time", timeShort(ev.created_at)), node("span", lbl, "tag " + tone), body);
-    box.append(row);
+    if (cursor?.dataset.eventId === String(ev.id)) cursor = cursor.nextElementSibling;
+    else box.insertBefore(eventRow(s, ev), cursor);
   }
 }
 
@@ -129,12 +159,11 @@ export async function refreshMonitorAll(s) {
   try {
     const [m] = await Promise.all([
       botApi(s, "/metrics"),
-      loadTraces(s),
       loadEvents(s),
     ]);
     if (current(s) && mTicket === s.metricLoadSeq) paintMetrics(s, m.metrics, m.runtime);
   } catch (e) {
-    if (current(s)) $("eventStreamHint").textContent = "刷新监控失败 · " + e.message;
+    if (current(s)) toast("刷新监控失败 · " + e.message);
   }
 }
 
@@ -233,12 +262,20 @@ export async function startMonitorStream(s) {
 }
 
 export function initMonitor(s) {
-  $("refreshTraces").onclick = () => refreshMonitorAll(s);
-  $("traceOutcome").onchange = () => loadTraces(s);
-  $("eventKind").onchange = () => loadEvents(s);
+  $("refreshMonitor").onclick = () => refreshMonitorAll(s);
+  $("monitorChat").onchange = () => {
+    paintChatFilter(s);
+    refreshMonitorAll(s);
+  };
+  $("resetFilters").onclick = () => {
+    clearTimeout(s.searchTimer);
+    for (const id of ["monitorChat", "eventKind", "eventSearch"]) $(id).value = "";
+    $("monitorChat").onchange();
+  };
+  $("eventKind").onchange = () => run(s, null, null, () => loadEvents(s));
   $("eventSearch").oninput = () => {
     clearTimeout(s.searchTimer);
-    s.searchTimer = setTimeout(() => loadEvents(s), 240);
+    s.searchTimer = setTimeout(() => $("eventKind").onchange(), 240);
   };
   $("autoStream").onchange = () => {
     if ($("autoStream").checked) startMonitorStream(s);
@@ -247,10 +284,10 @@ export function initMonitor(s) {
       $("eventStreamHint").textContent = "实时推送已暂停";
     }
   };
-  $("clearObs").onclick = async () => {
-    if (!confirm("清空当前角色的事件日志与决策 Trace 历史记录？")) return;
+  $("clearObs").onclick = () => run(s, $("clearObs"), null, async () => {
+    if (!confirm("清空当前角色所有会话的事件和决策记录？筛选范围不影响清空操作，遥测计数将保留。")) return;
     await botApi(s, "/observability/clear", {});
     toast("追踪记录已清空");
-    refreshMonitorAll(s);
-  };
+    await refreshMonitorAll(s);
+  });
 }
