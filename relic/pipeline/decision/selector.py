@@ -88,27 +88,138 @@ def reply_tools(
     return tools
 
 
-def read_reply_call(message: Any, tools: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Accept exactly one enabled tool call. Model prose never becomes an outbound message."""
+def _diagnose_reply_call(
+    message: Any,
+    tools: list[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Parse and validate a single tool call, returning `(parsed, error_detail)`."""
     calls = getattr(message, "tool_calls", None)
-    if not calls or len(calls) != 1 or calls[0].type != "function":
-        return None
+    if not calls:
+        content = getattr(message, "content", None)
+        text = content.strip() if isinstance(content, str) else ""
+        detail: dict[str, Any] = {"reason": "no_tool_call"}
+        if text:
+            detail["text_preview"] = text[:200]
+        return None, detail
+    if len(calls) != 1:
+        names = [
+            str(getattr(getattr(c, "function", None), "name", "") or "")
+            for c in calls[:5]
+        ]
+        return None, {"reason": "multiple_tool_calls", "count": len(calls), "tools": names}
+    if getattr(calls[0], "type", None) != "function":
+        return None, {
+            "reason": "unknown_tool",
+            "tool_type": str(getattr(calls[0], "type", "") or ""),
+        }
     fn = calls[0].function
     enabled = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools}
     if fn.name not in enabled:
-        return None
+        return None, {"reason": "unknown_tool", "tool": str(fn.name or "")}
     try:
         args = json.loads(fn.arguments)
     except (TypeError, ValueError):
-        return None
+        return None, {
+            "reason": "invalid_tool_args",
+            "tool": fn.name,
+            "args_preview": str(fn.arguments or "")[:200],
+        }
+    expected_keys = sorted(enabled[fn.name]["properties"].keys())
     if not isinstance(args, dict) or args.keys() != enabled[fn.name]["properties"].keys():
-        return None
+        return None, {
+            "reason": "invalid_tool_args",
+            "tool": fn.name,
+            "expected_keys": expected_keys,
+            "got_keys": sorted(args.keys()) if isinstance(args, dict) else None,
+            "args_preview": str(fn.arguments or "")[:200],
+        }
     actions = {
         "reply_with_corpus": "corpus",
         "send_sticker": "sticker",
         "stay_silent": "silent",
     }
-    return {"action": actions[fn.name], "_tool_name": fn.name, **args}
+    return {"action": actions[fn.name], "_tool_name": fn.name, **args}, None
+
+
+def read_reply_call(message: Any, tools: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Accept exactly one enabled tool call. Model prose never becomes an outbound message."""
+    parsed, _ = _diagnose_reply_call(message, tools)
+    return parsed
+
+
+def _diagnose_parse_reply_action(
+    obj: Any,
+    cfg: dict[str, Any],
+    mid: str,
+    options: set[str],
+    corpus_map: dict[str, dict[str, Any]] | None = None,
+    *,
+    min_bubbles: int = 2,
+    max_bubbles: int = 5,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    _ = mid
+    if not isinstance(obj, dict):
+        return None, {"reason": "invalid_tool_args"}
+    action = obj.get("action")
+    tool_name = str(obj.get("_tool_name") or "")
+    if action == "silent":
+        return dict(SILENT_ACTION), None
+    if "reply" not in options:
+        return None, {"reason": "reply_not_allowed", "tool": tool_name}
+    lo = max(1, min(8, int(min_bubbles)))
+    hi = max(lo, min(8, int(max_bubbles)))
+    if action == "corpus" and corpus_map:
+        ids = obj.get("ids")
+        clean_keys = {k for k in obj if k != "_tool_name"}
+        if (
+            clean_keys != {"action", "ids"}
+            or not isinstance(ids, list)
+            or not lo <= len(ids) <= hi
+            or not all(isinstance(cid, str) and cid in corpus_map for cid in ids)
+        ):
+            unknown_ids = (
+                [cid for cid in ids if not isinstance(cid, str) or cid not in corpus_map][:5]
+                if isinstance(ids, list)
+                else None
+            )
+            detail: dict[str, Any] = {
+                "reason": "invalid_reply_ids",
+                "tool": tool_name or "reply_with_corpus",
+                "expected_range": [lo, hi],
+                "count": len(ids) if isinstance(ids, list) else None,
+            }
+            if unknown_ids:
+                detail["unknown_ids"] = unknown_ids
+            return None, detail
+        items = [corpus_map[cid] for cid in ids]
+        lines = [item["reply"] for item in items]
+        if len(set(lines)) != len(lines) or not all(line.strip() for line in lines):
+            return None, {
+                "reason": "duplicate_or_empty_lines",
+                "tool": tool_name or "reply_with_corpus",
+                "ids": list(ids),
+            }
+        if any(text_digest(t) in cfg.get("cooling", ()) for t in [*lines, "\n".join(lines)]):
+            return None, {
+                "reason": "cooling_hit",
+                "tool": tool_name or "reply_with_corpus",
+                "ids": list(ids),
+            }
+        speakers = dict.fromkeys(x["speaker"] for x in items if x.get("speaker"))
+        meta: dict[str, Any] = {"speaker": " / ".join(speakers), "count": len(lines)}
+        if items[0].get("trigger"):
+            meta["trigger"] = items[0]["trigger"]
+        return make_reply_action(lines, source="corpus", meta=meta), None
+    key = obj.get("id")
+    if action == "sticker" and isinstance(key, str) and key in (cfg.get("labels") or {}):
+        return {"action": "sticker", "id": key}, None
+    if action == "sticker":
+        return None, {
+            "reason": "invalid_sticker_id",
+            "tool": tool_name or "send_sticker",
+            "id": str(key or ""),
+        }
+    return None, {"reason": "invalid_tool_args", "tool": tool_name}
 
 
 def parse_reply_action(
@@ -121,41 +232,16 @@ def parse_reply_action(
     min_bubbles: int = 2,
     max_bubbles: int = 5,
 ) -> dict[str, Any] | None:
-    _ = mid
-    if not isinstance(obj, dict):
-        return None
-    action = obj.get("action")
-    if action == "silent":
-        return dict(SILENT_ACTION)
-    if "reply" not in options:
-        return None
-    lo = max(1, min(8, int(min_bubbles)))
-    hi = max(lo, min(8, int(max_bubbles)))
-    if action == "corpus" and corpus_map:
-        ids = obj.get("ids")
-        clean_keys = {k for k in obj if k != "_tool_name"}
-        if (
-            clean_keys != {"action", "ids"}
-            or not isinstance(ids, list)
-            or not lo <= len(ids) <= hi
-            or not all(isinstance(cid, str) and cid in corpus_map for cid in ids)
-        ):
-            return None
-        items = [corpus_map[cid] for cid in ids]
-        lines = [item["reply"] for item in items]
-        if len(set(lines)) != len(lines) or not all(line.strip() for line in lines):
-            return None
-        if any(text_digest(t) in cfg.get("cooling", ()) for t in [*lines, "\n".join(lines)]):
-            return None
-        speakers = dict.fromkeys(x["speaker"] for x in items if x.get("speaker"))
-        meta: dict[str, Any] = {"speaker": " / ".join(speakers), "count": len(lines)}
-        if items[0].get("trigger"):
-            meta["trigger"] = items[0]["trigger"]
-        return make_reply_action(lines, source="corpus", meta=meta)
-    key = obj.get("id")
-    if action == "sticker" and isinstance(key, str) and key in (cfg.get("labels") or {}):
-        return {"action": "sticker", "id": key}
-    return None
+    act, _ = _diagnose_parse_reply_action(
+        obj,
+        cfg,
+        mid,
+        options,
+        corpus_map=corpus_map,
+        min_bubbles=min_bubbles,
+        max_bubbles=max_bubbles,
+    )
+    return act
 
 
 def local_fallback_select(
@@ -285,31 +371,51 @@ class ToolCallingSelector:
                 ),
                 "reply_to": [ctx.rows[-1][1], clip_head_tail(ctx.rows[-1][2], 300)],
             }
+            messages = [
+                {"role": "system", "content": prompt},
+                {
+                    "role": "user",
+                    "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                },
+            ]
+            used_tool_choice = "required"
             try:
-                result = await client.chat.completions.create(
-                    model=chat_model,
-                    tools=tools,
-                    tool_choice="auto",
-                    max_tokens=360,
-                    messages=[
-                        {"role": "system", "content": prompt},
-                        {
-                            "role": "user",
-                            "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-                        },
-                    ],
-                )
+                try:
+                    result = await client.chat.completions.create(
+                        model=chat_model,
+                        tools=tools,
+                        tool_choice="required",
+                        max_tokens=360,
+                        messages=messages,
+                    )
+                except Exception as req_exc:
+                    status = getattr(req_exc, "status_code", None)
+                    if status in (400, 404, 422) or isinstance(req_exc, TypeError):
+                        used_tool_choice = "auto"
+                        result = await client.chat.completions.create(
+                            model=chat_model,
+                            tools=tools,
+                            tool_choice="auto",
+                            max_tokens=360,
+                            messages=messages,
+                        )
+                    else:
+                        raise
                 elapsed = int((time.monotonic() - t0) * 1000)
-                parsed = read_reply_call(result.choices[0].message, tools)
-                act = parse_reply_action(
-                    parsed,
-                    cfg_view,
-                    mid,
-                    options,
-                    corpus_map=corpus_map,
-                    min_bubbles=ctx.min_bubbles,
-                    max_bubbles=ctx.max_bubbles,
-                )
+                choice = result.choices[0]
+                parsed, call_err = _diagnose_reply_call(choice.message, tools)
+                act = None
+                parse_err: dict[str, Any] | None = None
+                if parsed is not None:
+                    act, parse_err = _diagnose_parse_reply_action(
+                        parsed,
+                        cfg_view,
+                        mid,
+                        options,
+                        corpus_map=corpus_map,
+                        min_bubbles=ctx.min_bubbles,
+                        max_bubbles=ctx.max_bubbles,
+                    )
                 if act:
                     tool_name = str((parsed or {}).get("_tool_name") or "")
                     if act["action"] == "silent":
@@ -349,17 +455,33 @@ class ToolCallingSelector:
                         ),
                         corpus_map,
                     )
+                diag = dict(call_err or parse_err or {"reason": "invalid_tool_call"})
+                finish_reason = getattr(choice, "finish_reason", None)
+                if finish_reason:
+                    diag["finish_reason"] = str(finish_reason)
+                diag["tool_choice"] = used_tool_choice
                 return (
                     DraftDecision(
                         action="silent",
                         via="unavailable",
+                        tool_name=str((parsed or {}).get("_tool_name") or ""),
                         model=chat_model,
                         elapsed_ms=elapsed,
                         error="invalid_tool_call",
+                        error_detail=diag,
                     ),
                     corpus_map,
                 )
             except Exception as exc:
+                err_detail: dict[str, Any] = {
+                    "reason": "api_error",
+                    "exception": type(exc).__name__,
+                    "message": str(exc)[:240],
+                    "tool_choice": used_tool_choice,
+                }
+                status_code = getattr(exc, "status_code", None)
+                if status_code is not None:
+                    err_detail["status_code"] = status_code
                 return (
                     DraftDecision(
                         action="silent",
@@ -367,6 +489,7 @@ class ToolCallingSelector:
                         model=chat_model,
                         elapsed_ms=int((time.monotonic() - t0) * 1000),
                         error=type(exc).__name__,
+                        error_detail=err_detail,
                     ),
                     corpus_map,
                 )

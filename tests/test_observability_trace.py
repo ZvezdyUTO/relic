@@ -298,3 +298,101 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(config_logs), 1)
             obs.close()
             store.close()
+
+    async def test_select_unavailable_failure_is_observable_in_event_and_trace(self) -> None:
+        from relic.domain.pipeline import CriticReport, DraftDecision
+
+        with tempfile.TemporaryDirectory() as td:
+            p = CharacterPanel(Path(td))
+            rev, st = p.state()
+            st["enabled_groups"] = ["222222"]
+            st["live_reply"] = True
+            p.save(rev, st)
+            p.apply_import_atomic(
+                "chat.jsonl",
+                "onebot",
+                [
+                    ("写诗", "不会写喵", "u1", 1000),
+                    ("写诗", "你自己写吧", "u1", 1005),
+                ],
+            )
+            store = ChatStateRepo(Path(td) / "state.db")
+            obs = ObservabilityRepo(store)
+
+            class FailingSelectEngine:
+                name = "抗坏血酸"
+                model = "deepseek-chat"
+                vision = ""
+
+                def embedding_snapshot(self):
+                    return None, "", ""
+
+                async def plan_retrieval(self, *a, **kw):
+                    return {"queries": ["不会写"], "mood": "调侃"}
+
+                async def decide_with_report(self, *a, **kw):
+                    draft = DraftDecision(
+                        action="silent",
+                        via="unavailable",
+                        model="deepseek-chat",
+                        elapsed_ms=420,
+                        error="invalid_tool_call",
+                        error_detail={
+                            "reason": "no_tool_call",
+                            "text_preview": "模型直接写了藏头诗",
+                            "tool_choice": "required",
+                        },
+                    )
+                    critic = CriticReport(enabled=True, verdict="skipped")
+                    return {"action": "silent", "via": "unavailable"}, draft, critic
+
+            class DummySend:
+                stickers: dict[str, str] = {}
+
+                async def __call__(self, *a, **kw):
+                    return "m1"
+
+            bot = BotEngine(
+                store,
+                FailingSelectEngine(),
+                DummySend(),
+                owner="90001",
+                self_id="10001",
+                name="抗坏血酸",
+                obs_repo=obs,
+            )
+            bot.panel = p
+            with patch.object(bot_mod, "DIRECT_DELAY", 0.01):
+                bot.receive(
+                    {
+                        "post_type": "message",
+                        "message_type": "group",
+                        "self_id": 10001,
+                        "group_id": 222222,
+                        "user_id": 12345,
+                        "message_id": "m_poem",
+                        "sender": {"nickname": "C6H8O6"},
+                        "message": [{"type": "text", "data": {"text": "抗坏血酸 写一个藏头诗"}}],
+                    }
+                )
+                await asyncio.gather(*list(bot.jobs | bot.bg_jobs))
+
+            silent_logs = obs.list_events(kind="silent")
+            self.assertEqual(len(silent_logs), 1)
+            ev = silent_logs[0]
+            self.assertTrue(ev["trace_id"])
+            self.assertEqual(ev["detail"]["reason"], "select_unavailable")
+            self.assertEqual(ev["detail"]["error"], "invalid_tool_call")
+            self.assertEqual(ev["detail"]["error_detail"]["reason"], "no_tool_call")
+            self.assertEqual(ev["detail"]["model"], "deepseek-chat")
+
+            trace = obs.get_trace(ev["trace_id"])
+            assert trace is not None
+            self.assertEqual(trace["outcome"], "silent")
+            self.assertEqual(trace["via"], "unavailable")
+            self.assertEqual(trace["stages"]["select"]["error"], "invalid_tool_call")
+            self.assertEqual(trace["stages"]["select"]["error_detail"]["reason"], "no_tool_call")
+            self.assertEqual(trace["stages"]["delivery"]["reason"], "select_unavailable")
+            self.assertEqual(trace["stages"]["delivery"]["error"], "invalid_tool_call")
+            obs.close()
+            store.close()

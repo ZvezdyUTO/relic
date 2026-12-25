@@ -1366,16 +1366,34 @@ class BotEngine:
 
                 if action["action"] == "silent":
                     self._safe_metric("silent", chat)
+                    if critic_rep.verdict == "reject":
+                        silent_reason = "critic_reject"
+                    elif action.get("via") == "unavailable" or bool(_draft.error):
+                        silent_reason = "select_unavailable"
+                    else:
+                        silent_reason = "model_silent"
                     _close_trace(
                         "silent",
-                        reason="critic_reject" if critic_rep.verdict == "reject" else "model_silent",
+                        reason=silent_reason,
+                        error=_draft.error,
                     )
+                    silent_detail: dict[str, Any] = {
+                        "via": action.get("via", ""),
+                        "critic": critic_rep.verdict,
+                        "reason": silent_reason,
+                    }
+                    if _draft.model:
+                        silent_detail["model"] = _draft.model
+                    if _draft.error:
+                        silent_detail["error"] = _draft.error
+                    if _draft.error_detail:
+                        silent_detail["error_detail"] = dict(_draft.error_detail)
                     self._safe_log_event(
                         "silent",
                         f"本轮保持静默（{rows[-1][1]}: {rows[-1][2][:40]}）",
                         chat_key=chat,
                         trace_id=tracer.trace_id,
-                        detail={"via": action.get("via", ""), "critic": critic_rep.verdict},
+                        detail=silent_detail,
                     )
                     return
 

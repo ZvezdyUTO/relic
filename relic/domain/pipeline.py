@@ -140,6 +140,7 @@ class DraftDecision:
     model: str = ""
     elapsed_ms: int = 0
     error: str = ""
+    error_detail: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

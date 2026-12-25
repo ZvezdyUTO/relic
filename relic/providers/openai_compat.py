@@ -209,18 +209,31 @@ class OpenAICompatGateway:
         tools: list[dict[str, Any]],
         max_tokens: int = 360,
         model: str = "",
+        tool_choice: str = "required",
     ) -> Any:
         cfg, client = self.refresh()
         target_model = model or str(cfg.get("chat_model") or "")
         if not client or not target_model:
             raise RuntimeError("chat model not configured")
-        return await client.chat.completions.create(
-            model=target_model,
-            tools=tools,
-            tool_choice="auto",
-            max_tokens=max_tokens,
-            messages=messages,
-        )
+        try:
+            return await client.chat.completions.create(
+                model=target_model,
+                tools=tools,
+                tool_choice=tool_choice,
+                max_tokens=max_tokens,
+                messages=messages,
+            )
+        except Exception as exc:
+            status = getattr(exc, "status_code", None)
+            if tool_choice == "required" and (status in (400, 404, 422) or isinstance(exc, TypeError)):
+                return await client.chat.completions.create(
+                    model=target_model,
+                    tools=tools,
+                    tool_choice="auto",
+                    max_tokens=max_tokens,
+                    messages=messages,
+                )
+            raise
 
     async def describe_image(self, jpeg: bytes) -> str:
         cfg, client = self.refresh()

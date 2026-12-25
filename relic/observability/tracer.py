@@ -155,6 +155,7 @@ class TurnTraceBuilder:
             "sticker_id": draft.sticker_id,
             "source": draft.source,
             "error": draft.error,
+            "error_detail": dict(draft.error_detail),
         }
 
     def record_critic(self, critic: CriticReport) -> None:

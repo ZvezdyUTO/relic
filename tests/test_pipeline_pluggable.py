@@ -306,3 +306,160 @@ class TestPipelinePluggable(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(replies, {"早点睡吧别熬夜了", "我再刷五分钟手机"})
             self.assertTrue(p.has_exact_replies(replies))
             self.assertFalse(p.has_exact_replies(["被原地篡改的伪造句子"]))
+
+    async def test_selector_tool_choice_required_fallback_and_error_diagnostics(self) -> None:
+        corpus_hits = [
+            {"reply": "真的假的", "speaker": "u1", "trigger": ""},
+            {"reply": "我怎么不太信", "speaker": "u1", "trigger": ""},
+            {"reply": "算了吧", "speaker": "u1", "trigger": ""},
+        ]
+
+        # 1. Default uses tool_choice="required"
+        eng = CharacterEngine(
+            "银手",
+            lambda: {"rev": 1, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+        )
+        fake_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        side_effect=[
+                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002"]}),
+                        ]
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=fake_client):
+            act, draft, _ = await eng.decide_with_report(
+                [("m1", "张三", "写一个藏头诗")],
+                True,
+                config={"labels": {}, "enable_critic": False},
+                corpus_hits=corpus_hits,
+            )
+            self.assertEqual(act["action"], "reply")
+            self.assertEqual(draft.via, "model")
+            self.assertEqual(
+                fake_client.chat.completions.create.call_args_list[0].kwargs["tool_choice"],
+                "required",
+            )
+        await eng.close()
+
+        # 2. Provider rejecting tool_choice="required" with 400 falls back to "auto"
+        class BadReqError(Exception):
+            status_code = 400
+
+        eng2 = CharacterEngine(
+            "银手",
+            lambda: {"rev": 2, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+        )
+        fallback_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        side_effect=[
+                            BadReqError("tool_choice=required unsupported"),
+                            fake_tool_resp("reply_with_corpus", {"ids": ["c001", "c002"]}),
+                        ]
+                    )
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=fallback_client):
+            act, draft, _ = await eng2.decide_with_report(
+                [("m1", "张三", "写一个藏头诗")],
+                True,
+                config={"labels": {}, "enable_critic": False},
+                corpus_hits=corpus_hits,
+            )
+            self.assertEqual(act["action"], "reply")
+            self.assertEqual(draft.via, "model")
+            self.assertEqual(
+                [c.kwargs["tool_choice"] for c in fallback_client.chat.completions.create.call_args_list],
+                ["required", "auto"],
+            )
+        await eng2.close()
+
+        # 3. Plain text response -> invalid_tool_call + no_tool_call diagnostic
+        eng3 = CharacterEngine(
+            "银手",
+            lambda: {"rev": 3, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+        )
+        prose_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(return_value=fake_text_resp("抗日英雄志，坏事莫要做"))
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=prose_client):
+            act, draft, critic = await eng3.decide_with_report(
+                [("m1", "张三", "写一个藏头诗")],
+                True,
+                config={"labels": {}, "enable_critic": True},
+                corpus_hits=corpus_hits,
+            )
+            self.assertEqual(act["action"], "silent")
+            self.assertEqual(draft.via, "unavailable")
+            self.assertEqual(draft.error, "invalid_tool_call")
+            self.assertEqual(draft.error_detail.get("reason"), "no_tool_call")
+            self.assertIn("抗日英雄志", draft.error_detail.get("text_preview", ""))
+            self.assertEqual(draft.error_detail.get("tool_choice"), "required")
+            self.assertEqual(critic.verdict, "skipped")
+        await eng3.close()
+
+        # 4. Out-of-range ids -> invalid_reply_ids diagnostic
+        eng4 = CharacterEngine(
+            "银手",
+            lambda: {"rev": 4, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+        )
+        bad_ids_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(return_value=fake_tool_resp("reply_with_corpus", {"ids": ["c001"]}))
+                )
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=bad_ids_client):
+            act, draft, _ = await eng4.decide_with_report(
+                [("m1", "张三", "你好")],
+                True,
+                config={"labels": {}, "enable_critic": False, "reply_policy": {"bubble_range": [2, 5]}},
+                corpus_hits=corpus_hits,
+            )
+            self.assertEqual(act["action"], "silent")
+            self.assertEqual(draft.via, "unavailable")
+            self.assertEqual(draft.error, "invalid_tool_call")
+            self.assertEqual(draft.error_detail.get("reason"), "invalid_reply_ids")
+            self.assertEqual(draft.error_detail.get("expected_range"), [2, 5])
+            self.assertEqual(draft.error_detail.get("count"), 1)
+        await eng4.close()
+
+        # 5. Unexpected API error -> api_error diagnostic
+        eng5 = CharacterEngine(
+            "银手",
+            lambda: {"rev": 5, "base_url": "https://api.test/v1", "api_key": "k", "chat_model": "m"},
+        )
+        err_client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(create=AsyncMock(side_effect=RuntimeError("upstream 502")))
+            ),
+            close=AsyncMock(),
+        )
+        with patch.object(openai_compat, "make_openai_client", return_value=err_client):
+            act, draft, _ = await eng5.decide_with_report(
+                [("m1", "张三", "你好")],
+                True,
+                config={"labels": {}, "enable_critic": False},
+                corpus_hits=corpus_hits,
+            )
+            self.assertEqual(act["action"], "silent")
+            self.assertEqual(draft.via, "unavailable")
+            self.assertEqual(draft.error, "RuntimeError")
+            self.assertEqual(draft.error_detail.get("reason"), "api_error")
+            self.assertIn("upstream 502", draft.error_detail.get("message", ""))
+        await eng5.close()
