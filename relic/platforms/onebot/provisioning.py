@@ -6,11 +6,16 @@ import argparse
 import json
 import os
 import secrets
+import shutil
+import signal
 import sqlite3
+import subprocess
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
@@ -57,6 +62,230 @@ def instance_paths(bot_id: str | None = None, data_dir: Path = DATA_DIR) -> tupl
     home = inst / "home"
     workdir = inst / "workdir"
     return inst, home, workdir, workdir / "config"
+
+
+_LOCAL_HOSTS = frozenset({"", "127.0.0.1", "localhost", "::1"})
+
+
+def _read_dotenv_var(root: Path, key: str) -> str:
+    env_file = root / ".env"
+    if not env_file.is_file():
+        return ""
+    try:
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            k, v = stripped.split("=", 1)
+            if k.strip() == key:
+                return v.strip().strip("'\"")
+    except Exception:
+        return ""
+    return ""
+
+
+def resolve_napcat_qq_bin(root: Path = ROOT) -> str:
+    """Resolve the local NapCat QQ executable without exporting unrelated .env secrets."""
+    candidates = [
+        os.getenv("RELIC_NAPCAT_QQ_BIN") or "",
+        os.getenv("TUNER_NAPCAT_QQ_BIN") or "",
+        _read_dotenv_var(root, "RELIC_NAPCAT_QQ_BIN"),
+        _read_dotenv_var(root, "TUNER_NAPCAT_QQ_BIN"),
+        "/opt/QQ/qq",
+        shutil.which("qq") or "",
+    ]
+    for cand in candidates:
+        c = cand.strip()
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return ""
+
+
+def _parse_local_port(url: str) -> int | None:
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").strip().lower()
+    if host not in _LOCAL_HOSTS:
+        raise ValueError(f"仅支持重启本机 NapCat 实例（当前地址主机为 {host}）")
+    return parsed.port
+
+
+def _existing_instance_ports(config_dir: Path) -> tuple[int | None, int | None, int | None]:
+    wui_p: int | None = None
+    ws_p: int | None = None
+    http_p: int | None = None
+    try:
+        wui_file = config_dir / "webui.json"
+        if wui_file.is_file():
+            wui = json.loads(wui_file.read_text(encoding="utf-8"))
+            if isinstance(wui.get("port"), int):
+                wui_p = wui["port"]
+    except Exception:
+        pass
+    try:
+        ob_file = config_dir / "onebot11.json"
+        if ob_file.is_file():
+            ob = json.loads(ob_file.read_text(encoding="utf-8"))
+            net = ob.get("network") or {}
+            for ws in net.get("websocketServers") or []:
+                if isinstance(ws.get("port"), int):
+                    ws_p = ws["port"]
+                    break
+            for hs in net.get("httpServers") or []:
+                if isinstance(hs.get("port"), int):
+                    http_p = hs["port"]
+                    break
+    except Exception:
+        pass
+    return wui_p, ws_p, http_p
+
+
+def find_instance_pids(bot_id: str, *, data_dir: Path = DATA_DIR) -> list[int]:
+    """Return Linux PIDs whose cmdline strictly matches this bot's isolated --user-data-dir."""
+    _, napcat_home, _, _ = instance_paths(bot_id, data_dir=data_dir)
+    qq_data_dir = str((napcat_home / ".config" / "QQ").resolve())
+    marker = f"--user-data-dir={qq_data_dir}"
+    self_pid = os.getpid()
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return []
+    matched: list[int] = []
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == self_pid:
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except Exception:
+            continue
+        if not raw:
+            continue
+        argv = [part.decode("utf-8", errors="ignore") for part in raw.split(b"\x00") if part]
+        if any(arg == marker or marker in arg for arg in argv):
+            matched.append(pid)
+    return sorted(matched)
+
+
+def restart_napcat_instance(
+    bot_id: str,
+    *,
+    webui_url: str = "",
+    ws_url: str = "",
+    http_url: str = "",
+    data_dir: Path = DATA_DIR,
+    root: Path = ROOT,
+) -> dict[str, Any]:
+    """Stop any hung/running NapCat processes for this single bot and relaunch its isolated instance."""
+    clean_id = normalize_bot_id(bot_id)
+    qq_bin = resolve_napcat_qq_bin(root)
+    if not qq_bin:
+        raise ValueError("找不到本地 NapCat QQ 可执行文件，请配置 RELIC_NAPCAT_QQ_BIN")
+    xvfb = shutil.which("xvfb-run")
+    if not xvfb:
+        raise ValueError("找不到 xvfb-run，无法在无头环境重启 NapCat")
+
+    # Reject remote NapCat hosts before killing or spawning anything locally.
+    url_wui = _parse_local_port(webui_url)
+    url_ws = _parse_local_port(ws_url)
+    url_http = _parse_local_port(http_url)
+
+    _, napcat_home, napcat_workdir, config_dir = instance_paths(clean_id, data_dir=data_dir)
+    ex_wui, ex_ws, ex_http = _existing_instance_ports(config_dir)
+    d_wui, d_ws, d_http = default_napcat_ports()
+    wui_p = url_wui or ex_wui or d_wui
+    ws_p = url_ws or ex_ws or d_ws
+    http_p = url_http or ex_http or d_http
+
+    killed_pids = find_instance_pids(clean_id, data_dir=data_dir)
+    for pid in killed_pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    if killed_pids:
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            alive = [p for p in killed_pids if _pid_exists(p)]
+            if not alive:
+                break
+            time.sleep(0.15)
+        for pid in killed_pids:
+            if _pid_exists(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        time.sleep(0.2)
+
+    ensured = ensure_napcat_instance(
+        bot_id=clean_id,
+        webui_port=wui_p,
+        ws_port=ws_p,
+        http_port=http_p,
+        data_dir=data_dir,
+    )
+    qq_data_dir = str((napcat_home / ".config" / "QQ").resolve())
+    # Launch with sanitized env (zero LLM/API secrets leaked to QQ), matching start-napcat.sh.
+    clean_env: dict[str, str] = {
+        "HOME": str(napcat_home),
+        "XDG_CONFIG_HOME": str(napcat_home / ".config"),
+        "NAPCAT_WORKDIR": str(napcat_workdir),
+        "NAPCAT_WEBUI_PREFERRED_PORT": str(wui_p),
+        "TZ": "Asia/Shanghai",
+        "PATH": os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+        "LANG": os.environ.get("LANG") or "C.UTF-8",
+    }
+    for passthrough in ("USER", "LOGNAME", "XDG_RUNTIME_DIR"):
+        val = os.environ.get(passthrough)
+        if val:
+            clean_env[passthrough] = val
+
+    log_path = napcat_workdir / "logs" / "napcat-restart.log"
+    log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    log_fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        proc = subprocess.Popen(
+            [
+                xvfb,
+                "-a",
+                qq_bin,
+                "--no-sandbox",
+                "--disable-gpu",
+                f"--user-data-dir={qq_data_dir}",
+            ],
+            cwd=str(napcat_workdir),
+            env=clean_env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fd,
+            stderr=log_fd,
+            start_new_session=True,
+        )
+    finally:
+        os.close(log_fd)
+
+    return {
+        "ok": True,
+        "bot_id": clean_id,
+        "killed_pids": killed_pids,
+        "started_pid": proc.pid,
+        "webui_port": ensured["webui_port"],
+        "ws_port": ensured["ws_port"],
+        "http_port": ensured["http_port"],
+    }
+
+
+def _pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 
 WEBUI_PORT, WS_PORT, HTTP_PORT = default_napcat_ports()

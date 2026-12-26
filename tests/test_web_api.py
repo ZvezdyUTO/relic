@@ -668,3 +668,41 @@ class TestHarnessApi(unittest.TestCase):
         self.assertEqual(self.post({}, "/reset-sessions").json(), {"ok": True, "closed": 2})
         self.assertEqual(self.http.get("/api/harness").json()["runtime"]["active_sessions"], [])
         self.assertEqual(self.post({}, "/reset-sessions").json()["closed"], 0)
+
+    def test_napcat_restart_endpoint_guards_and_invocation(self) -> None:
+        self.reg.register("wh_bot", "WebhookBot", platform="generic_webhook")
+        self.reg.register(
+            "qq_remote",
+            "RemoteQQ",
+            ws_url="ws://192.0.2.10:18786",
+            platform="onebot_v11",
+        )
+        self.reg.register(
+            "qq_local",
+            "LocalQQ",
+            ws_url="ws://127.0.0.1:18786",
+            http_url="http://127.0.0.1:18787",
+            webui_url="http://127.0.0.1:6199",
+            platform="onebot_v11",
+        )
+        hdrs = {"X-Relic": "1"}
+        # Rejects non-OneBot platform
+        r_wh = self.http.post("/api/bots/wh_bot/napcat/restart", headers=hdrs, json={})
+        self.assertEqual(r_wh.status_code, 400)
+        # Rejects unknown bot
+        r_404 = self.http.post("/api/bots/no_such_bot/napcat/restart", headers=hdrs, json={})
+        self.assertEqual(r_404.status_code, 404)
+        # Rejects remote NapCat host (non-loopback)
+        with patch("relic.platforms.onebot.provisioning.resolve_napcat_qq_bin", return_value=sys.executable), patch(
+            "relic.platforms.onebot.provisioning.shutil.which", return_value="/usr/bin/xvfb-run"
+        ):
+            r_remote = self.http.post("/api/bots/qq_remote/napcat/restart", headers=hdrs, json={})
+            self.assertEqual(r_remote.status_code, 400)
+            self.assertIn("本机", r_remote.json()["error"])
+        # Invokes restart_napcat_instance for local OneBot bot
+        fake_res = {"ok": True, "bot_id": "qq_local", "killed_pids": [111], "started_pid": 222}
+        with patch("relic.web.routers.platform_ops.restart_napcat_instance", return_value=fake_res) as mocked:
+            r_ok = self.http.post("/api/bots/qq_local/napcat/restart", headers=hdrs, json={})
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertEqual(r_ok.json(), fake_res)
+            mocked.assert_called_once()

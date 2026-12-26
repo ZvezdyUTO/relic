@@ -123,7 +123,7 @@ function paintHarness(s, { config: cfg, runtime, presets: ids }) {
     runtime.executable_ok ? "good" : cfg.enabled ? "warn" : "");
   $("binaryPath").textContent = runtime.resolved_binary || cfg.binary;
   $("binaryPath").title = $("binaryPath").textContent;
-  $("routeTime").textContent = runtime.bot_count + " 个运行角色 · " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  $("routeTime").textContent = runtime.bot_count + " 个运行角色 · 自动刷新 · " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
   paintChain(s, runtime.tiers);
   paintWorkers(cfg, runtime.active_sessions);
   $("resetHarness").hidden = cfg.source !== "panel";
@@ -139,22 +139,34 @@ function paintHarness(s, { config: cfg, runtime, presets: ids }) {
   form.inert = false;
 }
 
+function scheduleHarnessPoll(s) {
+  clearTimeout(s.harnessPollTimer);
+  if (!current(s) || document.hidden) return;
+  s.harnessPollTimer = setTimeout(() => {
+    if (current(s) && !document.hidden) refreshHarness(s, false);
+  }, 4000);
+}
+
 export async function refreshHarness(s, manual = false) {
   if (!current(s) || s.harnessBusy || s.refreshing) return;
+  clearTimeout(s.harnessPollTimer);
   s.refreshing = true;
   const seq = s.harnessSeq;
-  $("refreshHarness").disabled = true;
+  if (manual) $("refreshHarness").disabled = true;
   try {
     const state = await request("harness", { scope: s });
     if (seq !== s.harnessSeq) return;
     paintHarness(s, state);
-    feedback("routeMsg");
     if (manual) feedback("routeMsg", "路由和会话状态已刷新。", "good");
+    else feedback("routeMsg");
   } catch (e) {
     if (current(s)) feedback("routeMsg", "状态刷新失败 · " + e.message, "err");
   } finally {
     s.refreshing = false;
-    if (current(s)) $("refreshHarness").disabled = false;
+    if (current(s)) {
+      $("refreshHarness").disabled = false;
+      scheduleHarnessPoll(s);
+    }
   }
 }
 

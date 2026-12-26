@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from relic.platforms.onebot.provisioning import restart_napcat_instance
 from relic.platforms.webhook.driver import verify_webhook_signature
 from relic.web.deps import WebContext
 from relic.web.security import MAX_WEBHOOK_BYTES, read_json_bounded, read_raw_bounded
@@ -73,6 +74,29 @@ def build_platform_ops_router(ctx: WebContext) -> APIRouter:
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
             return JSONResponse({"error": f"快速登录失败：{type(exc).__name__}"}, status_code=502)
+
+    @router.post("/api/bots/{bot_id}/napcat/restart")
+    async def napcat_restart(bot_id: str) -> Any:
+        bid = bot_id.strip().lower()
+        async with ctx.manager.lock_for(bid):
+            entry = await asyncio.to_thread(ctx.reg.get, bid)
+            if not entry:
+                raise HTTPException(status_code=404, detail="角色不存在")
+            if entry["platform"] != "onebot_v11":
+                return JSONResponse({"error": "该角色不是 OneBot / NapCat 平台"}, status_code=400)
+            try:
+                result = await asyncio.to_thread(
+                    restart_napcat_instance,
+                    bid,
+                    webui_url=entry.get("webui_url", ""),
+                    ws_url=entry.get("ws_url", ""),
+                    http_url=entry.get("http_url", ""),
+                )
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            except Exception as exc:
+                return JSONResponse({"error": f"重启 NapCat 失败：{type(exc).__name__}"}, status_code=500)
+            return result
 
     @router.post("/api/bots/{bot_id}/napcat/config")
     async def napcat_config(bot_id: str, request: Request) -> Any:

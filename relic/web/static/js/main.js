@@ -51,6 +51,7 @@ function clearTimers(s) {
   clearTimeout(s?.napTimer);
   clearTimeout(s?.jobTimer);
   clearTimeout(s?.searchTimer);
+  clearTimeout(s?.harnessPollTimer);
   stopMonitorStream(s);
 }
 
@@ -187,7 +188,7 @@ async function overview(preferredId) {
   } finally {
     if (!authCancelled) {
       clearTimeout(overviewTimer);
-      overviewTimer = setTimeout(() => overview(), 8000);
+      if (!document.hidden) overviewTimer = setTimeout(() => overview(), 4000);
     }
   }
 }
@@ -196,6 +197,7 @@ function initPlatformBar(s) {
   const isWebhook = s.bot.platform === "generic_webhook";
   $("platformLabel").textContent = isWebhook ? "Webhook 通道" : "NapCat";
   $("webToggle").hidden = isWebhook;
+  $("restartNap").hidden = isWebhook;
   $("webhookEndpointHint").hidden = !isWebhook;
   if (isWebhook) {
     $("webhookEndpointHint").textContent = `入站事件推送端点：POST ${location.origin}/api/platforms/webhook/${s.id}/events （支持 X-Webhook-Signature: sha256=... 或 Authorization: Bearer <密钥>）`;
@@ -242,8 +244,38 @@ function initPlatformBar(s) {
     refreshNap(s);
   }));
   $("refreshNap").onclick = () => refreshNap(s);
+  $("restartNap").onclick = () => restartNap(s);
   $("refreshQr").onclick = () => refreshNap(s, "refresh-qr");
   refreshNap(s);
+}
+
+async function restartNap(s) {
+  if (!current(s) || s.napBusy) return;
+  if (!confirm(`重启「${s.bot.name}」的本地 NapCat 进程？\n仅影响当前角色，重启后约需 5～15 秒自动重连上线。`)) return;
+  clearTimeout(s.napTimer);
+  const ticket = ++s.napSeq;
+  const valid = () => current(s) && ticket === s.napSeq;
+  s.napBusy = $("restartNap").disabled = $("refreshNap").disabled = true;
+  badge("napState", "正在重启 NapCat…", "warn");
+  $("napState").prepend(dot("warn"));
+  feedback("napError");
+  try {
+    const res = await botApi(s, "/napcat/restart", {});
+    if (!valid()) return;
+    const killed = (res.killed_pids || []).length;
+    toast(`已重启 NapCat（清理 ${killed} 个旧进程，新 PID ${res.started_pid}），等待重连…`);
+    overview();
+  } catch (e) {
+    if (valid()) {
+      badge("napState", "重启失败", "warn");
+      feedback("napError", e.message, "err");
+    }
+  } finally {
+    if (valid()) {
+      s.napBusy = $("restartNap").disabled = $("refreshNap").disabled = false;
+      if (!authCancelled) s.napTimer = setTimeout(() => refreshNap(s), 2500);
+    }
+  }
 }
 
 function showNap(s, data) {
@@ -302,7 +334,7 @@ async function refreshNap(s, action = "status", uin) {
       if (!valid()) return;
     }
     showNap(s, data);
-    if (data.online || !data.configured) delay = 30000;
+    delay = (data.online || !data.configured) ? 5000 : 3000;
   } catch (e) {
     if (valid()) {
       badge("napState", "状态待确认", "warn");
@@ -311,7 +343,7 @@ async function refreshNap(s, action = "status", uin) {
   } finally {
     if (valid()) {
       s.napBusy = $("refreshNap").disabled = $("napLogin").inert = false;
-      if (!authCancelled) s.napTimer = setTimeout(() => refreshNap(s), delay);
+      if (!authCancelled && !document.hidden) s.napTimer = setTimeout(() => refreshNap(s), delay);
     }
   }
 }
@@ -498,9 +530,21 @@ onSubmit("newForm", async () => {
 
 document.addEventListener("visibilitychange", () => {
   const s = getActiveSession();
+  if (document.hidden) {
+    clearTimeout(overviewTimer);
+    clearTimeout(s?.napTimer);
+    clearTimeout(s?.harnessPollTimer);
+    if (s?.bot) stopMonitorStream(s);
+    return;
+  }
+  overview();
+  if (s?.view === "api") {
+    refreshHarness(s, false);
+    return;
+  }
   if (!s?.bot) return;
-  if (document.hidden) stopMonitorStream(s);
-  else if (s.tab === "monitor") {
+  refreshNap(s);
+  if (s.tab === "monitor") {
     refreshMonitorAll(s);
     startMonitorStream(s);
   }
