@@ -121,6 +121,8 @@ class TurnTraceBuilder:
                 model=model[:128],
                 trigger_text=self.trace.trigger_text,
                 trigger_speaker=self.trace.trigger_speaker,
+                trigger_uid=self.trace.trigger_uid,
+                trigger_mid=self.trace.trigger_mid,
                 detail=detail,
                 started_at=self.trace.started_at,
                 progress=self._progress,

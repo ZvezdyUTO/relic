@@ -1,4 +1,5 @@
-import { button, date, first, format, icon as symbol, node, timeShort, toast } from "../dom.js";
+import { button, date, format, icon as symbol, node, timeShort, toast } from "../dom.js";
+import { messageImages, senderAvatar } from "./messageMedia.js";
 import { renderGraph } from "../graph.js";
 import { reasonLabel, selectionFailure } from "../policy.js";
 
@@ -71,7 +72,7 @@ function heading(worker, trace, event) {
   return bar;
 }
 
-function origin(turn) {
+function origin(s, turn) {
   const item = node("div", null, "pp-origin flex");
   const name = turn.trigger_speaker || turn.sender_name || turn.sender_id;
   const room = turn.chat_name || turn.chat_key;
@@ -86,9 +87,16 @@ function origin(turn) {
     who.append(time);
   }
   body.append(who);
-  const text = turn.trigger_text || turn.summary;
-  if (text) body.append(node("p", text));
-  item.append(node("span", first(name || room), "avatar"), body);
+  const prefix = turn.sender_name + ": ";
+  const text = turn.trigger_text || (turn.sender_name && turn.summary?.startsWith(prefix)
+    ? turn.summary.slice(prefix.length) : turn.summary);
+  const avatar = senderAvatar(s, turn.trigger_uid || turn.sender_id);
+  if (avatar) item.append(avatar);
+  const images = messageImages(s, turn, text);
+  const caption = images ? (text || "").replace(/\[(?:图片|表情包)\]/g, " ").trim() : text;
+  if (caption) body.append(node("p", caption));
+  if (images) body.append(images);
+  item.append(body);
   return item;
 }
 
@@ -318,12 +326,12 @@ function withoutPreview(record) {
   return { ...record, error_detail: detail };
 }
 
-export function renderProgress({ worker, trace, event, onRelated }) {
+export function renderProgress({ session, worker, trace, event, onRelated }) {
   const root = node("div", null, "progress-pane");
   const head = heading(worker, trace, event);
   const content = node("div", null, "pp-body");
   root.append(head, content);
-  content.append(origin(worker || trace || event));
+  content.append(origin(session, worker || trace || event));
   const related = event?.detail?.during_trace_ids;
   if (onRelated && Array.isArray(related) && related.length) {
     const controls = node("div", null, "pp-related flex wrap");
@@ -352,21 +360,9 @@ export function renderProgress({ worker, trace, event, onRelated }) {
   } else {
     content.append(result(trace, status(null, trace, event)[0]));
     const graph = node("div", null, "pp-graph");
-    graph.hidden = true;
-    const toggle = button("决策图", () => {
-      if (!graph.firstChild) {
-        const stages = { ...trace.stages, select: withoutPreview(trace.stages?.select) };
-        graph.append(renderGraph({ ...trace, stages }));
-      }
-      graph.hidden = !graph.hidden;
-      content.hidden = !graph.hidden;
-      toggle.textContent = graph.hidden ? "决策图" : "返回追踪";
-      toggle.setAttribute("aria-expanded", String(!graph.hidden));
-      root.parentElement.scrollTop = 0;
-    }, "bare pp-toggle");
-    toggle.setAttribute("aria-expanded", "false");
-    head.append(toggle);
-    root.append(graph);
+    const stages = { ...trace.stages, select: withoutPreview(trace.stages?.select) };
+    graph.append(renderGraph({ ...trace, stages }));
+    content.append(graph);
   }
   return root;
 }

@@ -78,7 +78,7 @@ def save_sticker_bytes(folder: Path | str, raw: bytes) -> tuple[str, str]:
     return asset_id, filename
 
 
-def poster(raw: bytes) -> bytes:
+def poster(raw: bytes, *, max_side: int = 672) -> bytes:
     """Convert raw image bytes into a bounded RGB JPEG thumbnail for preview or vision."""
     if not raw or len(raw) > MAX_IMAGE_BYTES:
         raise ValueError("invalid image length")
@@ -92,7 +92,7 @@ def poster(raw: bytes) -> bytes:
                     im.seek(im.tell() + 1)
                 except EOFError:
                     break
-        im.thumbnail((672, 672))
+        im.thumbnail((max_side, max_side))
         frame = ImageOps.exif_transpose(im).convert("RGBA")
         bg = Image.new("RGB", frame.size, "white")
         bg.paste(frame, mask=frame.getchannel("A"))

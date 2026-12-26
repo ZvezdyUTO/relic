@@ -205,7 +205,13 @@ class OneBotSender:
                 return b""
         if not url.startswith(("http://", "https://")):
             return b""
-        http_url = getattr(self.bridge, "http_url", "")
+        return await self.download_url(url, http_url=getattr(self.bridge, "http_url", ""))
+
+    @staticmethod
+    async def download_url(
+        url: str, *, http_url: str = "", max_bytes: int = MAX_IMAGE_BYTES,
+    ) -> bytes:
+        """Download a trusted media URL without requiring a running OneBot connection."""
         allowed_http_origin = url_origin(http_url) if http_url else None
         async with httpx.AsyncClient(timeout=12, follow_redirects=False, trust_env=False) as client:
             cur_url = url
@@ -223,7 +229,7 @@ class OneBotSender:
                     total = 0
                     async for chunk in resp.aiter_bytes():
                         total += len(chunk)
-                        if total > MAX_IMAGE_BYTES:
+                        if total > min(max_bytes, MAX_IMAGE_BYTES):
                             raise ValueError("image exceeds size limit")
                         chunks.append(chunk)
                     return b"".join(chunks)

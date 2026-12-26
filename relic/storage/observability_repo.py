@@ -277,7 +277,8 @@ class ObservabilityRepo:
             rows = db.execute(
                 f"""
                 SELECT id, trace_id, level, kind, chat_key, chat_name,
-                       sender_id, sender_name, message_id, summary, detail_json, created_at
+                       sender_id, sender_name, message_id, summary, detail_json, created_at,
+                       EXISTS(SELECT 1 FROM media WHERE chat=event_logs.chat_key AND mid=event_logs.message_id)
                 FROM event_logs
                 {where_sql}
                 ORDER BY id DESC
@@ -305,6 +306,7 @@ class ObservabilityRepo:
                     "summary": r[9],
                     "detail": detail,
                     "created_at": float(r[11]),
+                    "has_media": bool(r[12]),
                 }
             )
         return out
@@ -411,13 +413,16 @@ class ObservabilityRepo:
                 SELECT trace_id, bot_id, platform, chat_key, chat_name, mode, direct,
                        trigger_mid, trigger_uid, trigger_speaker, trigger_text,
                        quoted_json, visual_tags, outcome, via, model,
-                       final_bubbles_json, sticker_id, stages_json, started_at, elapsed_ms
+                       final_bubbles_json, sticker_id, stages_json, started_at, elapsed_ms,
+                       EXISTS(SELECT 1 FROM media WHERE chat=decision_traces.chat_key AND mid=decision_traces.trigger_mid)
                 FROM decision_traces
                 WHERE trace_id = ?
                 """,
                 (trace_id,),
             ).fetchone()
-        return self._decode_trace_row(row, include_stages=True) if row else None
+        if not row:
+            return None
+        return {**self._decode_trace_row(row, include_stages=True), "has_media": bool(row[21])}
 
     def record_metric(self, metric: str, chat_key: str = "", value: float = 1.0) -> None:
         self.enqueue_metric(metric, chat_key=chat_key, value=value)

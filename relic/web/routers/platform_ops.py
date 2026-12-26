@@ -8,17 +8,35 @@ import math
 import time
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+import httpx
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
+from relic.domain.settings import QQ_ID_RE
 from relic.platforms.onebot.provisioning import restart_napcat_instance
+from relic.platforms.onebot.sender import OneBotSender
 from relic.platforms.webhook.driver import verify_webhook_signature
+from relic.providers.media import poster
 from relic.web.deps import WebContext
 from relic.web.security import MAX_WEBHOOK_BYTES, read_json_bounded, read_raw_bounded
 
 
 def build_platform_ops_router(ctx: WebContext) -> APIRouter:
     router = APIRouter()
+
+    @router.get("/api/bots/{bot_id}/platform/avatar/{uid}")
+    async def qq_avatar(bot_id: str, uid: str) -> Response:
+        entry = ctx.reg.get(bot_id.strip().lower())
+        if not entry or entry["platform"] != "onebot_v11" or not QQ_ID_RE.fullmatch(uid):
+            raise HTTPException(status_code=404, detail="无可用头像")
+        url = f"https://q1.qlogo.cn/g?b=qq&nk={uid}&s=100"
+        try:
+            async with asyncio.timeout(5):
+                data = await OneBotSender.download_url(url, max_bytes=256 * 1024)
+                jpeg = await asyncio.to_thread(poster, data)
+        except (httpx.HTTPError, OSError, ValueError, TimeoutError):
+            raise HTTPException(status_code=404, detail="无可用头像") from None
+        return Response(content=jpeg, media_type="image/jpeg")
 
     async def _platform_status(bot_id: str) -> dict[str, Any]:
         bid = bot_id.strip().lower()

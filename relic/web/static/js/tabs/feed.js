@@ -81,7 +81,7 @@ function show(s, { worker, event, traceId = event?.trace_id }) {
     const related = s.events?.find(e => e.trace_id === id && e.kind !== "received");
     choose(s, { traceId: id, event: related });
   };
-  const paint = trace => panel.replaceChildren(renderProgress({ worker, event, trace, onRelated }));
+  const paint = trace => panel.replaceChildren(renderProgress({ session: s, worker, event, trace, onRelated }));
   if (worker || !traceId) return paint();
   const running = s.runtime?.active_workers?.find(w => w.trace_id === traceId);
   if (running) return show(s, { worker: running });

@@ -65,7 +65,7 @@ export function initAuthDialog() {
   };
 }
 
-export async function request(path, { body, method, scope, image = false } = {}) {
+export async function request(path, { body, method, scope, image = false, onHeaders } = {}) {
   check(scope);
   const headers = {};
   const token = sessionStorage.getItem(tokenKey);
@@ -92,6 +92,7 @@ export async function request(path, { body, method, scope, image = false } = {})
     headers["X-Admin-Token"] = sessionStorage.getItem(tokenKey) || "";
     res = await fetch("/api/" + path, options);
   }
+  onHeaders?.(res.headers);
   const data = image && res.ok ? await dataUrl(await res.blob()) : await res.json().catch(() => null);
   check(scope);
   if (!res.ok || !data) throw Error(data?.error || data?.detail || "请求失败 · HTTP " + res.status);

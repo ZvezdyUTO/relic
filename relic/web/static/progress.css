@@ -9,9 +9,7 @@
 .pp-bar .tag.live .dot { width:6px; height:6px; background:currentColor; box-shadow:0 0 0 3px #8cb9ff1a; }
 .pp-bar .pp-copy { margin-left:auto; font:12px var(--mono); padding:3px 5px; user-select:text; }
 .pp-bar .pp-copy svg { height:14px; width:14px; }
-.pp-bar .pp-toggle { padding:3px 0 3px 12px; border-radius:0; border-left-color:var(--edge); color:var(--mint); }
 .pp-origin { padding:12px 15px; gap:12px; min-height:76px; margin:16px var(--pp-pad) 0; background:#0e141c; border:1px solid #27303b; border-radius:10px; }
-.pp-origin .avatar { border:0; border-radius:50%; width:34px; height:34px; background:#302c4c; color:#c6b5ff; font-size:15px; }
 .pp-origin .flex { row-gap:4px; }
 .pp-origin strong { font-size:13.5px; font-weight:600; }
 .pp-origin time { margin-left:auto; font:12px var(--mono); color:var(--muted); }
@@ -66,7 +64,24 @@
 .pp-replies svg { height:15px; width:15px; color:var(--mint); }
 .pp-quote { padding:9px 13px; background:#173b37; color:#daf7f1; border-radius:4px 10px 10px 10px; white-space:pre-wrap; }
 .pp-extra { margin:16px var(--pp-pad); padding:12px; background:var(--well); font:12px/1.6 var(--mono); white-space:pre-wrap; }
-.pp-graph { margin:16px; }
+.pp-graph { margin:0 var(--pp-pad) var(--pp-pad); }
+.pp-graph .graph-head small { font-size:11.5px; overflow-wrap:anywhere; }
+.pp-graph .step { max-width:100%; grid-template-columns:10px minmax(0,1fr) auto; }
+.pp-graph .step.route { grid-template-columns:8px minmax(0,1fr); }
+.pp-graph .inspector { padding:15px; }
+.pp-graph .inspector h2 { font-size:16px; margin-bottom:8px; }
+@container (min-width:565px) {
+  .pp-graph decision-graph { grid-template-columns:minmax(268px,47%) minmax(0,1fr); }
+  .pp-graph .inspector { border-top:0; border-left:1px solid var(--line); max-height:450px; }
+}
+.pp-avatar { width:34px; height:34px; border-radius:50%; object-fit:cover; flex:none; align-self:flex-start; }
+.pp-images { margin-top:9px; gap:8px; }
+.pp-images > div { max-width:100%; }
+.pp-thumb { cursor:zoom-in; padding:0; display:block; overflow:hidden; border-radius:8px; }
+.pp-thumb img { display:block; max-width:min(175px,52cqi); max-height:110px; object-fit:contain; }
+.pp-viewer { width:fit-content; max-width:95vw; padding:0; border:none; background:#080b10; }
+.pp-viewer img { display:block; max-width:95vw; max-height:89dvh; object-fit:contain; }
+.pp-viewer button { position:fixed; top:16px; right:16px; background:#151c26; }
 .pp-related { margin:16px var(--pp-pad); }
 @container (max-width:490px) {
   .pp-body,.pp-bar { --pp-pad:14px; }
@@ -80,5 +95,4 @@
   .pp-entry span { gap:7px; }
   .pp-origin { gap:9px; padding:12px; }
   .pp-stats { gap:12px; }
-  .pp-graph { margin:8px; }
 }

@@ -28,6 +28,7 @@ class TestInferenceProgress(unittest.IsolatedAsyncioTestCase):
         sub = bus.subscribe()
         tracer = TurnTraceBuilder(
             bot_id="bot", platform="onebot_v11", chat_key="123", trigger_speaker="群友", bus=bus,
+            trigger_uid="12345", trigger_mid="abc",
         )
         tracer.mark_stage("preparing")
         tracer.selection_progress("main", "尝试 primary 层推理…")
@@ -36,9 +37,11 @@ class TestInferenceProgress(unittest.IsolatedAsyncioTestCase):
         first = sub.get_nowait()
         self.assertEqual(len(first["progress"]), 1)
         self.assertEqual(first["trigger_speaker"], "群友")
+        self.assertEqual(first["trigger_uid"], "12345")
         for i in range(1, MAX_PROGRESS * 2):
             tracer.selection_progress("main", f"正在生成回复（已输出 {i} 字）…")
         snap = bus.runtime_state()["active_workers"][0]
+        self.assertEqual(snap["trigger_mid"], "abc")
         self.assertEqual(snap["progress"][-1]["chars"], MAX_PROGRESS * 2 - 1)
         self.assertEqual(len(snap["progress"]), MAX_PROGRESS)
         self.assertNotIn("未登记", json.dumps(snap, ensure_ascii=False))
