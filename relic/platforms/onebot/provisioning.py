@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import secrets
@@ -166,7 +167,7 @@ def find_instance_pids(bot_id: str, *, data_dir: Path = DATA_DIR) -> list[int]:
         if not raw:
             continue
         argv = [part.decode("utf-8", errors="ignore") for part in raw.split(b"\x00") if part]
-        if any(arg == marker or marker in arg for arg in argv):
+        if marker in argv:
             matched.append(pid)
     return sorted(matched)
 
@@ -193,6 +194,66 @@ def _pick_free_local_port(start: int, reserved: set[int]) -> int:
     raise ValueError(f"无法在 {start} 附近找到可用本机端口")
 
 
+def _unit_prefix(bot_id: str, workdir: Path) -> str:
+    # Two Relic installations may use the same role ID under different data roots.
+    key = hashlib.sha256(os.fsencode(workdir.resolve())).hexdigest()[:12]
+    return f"relic-napcat-{bot_id}-{key}"
+
+
+def _user_systemd() -> bool:
+    runtime = Path(os.getenv("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    if not os.getenv("INVOCATION_ID") and not (runtime / "systemd/private").exists():
+        return False
+    if not all(shutil.which(tool) for tool in ("systemctl", "systemd-run", "env")):
+        raise ValueError("缺少 systemd 用户服务工具，无法独立启动 NapCat")
+    return True
+
+
+def _systemd(*args: str) -> str:
+    # Do not return command lines, environment or diagnostic output to the Web API.
+    try:
+        result = subprocess.run(
+            args, check=True, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("无法管理独立的 NapCat 服务，请检查 systemctl --user 状态") from exc
+    return result.stdout.strip()
+
+
+def _stop_napcat_units(prefix: str) -> None:
+    # Stop the supervisor first. Killing QQ directly would trigger Restart=on-failure.
+    owned = []
+    for suffix in (".service", ".scope"):
+        unit = prefix + suffix
+        info = _systemd("systemctl", "--user", "show", unit, "-p", "LoadState", "-p", "Transient")
+        if "LoadState=not-found" in info.splitlines():
+            continue
+        if "Transient=yes" not in info.splitlines():
+            raise ValueError(f"同名服务 {unit} 不属于控制台，未执行重启")
+        owned.append(unit)
+    if owned:
+        _systemd("systemctl", "--user", "stop", *owned)
+
+
+def _start_napcat_unit(
+    unit: str, workdir: Path, log_path: Path, command: list[str], clean_env: dict[str, str],
+) -> int:
+    # The user manager has its own environment. Clear it again inside the new unit.
+    _systemd(
+        "systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}", f"--description={unit}",
+        "--property=Type=exec", "--property=Restart=on-failure", "--property=RestartSec=5s",
+        "--property=StartLimitIntervalSec=60s", "--property=StartLimitBurst=3",
+        "--property=TimeoutStopSec=6s", "--property=UMask=0077",
+        f"--property=StandardOutput=append:{log_path}", "--property=StandardError=inherit",
+        f"--working-directory={workdir}", "--", shutil.which("env") or "/usr/bin/env", "-i",
+        *(f"{key}={value}" for key, value in clean_env.items()), *command,
+    )
+    pid = _systemd("systemctl", "--user", "show", unit, "-p", "MainPID", "--value")
+    if not pid.isdecimal() or int(pid) <= 0:
+        raise ValueError("NapCat 服务启动失败，请检查实例日志")
+    return int(pid)
+
+
 def restart_napcat_instance(
     bot_id: str,
     *,
@@ -217,7 +278,15 @@ def restart_napcat_instance(
     url_ws = _parse_local_port(ws_url)
     url_http = _parse_local_port(http_url)
 
+    data_dir = data_dir.resolve()
     _, napcat_home, napcat_workdir, config_dir = instance_paths(clean_id, data_dir=data_dir)
+    unit = ""
+    if _user_systemd():
+        prefix = _unit_prefix(clean_id, napcat_workdir)
+        _stop_napcat_units(prefix)
+        unit = prefix + ".service"
+
+    # Clean up standalone instances left over from older launches.
     killed_pids = find_instance_pids(clean_id, data_dir=data_dir)
     for pid in killed_pids:
         try:
@@ -282,32 +351,25 @@ def restart_napcat_instance(
 
     log_path = napcat_workdir / "logs" / "napcat-restart.log"
     log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    log_fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        proc = subprocess.Popen(
-            [
-                xvfb,
-                "-a",
-                qq_bin,
-                "--no-sandbox",
-                "--disable-gpu",
-                f"--user-data-dir={qq_data_dir}",
-            ],
-            cwd=str(napcat_workdir),
-            env=clean_env,
-            stdin=subprocess.DEVNULL,
-            stdout=log_fd,
-            stderr=log_fd,
-            start_new_session=True,
-        )
-    finally:
-        os.close(log_fd)
+    command = [xvfb, "-a", qq_bin, "--no-sandbox", "--disable-gpu", f"--user-data-dir={qq_data_dir}"]
+    if unit:
+        started_pid = _start_napcat_unit(unit, napcat_workdir, log_path, command, clean_env)
+    else:
+        log_fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            started_pid = subprocess.Popen(
+                command, cwd=str(napcat_workdir), env=clean_env, stdin=subprocess.DEVNULL,
+                stdout=log_fd, stderr=log_fd, start_new_session=True,
+            ).pid
+        finally:
+            os.close(log_fd)
 
     return {
         "ok": True,
         "bot_id": clean_id,
         "killed_pids": killed_pids,
-        "started_pid": proc.pid,
+        "started_pid": started_pid,
+        "systemd_unit": unit,
         "webui_port": ensured["webui_port"],
         "ws_port": ensured["ws_port"],
         "http_port": ensured["http_port"],

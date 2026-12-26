@@ -66,3 +66,11 @@
 3. SSE 流漏事件或关闭：订阅队列满时会丢弃最旧事件（完整历史以 `/events` 与 `/traces` 查询为准）；普通暂停/重启复用现有 `BotLiveBus` 不关闭连接，仅 `delete_bot` 会发送 `None` 哨兵关闭订阅。
 
 **代码入口**：`relic/storage/settings_repo.py`、`relic/web/security.py`、`relic/observability/bus.py`、`relic/web/routers/observability.py`。
+
+## 6. 重启 Relic 后 NapCat 不可达
+
+1. 查 `GET /api/bots/{bot_id}/platform/status`。若 `onebot_ok` 与 `webui_ok` 都为假，先检查实例进程和监听端口。若 WebUI 可达且状态为 `waiting_qr`，再处理绑定账号的快速登录或扫码。启动进程成功不代表 QQ 已登录。
+2. 执行 `systemctl --user list-units --all 'relic-napcat-*'`，对目标单元用 `systemctl --user show <单元名> -p ActiveState -p ControlGroup -p NRestarts` 核对归属。角色 ID 后缀中的短摘要区分不同实例目录。检查端口冲突时用 `ss -lntp` 对照监听 PID 与 `/proc/<PID>/cgroup`，避免同一账号目录被旧守护服务和控制台同时启动。
+3. 如有旧守护服务，核对角色和目录后先停止对应的旧守护服务，再从控制台单独重启目标 NapCat。独立临时服务在进程异常退出时有限重试，用户管理器退出或主机重启后需重新启动。实例日志位于各自工作目录的 `logs/napcat-restart.log`，排查时不要分享二维码、凭证或聊天原文。
+
+**代码入口**：`relic/platforms/onebot/provisioning.py`、`relic/platforms/onebot/webui.py`。
