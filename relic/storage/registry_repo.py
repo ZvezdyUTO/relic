@@ -11,6 +11,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import urlparse
 from urllib.parse import urlsplit
 
 from relic.domain.harness import harness_from_env, validate_harness_config
@@ -591,6 +592,70 @@ class RegistryRepo:
                 (wui_clean, final_tok, bot_id),
             )
         return {"webui_url": wui_clean, "has_webui_token": bool(final_tok)}
+
+    def reserved_local_ports(self, *, exclude_bot_id: str = "") -> set[int]:
+        """Collect all local loopback ports already assigned to other bots in the registry."""
+        ports: set[int] = set()
+        with self.db() as db:
+            rows = db.execute("SELECT bot_id, ws_url, http_url, webui_url FROM bots").fetchall()
+        for r in rows:
+            if exclude_bot_id and str(r["bot_id"]).lower() == exclude_bot_id.lower():
+                continue
+            for col in ("ws_url", "http_url", "webui_url"):
+                raw = str(r[col] or "").strip()
+                if not raw:
+                    continue
+                parsed = urlparse(raw)
+                host = (parsed.hostname or "").lower()
+                if host in ("127.0.0.1", "localhost", "::1") and parsed.port:
+                    ports.add(int(parsed.port))
+        return ports
+
+    def sync_napcat_endpoints(
+        self,
+        bot_id: str,
+        *,
+        webui_url: str = "",
+        webui_token: str = "",
+        ws_url: str = "",
+        http_url: str = "",
+        access_token: str = "",
+    ) -> dict[str, Any]:
+        """Auto-bind provisioned local NapCat WebUI/WS/HTTP endpoints and tokens when missing or updated."""
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT ws_url, http_url, webui_url, webui_token, access_token FROM bots WHERE bot_id=?",
+                (bot_id,),
+            ).fetchone()
+            if not row:
+                raise KeyError(bot_id)
+            new_ws = str(row["ws_url"] or "").strip() or ws_url.strip()
+            new_http = str(row["http_url"] or "").strip() or http_url.strip()
+            new_wui = webui_url.strip() or str(row["webui_url"] or "").strip()
+            new_wui_tok = webui_token.strip() or str(row["webui_token"] or "").strip()
+            new_acc_tok = str(row["access_token"] or "").strip() or access_token.strip()
+            changed = (
+                new_ws != row["ws_url"]
+                or new_http != row["http_url"]
+                or new_wui != row["webui_url"]
+                or new_wui_tok != row["webui_token"]
+                or new_acc_tok != row["access_token"]
+            )
+            if changed:
+                db.execute(
+                    """UPDATE bots
+                       SET ws_url=?, http_url=?, webui_url=?, webui_token=?, access_token=?, config_rev=config_rev+1
+                       WHERE bot_id=?""",
+                    (new_ws, new_http, new_wui, new_wui_tok, new_acc_tok, bot_id),
+                )
+        return {
+            "ws_url": new_ws,
+            "http_url": new_http,
+            "webui_url": new_wui,
+            "has_webui_token": bool(new_wui_tok),
+            "has_token": bool(new_acc_tok),
+        }
 
     @staticmethod
     def public_platform_config(pcfg: dict[str, Any]) -> dict[str, Any]:

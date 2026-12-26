@@ -699,10 +699,31 @@ class TestHarnessApi(unittest.TestCase):
             r_remote = self.http.post("/api/bots/qq_remote/napcat/restart", headers=hdrs, json={})
             self.assertEqual(r_remote.status_code, 400)
             self.assertIn("本机", r_remote.json()["error"])
-        # Invokes restart_napcat_instance for local OneBot bot
-        fake_res = {"ok": True, "bot_id": "qq_local", "killed_pids": [111], "started_pid": 222}
+        # Invokes restart_napcat_instance for local OneBot bot and auto-binds provisioned endpoints without leaking secrets
+        fake_res = {
+            "ok": True,
+            "bot_id": "qq_local",
+            "killed_pids": [111],
+            "started_pid": 222,
+            "webui_port": 6201,
+            "ws_port": 18786,
+            "http_port": 18787,
+            "webui_url": "http://127.0.0.1:6201",
+            "webui_token": "secret-wui-tok",
+            "ws_url": "ws://127.0.0.1:18786",
+            "http_url": "http://127.0.0.1:18787",
+            "access_token": "secret-ob-tok",
+        }
         with patch("relic.web.routers.platform_ops.restart_napcat_instance", return_value=fake_res) as mocked:
             r_ok = self.http.post("/api/bots/qq_local/napcat/restart", headers=hdrs, json={})
             self.assertEqual(r_ok.status_code, 200)
-            self.assertEqual(r_ok.json(), fake_res)
+            body = r_ok.json()
+            self.assertNotIn("webui_token", body)
+            self.assertNotIn("access_token", body)
+            self.assertEqual(body["started_pid"], 222)
             mocked.assert_called_once()
+        updated = self.reg.get("qq_local")
+        assert updated is not None
+        self.assertEqual(updated["webui_url"], "http://127.0.0.1:6201")
+        self.assertEqual(updated["webui_token"], "secret-wui-tok")
+        self.assertEqual(updated["access_token"], "secret-ob-tok")

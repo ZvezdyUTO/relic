@@ -8,6 +8,7 @@ import os
 import secrets
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -170,12 +171,35 @@ def find_instance_pids(bot_id: str, *, data_dir: Path = DATA_DIR) -> list[int]:
     return sorted(matched)
 
 
+def _is_local_port_in_use(port: int) -> bool:
+    if not (1 <= port <= 65535):
+        return True
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+            return False
+        except OSError:
+            return True
+
+
+def _pick_free_local_port(start: int, reserved: set[int]) -> int:
+    port = max(1024, min(65000, int(start)))
+    for _ in range(500):
+        if port not in reserved and not _is_local_port_in_use(port):
+            reserved.add(port)
+            return port
+        port += 1
+    raise ValueError(f"无法在 {start} 附近找到可用本机端口")
+
+
 def restart_napcat_instance(
     bot_id: str,
     *,
     webui_url: str = "",
     ws_url: str = "",
     http_url: str = "",
+    reserved_ports: set[int] | frozenset[int] = frozenset(),
     data_dir: Path = DATA_DIR,
     root: Path = ROOT,
 ) -> dict[str, Any]:
@@ -194,12 +218,6 @@ def restart_napcat_instance(
     url_http = _parse_local_port(http_url)
 
     _, napcat_home, napcat_workdir, config_dir = instance_paths(clean_id, data_dir=data_dir)
-    ex_wui, ex_ws, ex_http = _existing_instance_ports(config_dir)
-    d_wui, d_ws, d_http = default_napcat_ports()
-    wui_p = url_wui or ex_wui or d_wui
-    ws_p = url_ws or ex_ws or d_ws
-    http_p = url_http or ex_http or d_http
-
     killed_pids = find_instance_pids(clean_id, data_dir=data_dir)
     for pid in killed_pids:
         try:
@@ -220,6 +238,24 @@ def restart_napcat_instance(
                 except ProcessLookupError:
                     pass
         time.sleep(0.2)
+
+    ex_wui, ex_ws, ex_http = _existing_instance_ports(config_dir)
+    d_wui, d_ws, d_http = default_napcat_ports()
+    taken = set(reserved_ports or ())
+
+    def _resolve_port(explicit: int | None, existing: int | None, default: int) -> int:
+        if explicit is not None:
+            taken.add(explicit)
+            return explicit
+        cand = existing or default
+        if cand not in taken and not _is_local_port_in_use(cand):
+            taken.add(cand)
+            return cand
+        return _pick_free_local_port(cand, taken)
+
+    ws_p = _resolve_port(url_ws, ex_ws, d_ws)
+    http_p = _resolve_port(url_http, ex_http, ws_p + 1 if url_ws else d_http)
+    wui_p = _resolve_port(url_wui, ex_wui, d_wui)
 
     ensured = ensure_napcat_instance(
         bot_id=clean_id,
@@ -275,6 +311,11 @@ def restart_napcat_instance(
         "webui_port": ensured["webui_port"],
         "ws_port": ensured["ws_port"],
         "http_port": ensured["http_port"],
+        "webui_url": ensured["webui_url"],
+        "webui_token": ensured["webui_token"],
+        "ws_url": ensured["ws_url"],
+        "http_url": ensured["http_url"],
+        "access_token": ensured["access_token"],
     }
 
 
@@ -432,6 +473,8 @@ def ensure_napcat_instance(
         "instance_dir": str(inst_dir),
         "workdir": str(napcat_workdir),
         "webui_port": wui_p,
+        "ws_port": ws_p,
+        "http_port": http_p,
         "webui_url": f"http://127.0.0.1:{wui_p}",
         "webui_token": webui_token,
         "ws_url": f"ws://127.0.0.1:{ws_p}",
