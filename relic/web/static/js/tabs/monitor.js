@@ -1,7 +1,7 @@
 import { paintPolicyStatus } from "../policy.js";
 import { botApi, current, run, tokenKey } from "../api.js";
 import { $, format, node, toast } from "../dom.js";
-import { paintEvents, renderWorkers, resetSelection } from "./feed.js";
+import { appendEvents, paintEvents, renderWorkers, resetSelection } from "./feed.js";
 
 function paintChatFilter(s) {
   const select = $("monitorChat");
@@ -31,6 +31,14 @@ function paintMetrics(s, metrics, runtime) {
   const day = s.metrics?.last_24h || {};
   const lat = s.metrics?.latency || {};
 
+  for (const [id, count] of [["dayReceived", day.received], ["daySent", day.sent], ["dayErrors", day.error]]) {
+    const value = $(id);
+    value.title = format(count);
+    value.textContent = count >= 10000
+      ? count.toLocaleString("zh-CN", { notation: "compact", maximumFractionDigits: 1 }) : value.title;
+  }
+  $("dayErrors").classList.toggle("has-errors", day.error > 0);
+
   paintChatFilter(s);
   const cards = [
     ["收到消息", format(day.received || 0)],
@@ -52,18 +60,73 @@ function paintMetrics(s, metrics, runtime) {
   renderWorkers(s, !!runtime);
 }
 
-export async function loadEvents(s) {
-  if (!current(s)) return;
-  const ticket = (s.eventLoadSeq = (s.eventLoadSeq || 0) + 1);
-  const kind = $("eventKind").value;
-  const q = $("eventSearch").value.trim();
-  const qs = new URLSearchParams({ limit: "150" });
-  if ($("monitorChat").value) qs.set("chat_key", $("monitorChat").value);
+const eventPageSize = 20;
+
+function eventQuery() {
+  // Read one extra match so a full last page does not need another round trip.
+  const qs = new URLSearchParams({ limit: String(eventPageSize + 1) });
+  const chat = $("monitorChat").value, kind = $("eventKind").value, q = $("eventSearch").value.trim();
+  if (chat) qs.set("chat_key", chat);
   if (kind) qs.set("kind", kind);
   if (q) qs.set("q", q);
-  const data = await botApi(s, "/events?" + qs.toString());
-  if (!current(s) || ticket !== s.eventLoadSeq) return;
-  paintEvents(s, data.events || []);
+  return qs.toString();
+}
+
+function eventFooter(label, enabled = false) {
+  const more = $("moreEvents");
+  more.hidden = !label;
+  more.disabled = !enabled;
+  more.textContent = label;
+}
+
+function displayPage(s, rows, append = false) {
+  const events = rows.slice(0, eventPageSize);
+  if (append) appendEvents(s, events);
+  else {
+    s.eventPage = { query: eventQuery() };
+    $("latestEvents").hidden = true;
+    $("eventList").scrollTop = 0;
+    paintEvents(s, events);
+  }
+  const more = rows.length > eventPageSize;
+  eventFooter(more ? "加载更早的事件" : s.events.length ? "已到最早的事件" : "", more);
+}
+
+async function loadOlder(s) {
+  const page = s.eventPage;
+  if (!page || $("moreEvents").disabled || page.query !== eventQuery()) return;
+  eventFooter("正在加载更早的事件…");
+  try {
+    const before = s.events.at(-1).id;
+    const data = await botApi(s, "/events?" + page.query + "&before_id=" + before);
+    if (!current(s) || page !== s.eventPage) return;
+    if (data.events[0]?.id >= before) {
+      eventFooter("当前服务不支持加载更早的事件，请更新后端");
+      return;
+    }
+    displayPage(s, data.events, true);
+  } catch {
+    if (current(s) && page === s.eventPage) eventFooter("加载失败，点击重试", true);
+  }
+}
+
+export async function loadEvents(s) {
+  if (!current(s)) return;
+  const ticket = s.eventLoadSeq = (s.eventLoadSeq || 0) + 1;
+  const query = eventQuery();
+  const data = await botApi(s, "/events?" + query);
+  if (!current(s) || ticket !== s.eventLoadSeq || query !== eventQuery()) return;
+  const rows = data.events;
+  if (s.eventPage?.query === query && rows.length && s.events.length) {
+    if (rows[0].id === s.events[0].id) return;
+    // Do not move the user's reading position or invalidate an older-page request.
+    if ($("eventList").scrollTop > 0) {
+      s.eventPage.latest = rows;
+      $("latestEvents").hidden = false;
+      return;
+    }
+  }
+  displayPage(s, rows);
 }
 
 function applyMetrics(s, data, revision) {
@@ -130,7 +193,7 @@ export function stopMonitorStream(s) {
 }
 
 export async function startMonitorStream(s) {
-  if (!current(s) || s.tab !== "monitor" || !$("autoStream")?.checked || document.hidden || s.streamAbort) return;
+  if (!current(s) || s.tab !== "monitor" || document.hidden || s.streamAbort) return;
   clearTimeout(s.streamRetryTimer);
   const ctrl = new AbortController();
   s.streamAbort = ctrl;
@@ -203,7 +266,7 @@ export async function startMonitorStream(s) {
     if (s.streamAbort === ctrl) {
       s.streamAbort = null;
       s.streamDisconnectedOnce = true;
-      if (current(s) && s.tab === "monitor" && $("autoStream")?.checked && !document.hidden) {
+      if (current(s) && s.tab === "monitor" && !document.hidden) {
         const waitMs = s.streamRetryMs || 1500;
         s.streamRetryMs = Math.min(30000, Math.round(waitMs * 1.8));
         $("eventStreamHint").hidden = false;
@@ -226,6 +289,16 @@ export function initMonitor(s) {
   for (const id of ["refreshMonitor", "resetFilters", "clearObs"]) {
     $(id).addEventListener("click", () => $("monitorMore").hidePopover?.());
   }
+  const list = $("eventList");
+  $("latestEvents").onclick = () => {
+    if (s.eventPage?.latest) displayPage(s, s.eventPage.latest);
+  };
+  $("moreEvents").onclick = () => loadOlder(s);
+  list.onscroll = () => {
+    if (!current(s) || s.tab !== "monitor") return;
+    if (list.scrollTop <= 0 && s.eventPage?.latest) displayPage(s, s.eventPage.latest);
+    else if (list.scrollTop > 0 && list.scrollHeight - list.scrollTop - list.clientHeight <= 16) loadOlder(s);
+  };
   $("refreshMonitor").onclick = () => refreshMonitorAll(s);
   $("monitorChat").onchange = () => {
     resetSelection(s);
@@ -244,16 +317,6 @@ export function initMonitor(s) {
   $("eventSearch").oninput = () => {
     clearTimeout(s.searchTimer);
     s.searchTimer = setTimeout(() => $("eventKind").onchange(), 240);
-  };
-  $("autoStream").onchange = () => {
-    if ($("autoStream").checked) {
-      refreshMonitorAll(s);
-      startMonitorStream(s);
-    } else {
-      stopMonitorStream(s);
-      $("eventStreamHint").hidden = false;
-      $("eventStreamHint").textContent = "实时推送已暂停";
-    }
   };
   $("clearObs").onclick = () => run(s, $("clearObs"), null, async () => {
     if (!confirm("清空当前角色所有会话的事件和决策记录？筛选范围不影响清空操作，遥测计数将保留。")) return;

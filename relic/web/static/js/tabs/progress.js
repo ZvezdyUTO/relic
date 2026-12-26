@@ -364,6 +364,7 @@ export function renderProgress({ session, worker, trace, event, onRelated }) {
     delete extra.during_trace_ids;
     if (Object.keys(extra).length) {
       const details = node("details", null, "pp-extra");
+      details.open = event.kind === "received";
       details.append(node("summary", "事件数据"), node("pre", JSON.stringify(extra, null, 2)));
       content.append(details);
     }

@@ -63,6 +63,7 @@
 .pp-replies .flex { gap:7px; }
 .pp-replies svg { height:15px; width:15px; color:var(--mint); }
 .pp-quote { padding:9px 13px; background:#173b37; color:#daf7f1; border-radius:4px 10px 10px 10px; white-space:pre-wrap; }
+.pp-extra pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 .pp-extra { margin:16px var(--pp-pad); padding:12px; background:var(--well); font:12px/1.6 var(--mono); white-space:pre-wrap; }
 .pp-graph { margin:0 var(--pp-pad) var(--pp-pad); }
 .pp-graph .graph-head small { font-size:11.5px; overflow-wrap:anywhere; }

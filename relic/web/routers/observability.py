@@ -7,7 +7,7 @@ import json
 import time
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from relic.domain.settings import compute_mention_suppression, effective_reply_policy
@@ -75,6 +75,7 @@ def build_observability_router(ctx: WebContext) -> APIRouter:
         kind: str = "",
         chat_key: str = "",
         q: str = "",
+        before_id: int | None = Query(default=None, gt=0, le=2**63 - 1),
     ) -> dict[str, Any]:
         bid = bot_id.strip().lower()
         obs = ctx.get_obs(bid)
@@ -84,6 +85,7 @@ def build_observability_router(ctx: WebContext) -> APIRouter:
             kind=kind.strip(),
             chat_key=chat_key.strip(),
             query=q.strip(),
+            before_id=before_id,
         )
         return {"events": events}
 

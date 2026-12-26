@@ -42,6 +42,7 @@
 路由按领域拆分在 `relic/web/routers/`，统一由 `relic/web/app_factory.py` 装配并经 `relic/web/security.py` 拦截：
 
 - **角色在线状态**：角色概览与详情的 `connected` 表示传输连接状态，`online` 用于展示角色是否在线。OneBot 连接通过账号校验后，采用当前账号心跳中的布尔值 `status.online`，尚未收到该信号时沿用连接状态。连接断开时角色一律显示离线。
+- **事件分页**：`GET /api/bots/{bot_id}/events` 按事件 ID 降序返回 `events`。不传 `before_id` 时从最新匹配事件开始。查询更早的记录时，保留原筛选条件并传入上一页最后一条已展示事件的 ID（正的 64 位有符号整数），只返回 ID 严格小于该值的事件。
 - **统一安全头**：正常响应与经 `HTTPException` 处理器返回的错误响应携带 `Cache-Control: no-store`、`Content-Security-Policy`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`（未捕获的 500 异常绕过该中间件注入）。
 - **CSRF 与鉴权门禁**：所有请求校验 `Host == expected_host`；除 Webhook 入站端点外，所有 `POST`/`PUT`/`DELETE` 要求 `X-Relic: 1` 且若带 `Origin` 则须严格等于服务 origin；启用 `RELIC_ADMIN_TOKEN` 后所有 `/api/` 端点要求 `X-Admin-Token`（恒定时间比较）。
 - **CLI 接入权限**：`/api/harness` 遵循控制台鉴权。拥有配置或测试权限的用户可以指定服务器执行的命令和参数，部署时应限制控制台访问并设置 `RELIC_ADMIN_TOKEN`。临时空目录只隔离工作目录，进程仍继承服务账号权限。启动与清理参数会在配置页回显，凭据应交由 CLI 自身管理。

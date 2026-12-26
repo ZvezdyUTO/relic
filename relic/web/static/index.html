@@ -169,7 +169,12 @@
         <section class="track-feed" aria-label="实时事件流">
           <div class="track-toolbar row">
             <h2><svg class="i"><use href="#trackRadio"/></svg>实时事件流</h2>
-            <label class="check">实时推送<input type="checkbox" class="toggle" id="autoStream" checked></label>
+            <div class="track-counts">
+              <span>近 24h</span>
+              <span>收到 <b id="dayReceived">—</b></span>
+              <span>已发 <b id="daySent">—</b></span>
+              <span>异常 <b id="dayErrors">—</b></span>
+            </div>
             <button class="bare" type="button" popovertarget="monitorMore" aria-label="事件操作与近 24 小时概览" title="事件操作与近 24 小时概览">
               <svg class="i" viewBox="0 0 24 24"><path d="M4 12h.1m7.9 0h.1m7.9 0h.1" stroke-width="3.5"/></svg>
             </button>
@@ -210,7 +215,11 @@
             <div id="liveWorkers"></div>
             <div id="pendingRooms"></div>
           </section>
-          <div id="eventList" aria-label="历史事件"></div>
+          <div id="eventList" aria-label="历史事件">
+            <div class="event-jump"><button id="latestEvents" type="button" hidden>↑ 查看新事件</button></div>
+            <div id="eventRows"></div>
+            <button id="moreEvents" type="button" class="bare" aria-live="polite" hidden></button>
+          </div>
         </section>
         <section id="monitorDetail" aria-label="事件与推理详情"></section>
       </section>

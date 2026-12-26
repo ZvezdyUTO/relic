@@ -256,10 +256,14 @@ class ObservabilityRepo:
         kind: str = "",
         chat_key: str = "",
         query: str = "",
+        before_id: int | None = None,
     ) -> list[dict[str, Any]]:
         capped = min(max(int(limit), 1), 500)
         clauses: list[str] = []
         params: list[Any] = []
+        if before_id is not None:
+            clauses.append("id < ?")
+            params.append(before_id)
         if kind:
             clauses.append("kind = ?")
             params.append(kind)

@@ -141,13 +141,25 @@ export function resetSelection(s) {
   s.selection = null;
   s.events = null;
   $("monitorDetail").replaceChildren();
-  $("eventList").replaceChildren();
+  s.eventPage = null;
+  $("eventRows").replaceChildren();
+  $("eventList").scrollTop = 0;
+  $("latestEvents").hidden = $("moreEvents").hidden = true;
   renderWorkers(s);
+}
+
+export function appendEvents(s, events) {
+  s.events.push(...events);
+  $("eventRows").append(...events.map(ev => {
+    const el = eventRow(s, ev);
+    el.setAttribute("aria-pressed", String(ev.id === s.selection?.event?.id));
+    return el;
+  }));
 }
 
 export function paintEvents(s, events) {
   s.events = events;
-  const box = $("eventList");
+  const box = $("eventRows");
   const old = new Map([...box.children].map(el => [el.dataset.eventId, el]));
   let cursor = box.firstElementChild;
   for (const ev of events) {
@@ -235,7 +247,7 @@ export function renderWorkers(s, snapshot = false) {
   tick(s);
   clearInterval(s.liveTickTimer);
   const running = workers.length || s.selection?.worker;
-  if ((running || pending.length) && $("autoStream").checked && s.tab === "monitor" && !document.hidden) {
+  if ((running || pending.length) && s.tab === "monitor" && !document.hidden) {
     s.liveTickTimer = setInterval(() => tick(s), running ? 200 : 1000);
   }
 }
