@@ -87,7 +87,6 @@ function navigate(view, id = "") {
   $("shared").hidden = view !== "api";
   $("launch").hidden = view !== "empty";
   $("problem").hidden = $("savebar").hidden = $("roleActions").hidden = true;
-  $("renameRole").hidden = true;
   $("roleTitle").textContent = view === "api" ? "模型接入与推理引擎" : "Relic";
   $("identity").textContent = view === "api" ? "全局设置 · 所有角色共享，保存后自动生效" : view === "empty" ? "多平台纯原话记忆体控制台" : "正在加载角色…";
   $("toast").textContent = "";
@@ -448,14 +447,6 @@ async function selectRole(id, force = false) {
     s.rooms = new Map(Object.entries(data.groups));
     $("botView").hidden = $("roleActions").hidden = false;
     header(s);
-    $("renameRole").hidden = false;
-    $("renameRole").onclick = () => {
-      showTab(s, "memory");
-      const field = $("personaName");
-      field.focus({ preventScroll: true });
-      field.select();
-      field.scrollIntoView({ block: "center" });
-    };
     initMonitor(s);
     initRules(s, {
       patchRole,

@@ -126,7 +126,6 @@ main { margin-left:var(--rail); }
 header { position:sticky; top:0; z-index:3; background:#10141bf5; backdrop-filter:blur(15px); border-bottom:1px solid var(--line); }
 .bar,.workspace { max-width:1450px; padding-inline:var(--space); margin:auto; }
 .bar { min-height:87px; padding-block:15px; }
-#renameRole { flex:none; color:var(--mint); }
 #roleTitle { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #identity { margin-top:4px; }
 .workspace { padding-block:23px 108px; }

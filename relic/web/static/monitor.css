@@ -1,4 +1,4 @@
-#monitorNapToggle,.track-edit,.track-close,.role-nav #policyStatus { display:none; }
+#monitorNapToggle,.track-close,.role-nav #policyStatus { display:none; }
 main:has(#botView:not([hidden])) {
   min-height:100dvh;
   --space:clamp(16px,2.2vw,32px);
@@ -10,9 +10,6 @@ main:has(#botView:not([hidden])) {
 main:has(#botView:not([hidden])) header { border:0; }
 main:has(#botView:not([hidden])) .bar { min-height:79px; padding-block:9px; }
 main:has(#botView:not([hidden])) .workspace { padding-block:0 var(--track-gap); }
-main:has(#botView:not([hidden])) #renameRole { padding:4px; color:var(--muted); }
-main:has(#botView:not([hidden])) #renameRole span { display:none; }
-main:has(#botView:not([hidden])) .track-edit { display:block; width:15px; height:15px; }
 main:has(#botView:not([hidden])) #roleActions { gap:12px; flex-shrink:0; }
 main:has(#botView:not([hidden])) #identity span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .role-nav {
