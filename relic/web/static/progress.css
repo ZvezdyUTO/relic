@@ -4,13 +4,16 @@
   font-variant-numeric:tabular-nums;
   line-height:1.5;
 }
-.pp-bar { min-height:54px; padding:8px var(--pp-pad); border-bottom:var(--keyline); }
-.pp-bar .tag { font-weight:700; }
-.pp-bar .tag:not(.live,.warn,.err,.purple) { background:var(--yellow); color:var(--black); border:1px solid var(--black); padding:2px 8px; }
+.pp-bar { height:54px; flex:none; gap:10px; padding:8px var(--pp-pad); border-bottom:var(--keyline); }
+.pp-bar h2 { flex:none; font-size:17px; }
+.pp-bar .tag { flex:none; height:25px; padding:2px 8px; font-size:12px; font-weight:700; white-space:nowrap; }
+.pp-bar .tag.good { color:var(--green); background:color-mix(in srgb,var(--green) 10%,var(--bg)); }
+.pp-bar .tag:not(.live,.warn,.err,.purple,.good) { background:var(--yellow); color:var(--black); border:1px solid var(--black); padding:2px 8px; }
 .pp-bar .tag.live { color:var(--pp-blue); background:color-mix(in srgb,var(--blue) 10%,var(--bg)); }
 .pp-bar .tag.live .dot { width:6px; height:6px; background:currentColor; outline:0; }
-.pp-bar .pp-copy { margin-left:auto; font:12px var(--mono); padding:3px 5px; user-select:text; }
-.pp-bar .pp-copy svg { height:14px; width:14px; }
+.pp-bar .pp-copy { margin-left:auto; min-width:24px; color:var(--muted); gap:6px; font:12px var(--mono); padding:3px 5px; user-select:text; }
+.pp-bar .pp-copy span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.pp-bar .pp-copy svg { flex:none; height:14px; width:14px; }
 .pp-origin { padding:18px var(--pp-pad); gap:14px; min-height:76px; align-items:flex-start; }
 .pp-origin:has(.pp-receipt) { min-height:137px; }
 .pp-origin .flex { row-gap:4px; }
@@ -61,4 +64,16 @@
 }
 @media (prefers-reduced-motion:no-preference) {
   .pp-thinking::before { animation:track-spin 1s linear infinite; }
+}
+
+.pp-bar .dg-total { margin-left:0; flex:none; white-space:nowrap; }
+.pp-bar .tag + .dg-total { margin-left:auto; }
+@container (max-width:440px) {
+  .pp-bar .dg-total > span:not([data-clock]) { display:none; }
+  .pp-bar .pp-copy { gap:2px; }
+}
+@container (max-width:340px) {
+  .pp-bar { gap:5px; padding-inline:8px; }
+  .pp-bar .dg-total svg { display:none; }
+  .pp-bar .dg-total :is(b,[data-clock]) { font-size:12px; }
 }

@@ -67,7 +67,7 @@ function status(worker, trace, event) {
 }
 
 function heading(worker, trace, event) {
-  const bar = node("div", null, "pp-bar flex wrap");
+  const bar = node("div", null, "pp-bar flex");
   const [label, tone] = status(worker, trace, event);
   const badge = node("span", label, "tag " + tone);
   if (worker) badge.prepend(node("i", null, "dot"));
@@ -76,7 +76,7 @@ function heading(worker, trace, event) {
   const id = String((received ? event.message_id : worker?.trace_id || trace?.trace_id || event?.trace_id) ?? "");
   const idLabel = received ? "消息编号" : "追踪编号";
   if (id) {
-    const copy = button(received ? "#" + id.slice(-8) : id, async () => {
+    const copy = button(null, async () => {
       try {
         await navigator.clipboard.writeText(id);
         toast("已复制" + idLabel);
@@ -86,7 +86,7 @@ function heading(worker, trace, event) {
       }
     }, "bare pp-copy");
     copy.title = "复制" + idLabel + " " + id;
-    copy.append(icon("M9 9h12v12H9z M5 15H3V3h12v2"));
+    copy.append(node("span", received ? "#" + id.slice(-8) : id), icon("M9 9h12v12H9z M5 15H3V3h12v2"));
     bar.append(copy);
   }
   return bar;
