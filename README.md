@@ -1,8 +1,19 @@
 <p align="center">
-  <img src="https://static.wikia.nocookie.net/cyberpunk/images/b/b3/Arasaka_Tower_Database_CP2077.png" alt="Arasaka Tower — Night City" width="100%" />
+  <img src="assets/hero-arasaka.svg" alt="RELIC v4.0 — Arasaka Biochip Program // Engram Runtime" width="100%" />
 </p>
 
-<h1 align="center">RELIC v3.0</h1>
+<p align="center">
+  <strong>简体中文</strong> &nbsp;|&nbsp; <a href="README_EN.md">English</a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/RELIC-v4.0-ffda38?style=flat-square&labelColor=111110" alt="RELIC v4.0" />
+  <img src="https://img.shields.io/badge/Python-3.11+-9dbbff?style=flat-square&labelColor=111110" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/Mode-Pure%20Verbatim-77dfa8?style=flat-square&labelColor=111110" alt="Pure Verbatim" />
+  <img src="https://img.shields.io/badge/Ingress-Event%20Stream%20%2F%20Webhook-cfb6ff?style=flat-square&labelColor=111110" alt="Event Stream / Webhook" />
+  <img src="https://img.shields.io/badge/UI-Zero--Build%20Dark%20Console-ff8271?style=flat-square&labelColor=111110" alt="Zero-Build Console" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-c4c3ba?style=flat-square&labelColor=111110" alt="MIT License" /></a>
+</p>
 
 <p align="center">
   <strong>“守护你的灵魂。” — 荒坂「Relic」生物芯片计划</strong><br />
@@ -17,7 +28,7 @@
 >
 > *“醒醒，武士。”*
 
-在夜之城，**Relic** 是一块用来承载人类数字化意识（**Engram / 记忆体**）的实验性生物芯片；在你的本地服务器上，**Relic** 将真实历史聊天记录导入本地数据库，整理成去重短编号原话库与人物记忆档案，并在多平台会话中采用**全量语料「只挑不写」**架构——**严格只使用本人真正说过的话（及显式启用的表情包）**进行自然连发，同时将每一次收发消息与完整决策链路记录为可回放的 **Decision Trace**。
+在夜之城，**Relic** 是一块用来承载人类数字化意识（**Engram / 记忆体**）的实验性生物芯片；在你的本地服务器上，**Relic v4.0** 是一个**自托管、通道无关的纯原话记忆体运行时与实时决策控制台**——将真实历史对话导入本地库，接入任意标准事件流或 Webhook 消息通道，采用**全量语料「只挑不写」**架构：**严格只输出本人真正说过的话（及显式启用的表情包）**，永不自由编造台词，并将每一次收发消息、候选核对与路由决策实时呈现为可回放的 **Decision Trace**。
 
 每一次回应，都来自本人真实留下的原话。
 
@@ -25,67 +36,91 @@ See? I am real...
 
 ---
 
-## 核心架构（v3.0 模块化分层）
+## 为什么是 Relic v4.0？
 
-### 1. 多平台解耦与单进程多角色架构
-
-Relic v3.0 采用清晰的 8 层模块化包结构（`relic/`），将**消息平台协议**、**版本化存储**、**可插拔算法管线**与**全链路可观测性**彻底解耦：
-
-<p align="center">
-  <img src="assets/architecture.svg" alt="Relic v3.0 多平台解耦与单进程多角色架构" width="100%" />
-</p>
-
-- **包分层结构**
-  - `relic.domain`：零外部依赖的强类型领域实体、平台无关事件 `IncomingEvent`、版本化配置 Schema 与扩展协议（`PlatformDriver`、`ChatLogParser`、`RecallRoute`、`PostReranker`、`ReplySelector`）。
-  - `relic.platforms`：`PlatformRegistry` 多平台驱动注册表。内置 **`onebot_v11`**（NapCat 正向 WS + HTTP 回退 + WebUI 扫码/快登 + 跨群边界校验回溯 + SSRF 安全媒体下载）与 **`generic_webhook`**（HMAC-SHA256 / Bearer 鉴权入站 + HTTP 异步回调出站），未来接入 Telegram / Discord 等平台只需新增一个 `PlatformDriver`。
-  - `relic.providers`：热更新的 OpenAI 兼容模型网关（`OpenAICompatGateway`，内置六级降级路由与 30 分钟额度熔断）、可选的 **ACP Harness 实例池**（`AcpHarnessPool`，默认关闭，通过标准输入输出接入 ACP 进程，按群隔离持久会话）以及本地媒体/视觉缓存处理。
-  - `relic.storage`：基于 `schema_migrations` 显式版本迁移机制的职责分离存储层（`RegistryRepo`、`SettingsRepo`、`CorpusRepo`、`PersonaRepo`、`ChatStateRepo`、`ObservabilityRepo`），支持无版本号旧库自动无损平滑升级并拒绝降级。
-  - `relic.pipeline`：可插拔的离线语料解析（`ParserRegistry`）、本地/混合召回库（`RecallRouteRegistry` + `PostReranker`）与全量语料「只挑不写」在线决策管线（`DecisionCoordinator`、`CorpusCatalog`、`FullCorpusSelector`、`verifier`、`sampler`）。
-  - `relic.observability`：上下文感知结构化日志、SSE 实时事件总线 `ObservabilityHub` 与全链路追踪构建器 `TurnTraceBuilder`。
-  - `relic.runtime`：完全脱离具体 IM 协议的 `BotEngine`、`RoomState` 到达序状态机与 `BotManager`（`per-bot asyncio.Lock` + `epoch` 代际守卫 + `_reserve_lock` 发前占坑与原子记账）。
-  - `relic.web`：按领域拆分的模块化 FastAPI 路由与原生 ES Module 控制台（无构建依赖，严格遵守 CSP）。
-
-- **四层防串号与数据隔离**
-  1. **角色独立目录**：每个角色独占 `data/<bot_id>/`（`panel.db`、`state.db`、`persona_memory.md`、`stickers/`）。
-  2. **平台与账号原子绑定**：`registry.db` 的 `bot_accounts(bot_id, self_id, platform)` 在 `BEGIN IMMEDIATE` 事务中锁定角色与平台/账号的一一映射，删除重建亦不可跨平台或串号复用。
-  3. **事件级 `self_id` 强制过滤**：任何平台驱动与 `BotEngine` 均强制校验 `event.self_id == bound_self_id`。
-  4. **`(chat, mid)` 跨会话复合主键**：消息历史、媒体缓存、视觉缓存均按角色与 `(chat, mid)` 复合隔离。
+| 核心能力 | 设计承诺 |
+| :--- | :--- |
+| **只挑不写，绝不 OOC** | 去重全量原话按短编号直喂上下文，服务端执行「**编号用来找，原文用来对**」双重核对，搭配按频道四维避重与 **`6:3:1`** 抽签——编造台词直接拦截截断。 |
+| **全链路实时决策台** | 收到消息后，从上下文装配、模型思考、3 候选双重核对到拟人连发回执全程可视化；支持**观察模式零外发试跑**，上线前无风险验效果。 |
+| **双轨推理与独立看板** | 内置 OpenAI 兼容网关（六级降级链 + 30 分钟额度熔断）与可选 **ACP Harness** 持久会话池；支持按频道分别固定「判断回复 / 选择回复」两路模型与推理强度。 |
+| **事件流解耦与隐私隔离** | 面向通用消息事件流与 Webhook 设计，单进程托管多角色、四层防串号隔离、未启用白名单频道零落盘、一键**全局保险**静默，零前端构建链 `./start` 即开即用。 |
 
 ---
 
-### 2. 全量语料「只挑不写」决策与全链路 Trace 管线
+## 暗色控制台实时演示
+
+> 以下演示使用虚构角色 **强尼铁手（Johnny Ironhand）** 与 **亚当剪子（Adam Scissors）**，还原 Relic v4.0 暗色油墨工业控制台的真实交互流程。
+
+### 1. 实时追踪与「只挑不写」双重核对
+
+镜头聚焦每一次入站事件如何流经「入站上下文 → 全量挑梗 → 双重核对 & 6:3:1 抽签 → 拟人连发回执」：命中原话库的候选通过并按权重抽签，任何模型自由编造的句子都会在核对节点被即时红框拦截并截断。
 
 <p align="center">
-  <img src="assets/pipeline.svg" alt="Relic v3.0 全量语料只挑不写决策与全链路 Trace 管线" width="100%" />
+  <img src="assets/showcase-monitor-zh.svg" alt="Relic v4.0 实时追踪决策台暗色动效演示 — 强尼铁手与亚当剪子" width="100%" />
 </p>
 
-1. **离线语料导入与人物记忆提炼（`relic.pipeline.ingestion`）**
-   - `ParserRegistry` 支持 `qq_txt`、`json`、`jsonl`、`csv`/`tsv`、`lines` 及自定义注册解析器；自动区分多人对话对（`pairs`）与单人纯原话（`solo`），构建去重短编号原话库、词项倒排表 `corpus_terms` 与动态连发图谱 `burst_map`。
-   - 分层均匀抽样最多 480 条原话，Map-Reduce 归纳为结构化 `persona_memory` 并以 `0600` 原子替换镜像至 `persona_memory.md`。
-2. **到达序状态机与上下文装配（`relic.runtime`）**
-   - `RoomState` 维护单调 `arrival_seq`、`direct_seq`、`stop_seq` 与 `generation`，确保旧回溯绝不抢占新直连、叫停指令精准生效；按会话装配最近对话窗口、引用链与图片/视觉标签。
-3. **全量语料直喂与按群四维避重（`CorpusCatalog`、`prompting.py`）**
-   - 不做在线词面预筛选，直接将去重后的全量原话按稳定短编号（`1..N`）与表情包白名单（`E1..EM`）拼入**静态系统前缀**（利于前缀缓存），当轮对话与本群避重列表置于**动态用户后缀**。
-   - **按群独立四维避重**：① 对方刚说的原话；② 本群最近 30 条去重发出或 7 天内发过的文字；③ 本群最近 15 条去重发出或 2 天内发过的表情包；④ 本群并发在途尚未发完的原话与表情包。各群独立，互不阻断。
-4. **全量挑梗、编号+原文双重核对与 6:3:1 抽签（`FullCorpusSelector`、`verifier.py`、`sampler.py`）**
-   - 模型单次调用按名次产出 **3 个候选回复**（支持文字连发与最多 1 张表情包混发）。服务端执行「**编号用来找，原文用来对**」三态核对：编号匹配回填库内原句、编号错但原文唯一命中时认回原句、两者皆失配则丢弃并立即截断该候选后续句子，彻底杜绝幻觉拼接。
-   - 命中四维避重的候选整条滤除，剩余完整候选按原始名次权重 **`6:3:1`** 加权抽签（全灭时启用最长无避重开头前缀抢救）；同时保留其余合法候选作为发前并发冲突的备选队列。
-5. **六级降级链与可选 ACP Harness 接入（`OpenAICompatGateway`、`AcpHarnessPool`）**
-   - 当主模型超时、异常、返回零有效候选、试图调用工具或触发额度熔断时，自动按顺序降级：**① 常规主模型（`primary`）→ ② 快速模型（`fast`）→ ③ 备用模型（`backup`）→ ④ Relay 兼容接口（`relay`）→ ⑤ 本地字词匹配（`local_match`）→ ⑥ 随机原句（`random_original`，仅 `direct`）**，并内置按额度池隔离的 30 分钟熔断器。
-   - 在「模型与接入」的「全局默认」中配置 ACP 进程，测试连接，再分别选择「判断是否回复」和「选择回复」的模型。测试只启动临时进程。需要兼容接口时展开「API 接入」。控制台只展示已配置的实例，不扫描系统进程。
-   - 看板按角色筛选已启用的群聊。一个群共用一个 Harness，两路模型可以分别固定，未改的那一路跟随该实例的默认值。切换实例时先核对角色、群名和两路模型，确认后才生效。在 Harness 下拉菜单中选「恢复默认」可一次清除本群三项覆盖。实际实例不变时，恢复默认和单独选模型都会立即生效。
-   - ACP 默认关闭。控制台保存的配置优先于 `RELIC_ACP_*`，包括显式关闭。只向可信管理员开放控制台，测试和推理都会以服务账号的权限运行指定命令。
-6. **发前占坑、拟人混合连发与全链路可观测性（`relic.runtime`、`relic.observability`）**
-   - 外发前在 `_reserve_lock` 下再次核对 `panel.db` 精确原话与表情包白名单，并完成并发冲突占坑或自动切换备选候选；按字数拟人打字停顿逐条发送文字与表情包，被叫停或抢占即刻终止后续气泡。
-   - 控制台首次打开时跟随系统深浅色，可在侧栏底部切换外观，选择保存在当前浏览器。
-   - **实时消息与事件流（`event_logs`）**：仅对已启用白名单的会话记录入站与调度去向（未开启白名单的群零消息/零日志落盘，保护隐私）。
-   - **全链路决策图（`decision_traces`）**：按 `trace_id` 完整记录语料装配统计、六级尝试链、3 个候选的双重核对/避重/抽签明细、投递回执与各阶段耗时；在「实时追踪」中点击已发送回复即可展开交互式决策图。
-   - **回复策略与用量**：在「群聊规则」横向切换群聊。蓝点表示允许回复，红点表示禁止回复。单群回复开关、参数和模型选择自动保存，输入框在按回车或移开焦点时提交。「全局设置」确认后立即统一所有群的对应参数，保留各群开关。可用「回退」撤销刚才的参数修改，单群回退也会自动保存。
-   - 「私聊规则」管理私聊白名单。「跨群策略」管理发言时段、跨群限流、机器人防互刷和静默试跑。各栏目分别保存，切换栏目会暂存未提交的修改。
-   - 在「人物记忆」改名、补充人设或编辑长期记忆。改名和长期记忆单独生效。「语料库」负责导入、管理批次和自动收集。
-   - **全局保险** 开启后当前角色的群聊和私聊全部静默，解除前需要确认。保险不改变白名单，也不会提交其他草稿。在「实时追踪」查看近 1 小时用量，窄屏下从事件流右上角的概览打开。
-   - **返回工作位置** 刷新会恢复当前标签页的角色和页面，并按角色记住选中的群或全局设置。新标签页可沿用浏览器保存的位置。未保存的草稿不会随刷新恢复。
-   - **观察模式试跑追踪（`dry_run_in_observe`）**：默认观察模式零模型消耗；开启试跑开关后可在零外发、不污染避重的前提下实时观察模型对群聊的真实决策 Trace。
+### 2. ACP Harness 与按频道两路模型看板
+
+在一个控制台里统一调度多个角色与频道的推理引擎：为重点频道固定本地 ACP 持久会话并独立设置「判断回复 / 选择回复」模型与推理强度（Reasoning Effort），其余频道无缝沿用全局默认与六级降级链，切换即时生效。
+
+<p align="center">
+  <img src="assets/showcase-harness-zh.svg" alt="Relic v4.0 Harness 模型看板暗色动效演示 — 按频道两路模型与推理强度" width="100%" />
+</p>
+
+---
+
+## 架构方案
+
+### 1. 总体架构与模块划分
+
+Relic 采用**单进程多角色**架构，代码按单向依赖组织，整体分成四大块，底层由零外部依赖的 `relic.domain` 统一领域模型与扩展契约：
+
+<p align="center">
+  <img src="assets/architecture.svg" alt="Relic v4.0 总体架构与四大模块分层" width="100%" />
+</p>
+
+- **平台接入层（`relic.platforms`）**：将标准事件流、Generic Webhook 等不同消息通道协议归一为统一的入站事件与出站接口，接入新通道只需新增平台驱动，不改动核心逻辑。
+- **运行时与本地存储（`relic.runtime` + `relic.storage`）**：在单进程事件循环内托管多个角色，负责单群到达序调度、定时合批、限流与停机门禁；持久化全部收敛到本地 SQLite（WAL）与角色独立目录，不引入外部数据库或消息队列。
+- **决策管线与推理路由（`relic.pipeline` + `relic.providers`）**：离线构建去重原话库与人物记忆，在线执行全量语料「只挑不写」决策，并通过统一网关路由至 OpenAI 兼容 API 或可选的多 ACP Harness 进程池。
+- **可观测与控制台（`relic.observability` + `relic.web` / `relic.cli`）**：提供全链路 Decision Trace、实时 SSE 事件流与零构建链原生 Web 控制台，保持 `./start` 单命令自托管。
+
+---
+
+### 2. 核心算法：全量语料「只挑不写」
+
+Relic 不让模型自由续写人设台词，而是把「风格还原」转化为「在真实原话库中挑句」：
+
+<p align="center">
+  <img src="assets/pipeline.svg" alt="全量语料「只挑不写」核心算法链路" width="100%" />
+</p>
+
+- **离线建库**：解析多格式历史聊天记录，整理出带稳定短编号的去重原话库（`1..N`）、表情包白名单（`E1..EM`）和人物记忆档案。
+- **在线挑句与双重核对**：在线不做词面预筛选，直接将全量去重原话送入模型上下文，由模型按「编号: 原句」挑出候选。服务端对每行执行**编号 + 原文双重核对**——命中则强制回填库内精确原句，两者皆失配（编造或幻觉）则直接丢弃并截断该候选后续句子，彻底守住纯原话边界。
+- **避重、抽签与发前复核**：按频道独立执行四维避重（对方刚说、近期文字、近期表情包、并发在途），对合法候选加权抽签；外发前再在锁内做一次库内精确复核与并发占坑，随后按门禁逐条拟人连发。
+- **模型能力依赖**：这套策略把语境理解与全库挑梗完全交给大模型完成，**非常依赖主模型的长上下文理解与精准挑句能力；当角色语料较多时，建议优先选用能力更强的主模型**。
+
+---
+
+### 3. 推理架构：动静分离组装与多 Harness 路由
+
+为了兼顾全量语料的推理成本、多通道接入与线上稳定性，模型调用层围绕**动静分离**与**多 Harness 路由**展开：
+
+<p align="center">
+  <img src="assets/routing-harness.svg" alt="动静分离上下文与多 Harness 推理路由" width="100%" />
+</p>
+
+- **动静分离组装**：决策层产出统一的推理请求，将角色规则、全量原话与表情包白名单固化为带稳定指纹的**静态前缀**（利于跨频道复用前缀缓存），将本轮场景、近期对话、图片与本群避重列表放在**动态后缀**。
+- **多 ACP Harness 持久会话池**：统一推理契约同时支持 OpenAI 兼容网关与可选的 ACP Harness 进程池（默认关闭，在隔离临时空目录运行并在协议层拒绝未授权工具调用）。业务会话事实始终由本地 `state.db` 持有，按 `(频道, Harness)` 维护持久会话：同 Harness 续轮仅发增量对话与新增避重；切换 Harness 时由本地自动重放语料与近期上下文完成无感接续。
+- **轻量门控与六级降级**：主动插话可先走无语料、低成本的轻量门控判断是否值得开口；主力模型超时、报错、返回零有效候选或触发 30 分钟额度熔断时，沿 `主模型 → 快速 → 备用 → Relay → 本地字词匹配 → 随机原句（仅直连）` 顺次降级。
+
+---
+
+### 4. 工程边界与 AI 友好开发
+
+- **面向 AI 友好开发的工程组织**：仓库按四层载体管理工程上下文，降低人工与 AI 协作时的理解与维护成本——根 [AGENTS.md](AGENTS.md)（同步软链为 `CLAUDE.md`）定义仓库画像与跨层红线，模块级 `AGENTS.md` 约束单层依赖方向，`.agents/skills/` 沉淀数据库迁移、平台接入、决策管线、排障与文档同步等任务工作流，[docs/](docs/architecture/overview.md) 维护唯一事实源，并由 `python3 scripts/check_docs.py` 与测试套件自动校验链接、路径与引用规范，防止文档漂移。
+- **隔离、并发与可观测底线**：多角色共享单进程，通过「角色独立目录 + 平台/账号永久绑定 + 事件级 `self_id` 过滤 + `(chat, mid)` 复合主键」实现四层防串号，未开启白名单的频道零消息、零日志落盘；单群到达序状态机保证直连打断主动、叫停即时生效；全链路 Decision Trace 支持事后回放与观察模式零外发试跑。
+
+> 深入阅读：[架构总览](docs/architecture/overview.md) · [决策管线与可观测性](docs/architecture/pipeline-and-observability.md) · [运行时与并发](docs/architecture/runtime-and-concurrency.md) · [扩展与协议契约](docs/protocol/contracts.md)
 
 ---
 
@@ -107,7 +142,7 @@ Relic v3.0 采用清晰的 8 层模块化包结构（`relic/`），将**消息�
 ./start migrate
 
 # 命令行全量导入大体积聊天记录
-./start import <bot_id> /path/to/chat.jsonl --speaker "qq:12345678"
+./start import <bot_id> /path/to/chat.jsonl --speaker "user:12345678"
 
 # 提炼/刷新角色人物记忆档案
 ./start profile <bot_id> --samples 480

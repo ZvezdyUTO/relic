@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" role="img" aria-labelledby="title description">
+  <title id="title">RELIC v4.0 — Secure Your Soul</title>
+  <desc id="description">A tower rises against a red sun. Its foundations form the circuits of a biochip. Arasaka Biochip Program, Engram Runtime. Zero-hallucination verbatim engine. Pure verbatim, live decision trace, ACP Harness and zero-build UI.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace }
+    .pulse { stroke-dasharray: 16 384; animation: transmit 4.8s linear infinite }
+    .alternate { animation-delay: -2.4s }
+    .core { animation: breathe 3.6s ease-in-out infinite }
+    .scan { animation: sweep 10s ease-in-out infinite }
+    @keyframes transmit { from { stroke-dashoffset: 20 } to { stroke-dashoffset: -380 } }
+    @keyframes breathe { 0%, 100% { opacity: .22 } 50% { opacity: .75 } }
+    @keyframes sweep {
+      0%, 15% { transform: translateY(0); opacity: 0 }
+      30%, 65% { opacity: .13 }
+      85%, 100% { transform: translateY(326px); opacity: 0 }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .pulse, .core, .scan { animation: none }
+      .pulse, .scan { opacity: 0 }
+    }
+  </style>
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#f8f5e9" stroke-opacity=".065"/>
+      <path d="M0 0h2v2H0z" fill="#f8f5e9" opacity=".16"/>
+    </pattern>
+    <pattern id="dots" width="8" height="8" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".85" fill="#f8f5e9" opacity=".24"/>
+    </pattern>
+    <radialGradient id="chip-light">
+      <stop stop-color="#ffda38" stop-opacity=".8"/>
+      <stop offset=".45" stop-color="#ffda38" stop-opacity=".3"/>
+      <stop offset="1" stop-color="#e63946" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="disc"><circle cx="270" cy="208" r="154"/></clipPath>
+    <clipPath id="horizon">
+      <path d="M116 54h308v182H116zm0 184h308v9H116zm0 13h308v7H116zm0 13h308v5H116zm0 13h308v3H116z"/>
+    </clipPath>
+  </defs>
+
+  <path fill="#111110" d="M0 0h1280v420H0z"/>
+  <path fill="url(#grid)" d="M16 16h1248v388H16z"/>
+  <path fill="none" stroke="#41413b" d="M16.5 16.5h1247v387h-1247z"/>
+  <g fill="none" stroke="#a29f91" stroke-width="2">
+    <path d="M16 36V16h20m1208 0h20v20m0 348v20h-20M36 404H16v-20"/>
+    <path d="M35 42h14m-7-7v14m1189-7h14m-7-7v14M35 378h14m-7-7v14m1189-7h14m-7-7v14" stroke-width="1"/>
+  </g>
+  <path fill="url(#dots)" d="M56 88h88v64H56zM393 253h88v64h-88z"/>
+  <g fill="none" stroke="#605e55">
+    <circle cx="270" cy="208" r="170" stroke-dasharray="1 8"/>
+    <path d="M110 153a170 170 0 0 1 85-98m139-5a170 170 0 0 1 100 113M77 208h45m296 0h45M270 31v18M270 367v18"/>
+    <path d="M86 196v24m368-24v24m-365-9-6-6m374 6-6-6"/>
+  </g>
+
+  <!-- The sun doubles as a circular crop for the skyline and split foundations. -->
+  <g clip-path="url(#disc)">
+    <circle cx="270" cy="208" r="154" fill="#e63946" clip-path="url(#horizon)"/>
+    <path fill="#111110" d="M131 241v-38h8v-15h3v15h8v28h17v-44l17-9h22v129h160V199h20v-23h4v23h7v23h13v36h-17v26H145v-43z"/>
+    <path fill="#f8f5e9" opacity=".65" d="M133 213h4v10h-4zm251 0h4v11h-4zm20 20h2v4h-2z"/>
+  </g>
+
+  <!-- The tower’s setbacks open onto the contact pads below. -->
+  <g fill="#111110">
+    <path d="M221 99l64-37 43 20 20 160-143 32z"/>
+    <path d="M280 70V35h3v35m-11 8V50h2v28m-26 15V61h2v32m63 5V65h2v33"/>
+    <path d="M175 239l12-104 45-25 21 10 11 133zM304 232l3-113 23-11 34 18 16 132z"/>
+    <path d="M148 270l14-94 54-32 26 11 8 145zM297 303l9-141 23-12 47 26 17 110z"/>
+  </g>
+  <g fill="#f8f5e9">
+    <path d="M226 101l54-31-4 59-55 29z"/>
+    <path d="M191 138l28-16-2 23-29 17z"/>
+    <path d="M168 179l46-28-6 65-50 25z"/>
+    <path d="M222 170l53-29-3 51-55 30z"/>
+    <path d="M331 116l28 14 3 21-29-15zM332 159l40 21 3 20-41-20z"/>
+  </g>
+  <g fill="#111110">
+    <path d="M229 109l44-25-1 14-44 25zm-2 20 44-25-1 5-44 25zm-1 10 44-25-1 5-44 25z"/>
+    <path d="M173 185l6-4-7 44-6 3zm11-7 6-3-6 44-6 3zm11-6 5-3-5 44-6 3z"/>
+    <path d="M225 177l44-24-1 6-44 24zm-1 12 44-24-1 6-44 24zm-1 12 44-24-1 6-44 24z"/>
+  </g>
+  <path fill="#42423e" d="M288 71l34 15 6 54-36-16zm4 66 37 17 7 73-39-23zm44 55 40 20 6 35-41-17z"/>
+  <path fill="#111110" d="M295 82l7 3 3 36-7-3zm12 6 7 3 4 36-7-3zm-11 65 36 17v8l-36-17zm1 16 36 17 1 8-36-17zm2 16 36 17 1 8-36-17z"/>
+  <path fill="#e63946" d="M286 67l38 17 1 6-39-17zm4 60 40 19v4l-40-18zm47 56 39 21v4l-39-21z"/>
+  <path fill="#ffda38" d="M220 161l56-30v5l-56 30zm-34 5 29-17v4l-29 17zM279 33h5v5h-5z"/>
+  <path fill="#111110" d="M142 284l15-35 90-43h51l82 42 19 38-65 44H206z"/>
+  <path fill="#34342f" d="M152 271l93-50-39 38h-26l-12 12zm235 0-92-50 39 38h26l12 12z"/>
+  <g fill="none" stroke-width="2">
+    <path stroke="#777568" d="M96 287h63l17-17h33l28-28h16m191 45h-63l-17-17h-33l-28-28h-16M125 344h49l35-35h26l16-16m164 51h-49l-35-35h-26l-16-16"/>
+    <path stroke="#f8f5e9" d="M103 306h56l25-25h32l20-20h18m183 45h-56l-25-25h-32l-20-20h-18M193 354l33-33h17l20-20v-16m84 69-33-33h-17l-20-20v-16"/>
+    <g stroke="#ffda38" stroke-width="3">
+      <path d="M76 326h86l34-34h29l21-21h8"/><path d="M464 326h-86l-34-34h-29l-21-21h-8"/><path d="M270 254v-42l12-12V104"/>
+    </g>
+    <g stroke="#f8f5e9" stroke-width="3">
+      <path d="M76 326h86l34-34h29l21-21h8" class="pulse"/><path d="M464 326h-86l-34-34h-29l-21-21h-8" class="pulse alternate"/>
+      <path d="M270 254v-42l12-12V104" class="pulse alternate"/>
+    </g>
+  </g>
+  <g fill="#111110" stroke="#ffda38" stroke-width="3">
+    <circle cx="76" cy="326" r="4"/><circle cx="464" cy="326" r="4"/><circle cx="282" cy="103" r="4"/>
+  </g>
+  <g fill="#f8f5e9">
+    <path d="M97 303h7v6h-7zm339 0h7v6h-7zM189 351h7v7h-7zm155 0h7v7h-7z"/>
+  </g>
+  <g transform="translate(270 266)">
+    <path fill="#111110" stroke="#ffda38" stroke-width="2.5" d="M-24-15l9-9h30l9 9v30l-9 9h-30l-9-9z"/>
+    <path class="core" opacity=".5" fill="none" stroke="#e63946" stroke-width="4" d="M-18-12l6-6h24l6 6v24l-6 6h-24l-6-6z"/>
+    <path fill="#ffda38" d="M-12-7l5-5h19V7l-5 5h-19z"/>
+    <circle class="core" r="42" fill="url(#chip-light)" opacity=".35"/>
+    <path class="core" fill="#f8f5e9" d="M-6-6H6V6H-6z"/>
+  </g>
+  <g clip-path="url(#disc)">
+    <path class="scan" opacity="0" d="M110 48h320" stroke="#f8f5e9" stroke-width="2"/>
+  </g>
+
+  <g fill="#ffda38">
+    <path d="M530 78h6l-6 15h-6zm10 0h6l-6 15h-6zm10 0h6l-6 15h-6z"/>
+    <text class="mono" x="574" y="91" font-size="16" font-weight="600" letter-spacing="1.8">ARASAKA BIOCHIP PROGRAM // ENGRAM RUNTIME</text>
+  </g>
+  <path d="M1070 85.5h138" stroke="#68675d"/>
+  <path fill="#ffda38" d="M1201 82h7v7h-7z"/>
+
+  <!-- Custom cut lettering keeps the masthead independent of the host fonts. -->
+  <g fill="#f8f5e9" aria-label="RELIC" transform="translate(524 124)">
+    <path fill-rule="evenodd" d="M0 0h103l23 23v42l-20 20 27 43H91L66 88H37v40H0zm37 31v27h46l6-6V37l-6-6z"/>
+    <path d="M141 0h117l-13 31h-67v18h64v29h-64v19h80v31H141z"/>
+    <path d="M270 0h37v96h75l-14 32h-98z"/>
+    <path d="M391 0h38v128h-38z"/>
+    <path d="M466 0h102l-13 32h-67l-8 8v48l8 8h80v32H466l-23-23V23z"/>
+  </g>
+  <rect x="1116" y="124" width="92" height="40" rx="20" fill="#ffda38"/>
+  <text x="1162" y="152" class="mono" text-anchor="middle" font-size="23" font-weight="800" fill="#151610">v4.0</text>
+  <text x="524" y="296" fill="#f8f5e9" font-size="17" font-weight="700" letter-spacing="1.15">SECURE YOUR SOUL · ZERO-HALLUCINATION VERBATIM ENGINE</text>
+  <path stroke="#55554c" d="M524 324.5h684"/>
+  <path stroke="#e63946" stroke-width="3" d="M524 324.5h59"/>
+  <text x="524" y="357" class="mono" fill="#bbb9ac" font-size="15" letter-spacing="1.3">PURE VERBATIM · LIVE DECISION TRACE · ACP HARNESS · ZERO-BUILD UI</text>
+</svg>

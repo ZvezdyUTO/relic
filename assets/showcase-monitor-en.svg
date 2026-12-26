@@ -1,0 +1,395 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1440" height="820" viewBox="0 0 1440 820" xml:lang="en"
+     role="img" aria-labelledby="title desc" fill="#f8f5e9" font-size="14"
+     font-family='Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'>
+  <title id="title">Relic 4.0 · Live Monitor</title>
+  <desc id="desc">Johnny Ironhand checks three candidates, blocks the third for a text mismatch, and sends both original lines from the first to Afterlife Bar.</desc>
+  <style>
+    .i { fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round }
+    .mono { font-family:"Liberation Mono","Noto Sans Mono CJK SC",monospace }
+    .muted { fill:#c4c3ba }
+    .camera { transform-origin:0 0; animation:tour 12s cubic-bezier(.45,0,.2,1) infinite }
+    .verify-focus, .delivery-focus { opacity:0; animation:verify 12s ease-in-out infinite }
+    .delivery-focus { animation-name:delivery }
+    .packet { stroke:#9dbbff; stroke-width:3; stroke-dasharray:8 79; animation:flow 3s linear infinite }
+    /* Stagger one downward pulse across the three 29px connectors. */
+    .packet + .packet { animation-delay:-2s }
+    .packet + .packet + .packet { animation-delay:-1s }
+    @keyframes tour {
+      0%, 18%, 100% { transform:translate(0,0) scale(1) }
+      24%, 58% { transform:translate(-748.8px,-190px) scale(1.52) }
+      64%, 84%, 90% { transform:translate(-136.32px,-177.5px) scale(1.42) }
+    }
+    @keyframes verify {
+      0%, 18%, 64%, 100% { opacity:0 }
+      24%, 58% { opacity:1 }
+    }
+    @keyframes delivery {
+      0%, 58%, 100% { opacity:0 }
+      64%, 84%, 90% { opacity:1 }
+    }
+    @keyframes flow { to { stroke-dashoffset:-87 } }
+    @media (prefers-reduced-motion: reduce) {
+      .camera, .verify-focus, .delivery-focus, .packet { animation:none }
+      .packet { opacity:0 }
+    }
+  </style>
+  <defs>
+    <pattern id="dots" width="15" height="15" patternUnits="userSpaceOnUse">
+      <circle cx="7.5" cy="7.5" r=".93" fill="#f6eac3" fill-opacity=".14"/>
+    </pattern>
+    <linearGradient id="feed-shade" gradientUnits="userSpaceOnUse" x1="492" x2="782">
+      <stop stop-color="#080807" stop-opacity=".87"/>
+      <stop offset=".42" stop-color="#080807" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#080807" stop-opacity=".34"/>
+    </linearGradient>
+    <linearGradient id="rail-shade" gradientUnits="userSpaceOnUse" x1="96" x2="256">
+      <stop stop-color="#080807" stop-opacity=".92"/>
+      <stop offset="1" stop-color="#080807" stop-opacity=".32"/>
+    </linearGradient>
+    <clipPath id="portrait"><rect x="-17.5" y="-17.5" width="35" height="35" rx="7"/></clipPath>
+    <symbol id="chip" viewBox="0 0 40 40">
+      <path d="M11 6V2m9 4V2m9 4V2M11 38v-4m9 4v-4m9 4v-4M6 11H2m4 9H2m4 9H2m36-18h-4m4 9h-4m4 9h-4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+      <rect x="6" y="6" width="28" height="28" rx="6" fill="currentColor"/>
+      <path d="M13 29V11h10l4 4v6l-4 3 5 5h-6l-6-7h5l2-2v-3l-2-2h-4v14Z" fill="#151610"/>
+    </symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20.8 13A9 9 0 1 1 11 3.2 7.1 7.1 0 0 0 20.8 13Z"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 3.5 5.5V11q0 7 8.5 11 8.5-4 8.5-11V5.5Z"/><path d="m8 11.5 2.5 2.5 5.5-6"/></symbol>
+    <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h4l2.5-7 5 14 3-7H22"/></symbol>
+    <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-2q0-5 7-5t7 5v2M16 5a3 3 0 0 1 0 6m2 3q4 1 4 5v1"/></symbol>
+    <symbol id="talk" viewBox="0 0 24 24"><path d="M4 17a9 9 0 1 1 4 3l-6 2zM8 10h8m-8 4h5"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14Z"/></symbol>
+    <symbol id="database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8.5" ry="3"/><path d="M3.5 5v14a8.5 3 0 0 0 17 0V5M3.5 12a8.5 3 0 0 0 17 0"/></symbol>
+    <symbol id="smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 14q4 5 8 0M9 9v1m6-1v1"/></symbol>
+    <symbol id="trackRadio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4m8.4 0a6 6 0 0 0 0-8.4M5 5a10 10 0 0 0 0 14m14 0a10 10 0 0 0 0-14"/></symbol>
+    <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="sendIcon" viewBox="0 0 24 24"><path d="M21 3 3 10l8 3 3 8ZM11 13 21 3"/></symbol>
+    <symbol id="trackReceived" viewBox="0 0 24 24"><path d="M5 3h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8l-5 3V5a2 2 0 0 1 2-2Z"/></symbol>
+    <symbol id="target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="trackMoon" viewBox="0 0 24 24"><path d="M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="wordmark" fill="#f8f5e9" viewBox="0 0 109 38" role="img" aria-label="Relic">
+      <title>Relic</title>
+      <path fill-rule="evenodd" d="M1 36V2h15.6C24.8 2 30 6.3 30 13.7c0 5.1-2.6 8.7-7 10.5L31 36h-9.8l-7-10.7H9.5V36ZM9.5 9.2v9.1H16c3.5 0 5.5-1.7 5.5-4.6S19.5 9.2 16 9.2Z"/>
+      <path fill-rule="evenodd" d="M57.4 25.6H39.1c.7 3.1 3 4.9 6.6 4.9 2.7 0 4.8-.9 6.7-2.8l4.3 4.1c-2.6 3.1-6.2 4.8-11.4 4.8-8.4 0-14.1-5.5-14.1-13.4 0-7.7 5.6-13.5 13.4-13.5 8.9 0 13.7 6.5 12.8 15.9Zm-18.4-5h10.7c-.4-3-2.2-4.9-5.2-4.9-2.9 0-4.8 1.8-5.5 4.9Z"/>
+      <path d="M60.8 1h8.1v35h-8.1zM73.6 10.3h8.1V36h-8.1z"/>
+      <rect x="73.4" y=".4" width="8.5" height="7.1" rx="2.3" class="wordmark-dot" fill="#ffda38"/>
+      <path d="M108.7 15.4l-5.4 4.2c-1.5-1.9-3.1-3-5.6-3-3.4 0-5.9 2.9-5.9 6.6s2.4 6.5 6.1 6.5c2.3 0 4.1-1.1 5.7-3l5.3 4.1c-2.5 3.6-6.1 5.8-11.4 5.8-7.9 0-13.6-5.9-13.6-13.4 0-7.6 5.8-13.5 13.8-13.5 5.2 0 8.6 2 11 5.7Z"/>
+    </symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><path d="M9 9h12v12H9z M5 15H3V3h12v2"/></symbol>
+  </defs>
+
+  <g class="camera">
+    <rect width="1440" height="820" fill="#181817"/>
+    <g id="aside">
+      <rect width="256" height="820" fill="#111110"/>
+      <rect x="256" width="2" height="820" fill="#aaa99e"/>
+      <use xlink:href="#chip" x="22" y="26" width="46" height="46" color="#ffda38"/>
+      <use xlink:href="#wordmark" x="81" y="30" width="109" height="38"/>
+      <text x="20" y="111" font-weight="800">My Roles</text>
+      <text x="236" y="110" class="mono" text-anchor="end" fill="#c3c2b8" font-size="11" font-weight="600" letter-spacing="1.6">02</text>
+      <g id="roles">
+        <g class="role" aria-current="true">
+          <rect y="126" width="256" height="2" fill="#aaa99e"/>
+          <rect y="128" width="256" height="91" fill="#ffda38"/>
+          <rect y="219" width="256" height="1" fill="#151610"/>
+          <g transform="translate(41 173.5)">
+            <rect x="-20.25" y="-20.25" width="40.5" height="40.5" rx="9.25" fill="none" stroke="#2d71ba" stroke-width="1.5"/>
+            <g clip-path="url(#portrait)">
+              <rect x="-17.5" y="-17.5" width="35" height="35" fill="#9dbbff"/>
+              <path fill="#151610" d="M-18 20v-5l8-5-4-6 7 1-2-10-4-2 6-2-3-4 9 1 6-4-1 3 9 1-5 5-1 8-3 9 10 5 2 6Z"/>
+              <path fill="#f8f5e9" d="m0-7 7-1 1 5 4 5-3 1v4L6 9 1 8l-1 5-6-5 2-3-2-5 2-1 2 2Z"/>
+              <path fill="#151610" d="M-3-3H9l2 1-1 2-6 1-2-2h-5Zm5 7 7 1-1 3-3 2-5-2Z"/>
+              <path fill="#ffda38" d="m1-2 8-1-1 2-5 1Zm-16 12 11 3 4 6h-10Z"/>
+              <path fill="#f8f5e9" d="m-8-6 3-5 8-1-5 2Zm-5 17 5 2-1 1Z"/>
+            </g>
+          </g>
+          <text x="74" y="168" font-size="15" font-weight="800" fill="#151610">Johnny Ironhand</text>
+          <text x="74" y="191" font-size="12" fill="#40370f">Webhook · Online</text>
+        </g>
+        <g class="role">
+          <g transform="translate(41 266.5)">
+            <rect x="-20.25" y="-20.25" width="40.5" height="40.5" rx="9.25" fill="none" stroke="#67b5ff" stroke-width="1.5"/>
+            <g clip-path="url(#portrait)">
+              <rect x="-17.5" y="-17.5" width="35" height="35" fill="#ff8271"/>
+              <path fill="#151610" d="M-20 21v-6l12-6-4-4V-6l6-7H5l7 5v13l-5 4 13 6v6Z"/>
+              <path fill="#f8f5e9" d="M-10-6l5-5h7l-3 6-5 2h-4Zm13-4 6 4v7L5 5 2 3l3-5H0Z"/>
+              <path fill="#87877f" d="M-10 2h6l6 5-6 3-5-3Zm10 10 8-2 9 4-10 4Z"/>
+              <path fill="#ff4655" d="M-12-1H2L0 1h-11Z"/>
+              <path fill="#f8f5e9" d="m-13 13 6-2 6 5-2 2Zm20-14h4v4H7Z"/>
+              <path d="m-8 4 3 4m0-4 3 3" fill="none" stroke="#151610" stroke-width="1.2"/>
+            </g>
+          </g>
+          <text x="74" y="261" font-size="15" font-weight="800">Adam Scissors</text>
+          <text x="74" y="284" font-size="12" fill="#c3c2b8">Event Stream · Online</text>
+          <rect y="313" width="256" height="1" fill="#41413b"/>
+        </g>
+      </g>
+      <g id="newRole">
+        <use class="i" xlink:href="#plus" x="86" y="330" width="18" height="18" color="#f8f5e9"/>
+        <text x="140.5" y="343.5" text-anchor="middle" font-size="13" font-weight="750">New Role</text>
+        <rect y="363.5" width="256" height="1.5" fill="#aaa99e"/>
+      </g>
+      <rect transform="translate(.5 365)" width="255.5" height="363" fill="url(#dots)"/>
+      <g class="railfoot">
+        <rect y="728" width="256" height="1.5" fill="#aaa99e"/>
+        <use class="i" xlink:href="#sliders" x="21" y="747" width="17" height="17" color="#f8f5e9"/>
+        <text x="48" y="760" font-size="13" font-weight="700">Models &amp; Harness</text>
+        <circle cx="231.5" cy="755.5" r="4" fill="#77dfa8" stroke="#151610"/>
+        <g class="mono" font-size="11" fill="#c3c2b8">
+          <text x="18" y="796">RELIC 4.0</text>
+          <use class="i" xlink:href="#moon" x="111" y="783.5" width="17" height="17" color="#f8f5e9"/>
+          <circle cx="165" cy="792" r="4" fill="#77dfa8" stroke="#151610"/>
+          <text x="238" y="796" text-anchor="end">Connected</text>
+        </g>
+      </g>
+    </g>
+
+    <g id="header">
+      <text x="280" y="35" font-size="24" font-weight="800" letter-spacing="-.5">Johnny Ironhand</text>
+      <text id="identity" x="280" y="63" class="muted" font-size="13">Webhook · channel:afterlife</text>
+      <g id="roleActions" font-size="13" transform="translate(1201 21)">
+        <circle cx="-161" cy="18.5" r="3.5" fill="#77dfa8"/>
+        <text x="-56" y="23" text-anchor="end" class="muted" font-weight="500">Webhook Online</text>
+        <use class="i" xlink:href="#chevron" x="-44" y="11.5" width="14" height="14" color="#c4c3ba"/>
+        <path d="M-12.5 2v33" stroke="#41413b"/>
+        <g id="replySafety" role="switch" aria-checked="false">
+          <rect x=".75" y=".75" width="215.5" height="35.5" rx="3" fill="none" stroke="#aaa99e" stroke-width="1.5"/>
+          <use class="i" xlink:href="#shield" x="12.5" y="10" width="17" height="17" color="#c4c3ba"/>
+          <text x="37.5" y="23" font-weight="550">Global Safety</text>
+          <text x="167" y="23" text-anchor="end" class="muted" font-size="12">OFF</text>
+          <g transform="translate(175.5 10)">
+            <path d="M8.5 0h12a8.5 8.5 0 0 1 0 17h-12a8.5 8.5 0 0 1 0-17" fill="#a3a39b"/>
+            <circle cx="8.5" cy="8.5" r="5.5" fill="#1d1d1b"/>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g class="role-nav">
+      <g class="tabs" font-weight="550" fill="#c4c3ba">
+        <g transform="translate(280 79)" aria-current="true" fill="#151610" font-weight="750">
+          <rect y="8.55" width="116.5" height="28.35" fill="#ffda38"/>
+          <use class="i" xlink:href="#pulse" x="4" y="14" width="17" height="17" color="#151610"/>
+          <text x="29" y="27.5">Live Monitor</text>
+        </g>
+        <g transform="translate(424.5 79)">
+          <use class="i" xlink:href="#people" x="4" y="14" width="17" height="17" color="#c4c3ba"/>
+          <text x="29" y="27.5">Room Rules</text>
+        </g>
+        <g transform="translate(567.3 79)">
+          <use class="i" xlink:href="#talk" x="4" y="14" width="17" height="17" color="#c4c3ba"/>
+          <text x="29" y="27.5">DM Rules</text>
+        </g>
+        <g transform="translate(692.2 79)">
+          <use class="i" xlink:href="#sliders" x="4" y="14" width="17" height="17" color="#c4c3ba"/>
+          <text x="29" y="27.5">Cross-Room</text>
+        </g>
+        <g transform="translate(837.3 79)">
+          <use class="i" xlink:href="#book" x="4" y="14" width="17" height="17" color="#c4c3ba"/>
+          <text x="29" y="27.5">Persona</text>
+        </g>
+        <g transform="translate(953.7 79)">
+          <use class="i" xlink:href="#database" x="4" y="14" width="17" height="17" color="#c4c3ba"/>
+          <text x="29" y="27.5">Corpus</text>
+        </g>
+        <g transform="translate(1063.8 79)">
+          <use class="i" xlink:href="#smile" x="4" y="14" width="17" height="17" color="#c4c3ba"/>
+          <text x="29" y="27.5">Stickers</text>
+        </g>
+        <g transform="translate(1179.3 79)">
+          <use class="i" xlink:href="#talk" x="4" y="14" width="17" height="17" color="#c4c3ba"/>
+          <text x="29" y="27.5">Sandbox</text>
+        </g>
+      </g>
+      <g id="policyStatus" font-size="12.5" font-weight="600">
+        <text x="1395" y="106" text-anchor="end"><tspan class="muted">1h Usage</tspan><tspan dx="7">12/60</tspan></text>
+        <use class="i" xlink:href="#chevron" x="1405" y="94" width="14" height="14" color="#c4c3ba"/>
+      </g>
+      <path d="M258 125H1440" stroke="#aaa99e" stroke-width="2"/>
+    </g>
+
+    <g id="monitor">
+      <g class="track-feed">
+        <g class="track-toolbar">
+          <use class="i" xlink:href="#trackRadio" x="280" y="143" width="20" height="20" color="#f8f5e9"/>
+          <text x="310" y="159" font-size="17" font-weight="800" letter-spacing="-.25">Event Stream</text>
+          <text x="726" y="157" text-anchor="end" font-size="12" fill="#c4c3ba">Received <tspan font-weight="550" fill="#f8f5e9">128</tspan> · Sent <tspan font-weight="550" fill="#f8f5e9">42</tspan></text>
+          <path d="M745 153h.1m5.9 0h.1m5.9 0h.1" stroke="#c4c3ba" stroke-width="2.6" stroke-linecap="round"/>
+        </g>
+        <g class="monitor-filters" font-size="13">
+          <g fill="#1d1d1b" stroke="#aaa99e">
+            <rect x="280.5" y="180.5" width="259" height="34" rx="2"/>
+            <rect x="548.5" y="180.5" width="101" height="34" rx="2"/>
+            <rect x="658.5" y="180.5" width="101" height="34" rx="2"/>
+          </g>
+          <use class="i" xlink:href="#searchIcon" x="291" y="190" width="16" height="16" color="#a3a39b"/>
+          <text x="314" y="202" fill="#a3a39b">Search nickname or message</text>
+          <text x="557" y="202" font-weight="650">All Rooms</text>
+          <use class="i" xlink:href="#chevron" x="628" y="190" width="15" height="15" color="#f8f5e9"/>
+          <text x="667" y="202" font-weight="650">All Events</text>
+          <use class="i" xlink:href="#chevron" x="738" y="190" width="15" height="15" color="#f8f5e9"/>
+          <path d="M258 229.5H782" stroke="#aaa99e"/>
+        </g>
+        <g id="eventList">
+          <g class="track-row" data-kind="sent" aria-pressed="true" fill="#151610">
+            <rect x="258" y="230" width="524" height="79" fill="#ffda38"/>
+            <circle cx="297" cy="269" r="17" fill="#151610"/>
+            <use class="i" xlink:href="#sendIcon" x="288" y="260" width="18" height="18" color="#ffda38"/>
+            <text x="327" y="252"><tspan font-size="12" fill="#151610">SENT</tspan> · <tspan font-weight="650">Afterlife Bar</tspan></text>
+            <text class="mono" x="760" y="252" text-anchor="end" font-size="12" fill="#151610">23:41:09</text>
+            <text x="327" y="274" fill="#151610">Johnny Ironhand: Huh. Guess you just figured out what it takes</text>
+            <text x="327" y="293" fill="#151610">to become a legend... / Grab your iron. Let's mobilize.</text>
+            <path d="M258 308.5H782" stroke="#41413b"/>
+          </g>
+          <g class="track-row" data-kind="received" fill="#f8f5e9">
+            <use class="i" xlink:href="#trackReceived" x="288" y="339" width="18" height="18" color="#9dbbff"/>
+            <text x="327" y="331"><tspan font-size="12" fill="#9dbbff">RECV</tspan> · <tspan font-weight="650">Afterlife Bar</tspan></text>
+            <text class="mono" x="760" y="331" text-anchor="end" font-size="12" fill="#c4c3ba">23:41:08</text>
+            <text x="327" y="353" fill="#c4c3ba">V: If I gotta die, rather fall into my grave gun in hand and on</text>
+            <text x="327" y="372" fill="#c4c3ba">fire — and not drag anyone down with me.</text>
+            <path d="M258 387.5H782" stroke="#41413b"/>
+          </g>
+          <g class="track-row" data-kind="observe" fill="#f8f5e9">
+            <use class="i" xlink:href="#target" x="288" y="418" width="18" height="18" color="#cfb6ff"/>
+            <text x="327" y="419"><tspan font-size="12" fill="#cfb6ff">DRY-RUN</tspan> · <tspan font-weight="650">Pacifica Intel</tspan></text>
+            <text class="mono" x="760" y="419" text-anchor="end" font-size="12" fill="#c4c3ba">23:39:14</text>
+            <text x="327" y="445" fill="#c4c3ba">Observe mode zero-send · Trace archived</text>
+            <path d="M258 466.5H782" stroke="#41413b"/>
+          </g>
+          <g class="track-row" data-kind="silent" fill="#f8f5e9">
+            <use class="i" xlink:href="#trackMoon" x="288" y="497" width="18" height="18" color="#c4c3ba"/>
+            <text x="327" y="498"><tspan font-size="12" fill="#c4c3ba">SILENT</tspan> · <tspan font-weight="650">Arasaka Security</tspan></text>
+            <text class="mono" x="760" y="498" text-anchor="end" font-size="12" fill="#c4c3ba">23:36:52</text>
+            <text x="327" y="524" fill="#c4c3ba">No direct trigger · Cooldown active</text>
+            <path d="M258 545.5H782" stroke="#41413b"/>
+          </g>
+        </g>
+      </g>
+
+      <g id="monitorDetail">
+        <rect x="782" y="126" width="1.5" height="694" fill="#aaa99e"/>
+        <g class="pp-bar">
+          <rect x="805" y="140" width="68" height="25" rx="2" fill="#222c26"/>
+          <path d="m814 152 3 3 6-6" stroke="#77dfa8" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          <text x="830" y="157" font-size="12" font-weight="700" fill="#77dfa8">SENT</text>
+          <text x="888" y="157" class="mono muted" font-size="12">trace_0x7f4a</text>
+          <use class="i" xlink:href="#copy" x="980" y="145.5" width="14" height="14" color="#c4c3ba"/>
+          <use class="i" xlink:href="#clock" x="1342" y="144.5" width="16" height="16" color="#c4c3ba"/>
+          <text x="1418" y="158" class="mono" text-anchor="end" font-size="15" font-weight="700">412 ms</text>
+          <path d="M783.5 179.5H1440" stroke="#41413b"/>
+        </g>
+        <g class="dg-body">
+          <g class="dg-path">
+            <rect x="783.5" y="180" width="310.5" height="640" fill="#22221f"/>
+            <rect x="783.5" y="180" width="310.5" height="640" fill="url(#dots)"/>
+            <path d="M1093.5 180V820" stroke="#41413b"/>
+            <g class="dg-wire" fill="none" stroke="#87877f" stroke-width="1.5">
+              <path d="M938 398v26m-3.25-4 3.25 4 3.25-4M938 485v26m-3.25-4 3.25 4 3.25-4M938 572v26m-3.25-4 3.25 4 3.25-4"/>
+              <path class="packet" d="M938 398v29"/>
+              <path class="packet" d="M938 485v29"/>
+              <path class="packet" d="M938 572v29"/>
+            </g>
+            <g class="dg-node" data-step="context" aria-pressed="false" transform="translate(808 340)" fill="#f8f5e9">
+              <rect x=".5" y=".5" width="259" height="57" rx="2" stroke="#87877f" fill="#1d1d1b"/>
+              <path d="M1.5 1v56" stroke="#9dbbff" stroke-width="3"/>
+              <use class="i" xlink:href="#trackReceived" x="15" y="10" width="16" height="16" color="#9dbbff"/>
+              <text x="39" y="23" font-weight="750">Context Assembly</text>
+              <text x="15" y="45" font-size="12.5" font-weight="400">Window 12 · Dedup 30</text>
+            </g>
+            <g class="dg-node" data-step="select" aria-pressed="false" transform="translate(808 427)" fill="#f8f5e9">
+              <rect x=".5" y=".5" width="259" height="57" rx="2" stroke="#87877f" fill="#1d1d1b"/>
+              <path d="M1.5 1v56" stroke="#9dbbff" stroke-width="3"/>
+              <use xlink:href="#chip" x="15" y="10" width="16" height="16" color="#9dbbff"/>
+              <text x="39" y="23" font-weight="750">Full-Corpus Select</text>
+              <text x="15" y="45" font-size="12.5" font-weight="400">ACP · 3 candidates</text>
+            </g>
+            <g class="dg-node" data-step="verify" aria-pressed="true" transform="translate(808 514)" fill="#151610">
+              <rect x=".875" y=".875" width="258.25" height="56.25" rx="2" stroke="#151610" stroke-width="1.75" fill="#ffda38"/>
+              <use class="i" xlink:href="#shield" x="15" y="10" width="16" height="16" color="#151610"/>
+              <text x="39" y="23" font-weight="750">Dual Verify &amp; 6:3:1</text>
+              <text x="15" y="45" font-size="12.5" font-weight="600">2 passed · 1 blocked</text>
+            </g>
+            <g class="dg-node" data-step="delivery" aria-pressed="false" transform="translate(808 601)" fill="#f8f5e9">
+              <rect x=".5" y=".5" width="259" height="57" rx="2" stroke="#87877f" fill="#1d1d1b"/>
+              <path d="M1.5 1v56" stroke="#77dfa8" stroke-width="3"/>
+              <use class="i" xlink:href="#sendIcon" x="15" y="10" width="16" height="16" color="#77dfa8"/>
+              <text x="39" y="23" font-weight="750">Delivery Receipt</text>
+              <text x="15" y="45" font-size="12.5" font-weight="400">2/2 delivered · 412ms</text>
+            </g>
+          </g>
+          <g class="dg-pane">
+            <g class="dg-inspect">
+              <text x="1114" y="215" class="mono muted" font-size="12">STEP 03 / 04</text>
+              <g stroke="#41413b" fill="none">
+                <rect x="1358.5" y="197.5" width="26" height="26" rx="2"/>
+                <rect x="1393.5" y="197.5" width="26" height="26" rx="2"/>
+              </g>
+              <path d="M1373.5 206.75l-3.75 3.75 3.75 3.75M1404.5 206.75l3.75 3.75-3.75 3.75" fill="none" stroke="#f8f5e9" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/>
+            </g>
+            <text x="1114" y="251" font-size="19" font-weight="800">Dual Verification</text>
+            <g class="dg-note">
+              <path d="M1115.5 265v35" stroke="#9dbbff" stroke-width="3"/>
+              <text x="1128" y="287" font-size="13">Match by ID, verify exact text</text>
+            </g>
+            <g class="dg-candidate" transform="translate(1114 316)" font-size="13">
+              <rect x=".5" y=".5" width="305" height="109" rx="2" fill="#1d1d1b" stroke="#77dfa8"/>
+              <g font-weight="700" font-size="12">
+                <text x="13" y="23">#1 · Weight 6</text>
+                <path transform="translate(232 13.5)" d="M0 5l3.25 3.25L10 1.5" stroke="#77dfa8" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                <text x="293" y="23" text-anchor="end" fill="#77dfa8">PICKED</text>
+              </g>
+              <text x="13" y="48" class="mono muted" font-size="12">[042]</text>
+              <text x="57" y="48">Huh. Guess you just figured out</text>
+              <text x="57" y="66">what it takes to become a legend...</text>
+              <text x="13" y="92" class="mono muted" font-size="12">[108]</text>
+              <text x="57" y="92">Grab your iron. Let's mobilize.</text>
+            </g>
+            <g class="dg-candidate" transform="translate(1114 440)" font-size="13">
+              <rect x=".5" y=".5" width="305" height="85" rx="2" fill="#1d1d1b" stroke="#41413b"/>
+              <g font-weight="700" font-size="12">
+                <text x="13" y="23">#2 · Weight 3</text>
+                <path transform="translate(226 13.5)" d="M0 5l3.25 3.25L10 1.5" stroke="#c4c3ba" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                <text x="293" y="23" text-anchor="end" fill="#c4c3ba">BACKUP</text>
+              </g>
+              <text x="13" y="49" class="mono muted" font-size="12">[215]</text>
+              <text x="57" y="49">Wake up, samurai. We have a</text>
+              <text x="57" y="71">city to burn.</text>
+            </g>
+            <g class="dg-candidate" transform="translate(1114 540)" font-size="13">
+              <rect x=".5" y=".5" width="305" height="107" rx="2" fill="#1d1d1b" stroke="#ff8271"/>
+              <g font-weight="700" font-size="12">
+                <text x="13" y="23">#3 · Weight 1</text>
+                <path transform="translate(219 13.5)" d="M1 1l8 8M1 9l8-8" stroke="#ff8271" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                <text x="293" y="23" text-anchor="end" fill="#ff8271">BLOCKED</text>
+              </g>
+              <text x="13" y="49" class="mono muted" font-size="12">[999]</text>
+              <text x="57" y="49">Maybe we should grab tea instead.</text>
+              <text x="13" y="87" font-size="12" fill="#ff8271">Mismatch · Cut</text>
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+
+    <g class="verify-focus">
+      <rect width="782" height="820" fill="url(#feed-shade)"/>
+      <g fill="none" stroke-width="2">
+        <path stroke="#ffda38" d="M803 521v-12h12 M1061 509h12v12 M1073 565v12h-12 M815 577h-12v-12"/>
+        <path stroke="#77dfa8" d="M1109 323v-12h12 M1413 311h12v12 M1425 419v12h-12 M1121 431h-12v-12"/>
+        <path stroke="#ff8271" d="M1109 547v-12h12 M1413 535h12v12 M1425 641v12h-12 M1121 653h-12v-12"/>
+      </g>
+    </g>
+    <g class="delivery-focus">
+      <rect width="256" height="820" fill="url(#rail-shade)"/>
+      <path fill="#080807" fill-opacity=".48" fill-rule="evenodd" d="M0 0H1440V820H0Z M258 230H782V309H258Z M808 601H1068V659H808Z"/>
+      <g fill="none" stroke-width="2">
+        <path stroke="#ffda38" d="M253 237v-12h12 M775 225h12v12 M787 302v12h-12 M265 314h-12v-12"/>
+        <path stroke="#77dfa8" d="M803 608v-12h12 M1061 596h12v12 M1073 652v12h-12 M815 664h-12v-12"/>
+      </g>
+    </g>
+  </g>
+  <rect x=".75" y=".75" width="1438.5" height="818.5" stroke="#41413b" stroke-width="1.5" fill="none"/>
+</svg>
