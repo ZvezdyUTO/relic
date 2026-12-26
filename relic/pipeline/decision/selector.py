@@ -399,6 +399,16 @@ class FullCorpusSelector:
         attempted_model = False
 
         if not ctx.direct and has_model and hasattr(self.gateway, "check_proactive_worthwhile"):
+            gate_spec = (
+                self.gateway.proactive_gate_spec()
+                if hasattr(self.gateway, "proactive_gate_spec")
+                else None
+            )
+            if gate_spec is not None and on_progress is not None:
+                try:
+                    on_progress(str(gate_spec.get("model") or ""), "主动插话门控判断中…")
+                except Exception:
+                    pass
             worthwhile, gate_info = await self.gateway.check_proactive_worthwhile(
                 conversation_block=format_conversation_block(ctx),
                 bot_name=ctx.bot_name,
