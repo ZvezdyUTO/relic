@@ -195,7 +195,7 @@
   #rules .room-bar {
     grid-area: 1 / 2 / 3 / 3;
     position: sticky;
-    top: var(--rules-top, 126px);
+    top: var(--rules-header, 79px);
     align-self: start;
     height: calc(100dvh - var(--rules-top, 126px));
     display: grid;

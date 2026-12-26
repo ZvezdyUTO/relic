@@ -262,11 +262,14 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
     }
   }, { capture: true, signal });
   const header = document.querySelector("main header");
+  const nav = document.querySelector(".role-nav");
   const resize = new ResizeObserver(() => {
-    $("rules").style.setProperty("--rules-top", header.offsetHeight + "px");
+    $("rules").style.setProperty("--rules-header", header.offsetHeight + "px");
+    $("rules").style.setProperty("--rules-top", (header.offsetHeight + nav.offsetHeight) + "px");
     reveal();
   });
   resize.observe(header);
+  resize.observe(nav);
   resize.observe(tabs);
   signal.addEventListener("abort", () => {
     resize.disconnect();
