@@ -53,7 +53,7 @@
 - **角色改名**：人物记忆页通过 `PUT /api/bots/{bot_id}/name` 提交新名称 `name` 和原名 `original`。原名不匹配返回 HTTP 409。成功后更新运行中的点名识别，不重连平台，不修改账号、凭据或规则草稿。
 - **人物记忆编辑**：`PUT /api/bots/{bot_id}/persona-memory` 新建或编辑当前角色的结构化画像。请求须同时提供五项编辑内容和读取时的完整画像 `original`，首次新建也要提供原始空画像。数据库写事务内对比全部原始字段，防止同秒更新被覆盖。原始画像已变更或该角色正在提炼时返回 HTTP 409，客户端应保留草稿。手工编辑保留上次提炼的来源信息，不修改语料和角色设置版本。
 - **SSE 实时流**：`/api/bots/{bot_id}/stream` 通过 `BotLiveBus` 推送 JSON 事件帧与周期心跳。订阅队列满时丢弃最旧事件（有损实时通知）。普通暂停与重启复用已有 `BotLiveBus`，不关闭旧连接；删除角色调用 `obs_hub.remove()` 投递 `None` 哨兵关闭订阅；`stop_all()` 当前不显式关闭所有 bus。
-- **待打包与批次事件**。SSE 的 `pending` 帧携带顶层 `pending_rooms` 全量快照，客户端收到后整体替换，按 `trigger_at` 的 Unix 秒时间戳倒计时，重连后以 `snapshot.runtime` 为准。`events?kind=batch` 可按 `trace_id` 关联同一轮决策。批次事件与入站事件都不能当成发送结果。
+- **待打包与批次事件**。SSE 的 `pending` 帧携带顶层 `pending_rooms` 全量快照，客户端收到后整体替换，按 `trigger_at` 的 Unix 秒时间戳倒计时，重连后以 `snapshot.runtime` 为准。每条 `received` 表示一次收件，普通消息的 `detail.batch_count` 只代表入队时的序号。每个 `batch` 表示一轮打包，`detail.count` 记录本包总数。存在 Trace 时可按 `trace_id` 关联，`active_workers[].batch`、`stage` 帧中的 `batch` 和 `stages.batch` 使用同一份批次信息。前置策略拦截已取出的定时包时，`skipped=true` 并附带原因，可能没有 Trace。实际发送以 `sent` 事件及投递回执为准。
 - **进度与完成记录**：`stage`、`stage_clear` 的 `trace_id` 和阶段数据位于帧顶层。按角色与追踪编号更新活动任务，重连时以 `snapshot` 的 `runtime.active_workers` 为准。`stage_clear` 仅表示任务退出活动列表，可能早于终态写入。收到 `trace` 或事件通知后，通过该角色的 `/traces/{trace_id}` 读取完整记录，不能从清除事件推断发送成功。
 - **控制台媒体**：活动任务可携带触发者与消息编号。事件与追踪详情通过角色库内的会话和消息编号判断是否有图片，摘要截断不影响识别。仅 OneBot 角色可通过控制台鉴权接口按需获取头像与消息图片。用户头像查询只向 QQ 头像服务提供数字账号。群头像查询仅允许当前角色已知的数字群号，未保存且未同步的群不可查询。消息预览只读取指定会话、消息和附件序号对应的已存引用，失效时可向当前连接重新查询同一消息。下载遵循平台媒体来源限制，响应为静态 JPEG 预览，原始链接和凭据不返回浏览器。
 - **可选进度信号**：活动任务的 `progress` 与完成记录的 `stages.progress` 都按时间顺序排列，`at_ms` 是从本轮起点算起的毫秒数。模型每次尝试独立计数。只有接入端实际报告输出时才有首段时间与流式字数，历史记录可能没有进度数据。

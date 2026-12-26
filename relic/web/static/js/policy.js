@@ -1,6 +1,11 @@
 import { node } from "./dom.js";
 
 const reasons = new Map(Object.entries({
+  proactive_burst_limit: "短时间内主动回复次数已达上限",
+  proactive_cooldown: "距离上次主动插话的间隔不足",
+  entered_quiet_hours: "当前不在主动插话时段内",
+  already_answered: "已回复过这条消息",
+  proactive_quota_or_quiet_hours: "未满足主动插话的时段、间隔或次数限制",
   direct_prob_skip: "未命中被 @ 回复概率",
   hourly_chat_turns: "本群回复轮数已达上限",
   hourly_proactive_turns: "本群主动插话已达上限",

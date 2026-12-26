@@ -127,6 +127,7 @@ class TurnTraceBuilder:
                 started_at=self.trace.started_at,
                 progress=self._progress,
                 catalog_count=self.trace.stages["catalog"].get("included_count"),
+                batch=self.trace.stages.get("batch"),
             )
 
     def selection_progress(self, model: str, detail: str) -> None:

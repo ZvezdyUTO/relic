@@ -102,6 +102,7 @@ class BotLiveBus:
         started_at: float | None = None,
         progress: list[dict[str, Any]] | None = None,
         catalog_count: int | None = None,
+        batch: dict[str, Any] | None = None,
     ) -> None:
         now = time.time()
         with self._lock:
@@ -126,6 +127,8 @@ class BotLiveBus:
                 "updated_at": now,
                 "elapsed_sec": round(max(0.0, now - float(started)), 2),
             }
+            if batch is not None:
+                entry["batch"] = batch
             self._active_stages[trace_id] = entry
         self.emit("stage", entry)
 

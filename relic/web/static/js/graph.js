@@ -144,16 +144,25 @@ function legacyStages({ plan, recall, select, critic }) {
 export function batchInfo(batch) {
   const messages = Array.isArray(batch.messages) ? batch.messages : [];
   const size = batch.count ?? messages.length;
-  const trigger = batch.trigger === "direct" ? "被 @ / 引用" : "定时打包";
+  const trigger = batch.trigger === "direct" ? "被 @ 或引用触发"
+    : batch.trigger === "proactive" ? "定时触发" : "未记录触发方式";
   const reset = batch.watermark_reset === false ? "未重置" : batch.watermark_ts ? date(batch.watermark_ts) : null;
+  const context = batch.context_count == null ? "" : join([
+    "近期上下文 " + batch.context_count + " 条",
+    batch.context_batch_count == null ? "本包命中数未知" : "其中本包 " + batch.context_batch_count + " 条",
+  ]);
+  const preview = size > messages.length && messages.length ? `仅展示最后 ${messages.length} 条` : "";
   return {
-    subtitle: `${trigger} · ${size} 条`, messages,
+    size, trigger, context, messages, preview,
+    subtitle: `入包 ${size} 条 · ${trigger}`,
     fields: {
-      已攒: batch.buffered_count != null && batch.buffered_count !== size ? batch.buffered_count + " 条" : null,
+      入包消息: size + " 条", 触发方式: trigger,
+      判断结果: batch.skipped ? join(["打包后跳过", reasonLabel(batch.reason)]) : null,
+      其中普通消息: batch.buffered_count == null ? null : batch.buffered_count + " 条",
+      上下文构成: context,
       主动间隔: batch.interval_sec == null ? null : batch.interval_sec ? batch.interval_sec + " 秒" : "关闭",
       打包窗口: batch.window_sec == null ? null : batch.window_sec + " 秒",
-      水位重置时间: reset,
-      消息预览: size > messages.length && messages.length ? `仅展示最后 ${messages.length} 条` : null,
+      水位重置时间: reset, 消息预览: preview,
     },
   };
 }
@@ -177,8 +186,8 @@ function describe(t) {
   if (present(s.batch)) {
     const { subtitle, fields, messages } = batchInfo(s.batch);
     rows.unshift([{
-      title: "打包发送", data: s.batch, subtitle,
-      fields: { 触发方式与条数: subtitle, ...fields, 消息列表: messages },
+      title: "打包判断", data: s.batch, subtitle,
+      fields: { ...fields, 本包消息列表: messages },
     }]);
   }
   if (present(s.policy)) rows.push([policyStage(s.policy)]);

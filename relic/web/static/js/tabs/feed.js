@@ -1,12 +1,8 @@
 import { botApi, current } from "../api.js";
 import { $, button, date, icon, node, timeShort } from "../dom.js";
-import { reasonLabel, selectionFailure } from "../policy.js";
+import { describeEvent, isOutcome, relatedDecision } from "../monitor-events.js";
 import { renderProgress, tickProgress } from "./progress.js";
 
-const labels = {
-  received: "收到消息", mention: "被提及", batch: "打包发送", sent: "已发送", observe: "观察试跑",
-  silent: "静默", collect: "自动收录", platform: "平台状态", skip: "跳过", config: "配置", error: "异常",
-};
 const icons = {
   received: "trackReceived", sent: "sendIcon", working: "trackLoader", observe: "target", error: "shield",
   config: "sliders", collect: "book", skip: "clock", platform: "cable",
@@ -16,8 +12,6 @@ const stages = {
   queued: "排队中", preparing: "准备语料", vision: "识图中", selecting: "推理中",
   verifying: "核对原话", sending: "发送中",
 };
-const isOutcome = e => e.trace_id && e.kind !== "received" && e.kind !== "batch";
-
 function row(kind, room, label, summary, stamp, during) {
   const el = node("button", null, "track-row");
   el.type = "button";
@@ -35,15 +29,14 @@ function row(kind, room, label, summary, stamp, during) {
 }
 
 function eventRow(s, ev) {
-  const d = ev.detail || {};
-  const failure = ev.kind === "silent" && selectionFailure(d);
-  const mention = ev.kind === "received" && d.direct && !ev.chat_key?.startsWith("private:");
-  const kind = failure ? "error" : mention ? "mention" : ev.kind;
-  const label = failure ? "选句失败" : d.partial ? "部分发送" : labels[kind] || kind;
-  const summary = ev.kind === "sent" && d.bubbles?.length ? d.bubbles.join(" / ")
-    : failure || ev.summary || reasonLabel(d.reason);
-  const el = row(kind, ev.chat_name || ev.chat_key, label, summary, timeShort(ev.created_at), d.during_trace_ids?.length);
+  const { kind, label, summary } = describeEvent(ev);
+  const el = row(kind, ev.chat_name || ev.chat_key, label, summary, timeShort(ev.created_at),
+    ev.detail?.during_trace_ids?.length);
   el.dataset.eventId = ev.id;
+  if (kind === "batch") {
+    if (ev.trace_id) el.dataset.batchId = ev.trace_id;
+    if (ev.detail?.skipped) el.classList.add("batch-skipped");
+  }
   el.onclick = () => choose(s, { event: ev });
   return el;
 }
@@ -51,13 +44,18 @@ function eventRow(s, ev) {
 function matches(worker) {
   const chat = $("monitorChat").value;
   const q = $("eventSearch").value.trim().toLowerCase();
-  return !$("eventKind").value && (!chat || worker.chat_key === chat) && (!q ||
+  const kind = $("eventKind").value;
+  const batch = worker.batch || (worker.pending_count && !worker.chat_key?.startsWith("private:"));
+  return (!kind || (kind === "batch" && batch)) && (!chat || worker.chat_key === chat) && (!q ||
     [worker.chat_name, worker.chat_key, worker.trigger_speaker, worker.trigger_text, worker.preview]
       .some(v => v?.toLowerCase().includes(q)));
 }
 
 function markSelection(s) {
+  const active = new Set(s.visibleWorkers?.map(w => w.trace_id));
   for (const el of document.querySelectorAll("#monitor .track-row")) {
+    // While a batch is running, its live card already represents this decision.
+    if (el.dataset.batchId) el.hidden = active.has(el.dataset.batchId);
     const selected = el.dataset.traceId ? el.dataset.traceId === s.selection?.worker?.trace_id
       : el.dataset.eventId === String(s.selection?.event?.id);
     if (el.getAttribute("aria-pressed") !== String(selected)) el.setAttribute("aria-pressed", String(selected));
@@ -71,18 +69,28 @@ function choose(s, target) {
   if (matchMedia("(max-width: 760px)").matches) $("monitorDetail").scrollIntoView({ block: "start" });
 }
 
+function relation(s, event) {
+  return relatedDecision(event, s.events || [], s.runtime?.active_workers || []);
+}
+
 function show(s, { worker, event, traceId = event?.trace_id }) {
+  if (event?.kind === "received") traceId = null;
   const panel = $("monitorDetail");
   const prev = s.selection;
   const same = worker && worker.trace_id === prev?.worker?.trace_id && event === prev.event;
   if (same && prev.worker === worker) return;
-  const selection = s.selection = { worker, event, traceId };
+  const relatedBatch = relation(s, event);
+  const selection = s.selection = { worker, event, traceId, relatedBatch };
   if (!same) panel.scrollTop = 0;
   const onRelated = id => {
-    const related = s.events?.find(e => e.trace_id === id && isOutcome(e));
+    if (!id && relatedBatch?.id) return choose(s, { event: relatedBatch });
+    const related = s.events?.find(e => e.trace_id === id && e.kind === "batch")
+      || s.events?.find(e => e.trace_id === id && isOutcome(e));
     choose(s, { traceId: id, event: related });
   };
-  const paint = trace => panel.replaceChildren(renderProgress({ session: s, worker, event, trace, onRelated }));
+  const paint = trace => panel.replaceChildren(renderProgress({
+    session: s, worker, event, trace, relatedBatch, onRelated,
+  }));
   if (worker || !traceId) return paint();
   const running = s.runtime?.active_workers?.find(w => w.trace_id === traceId);
   if (running) return show(s, { worker: running, event: event?.kind === "batch" ? event : undefined });
@@ -93,10 +101,10 @@ function show(s, { worker, event, traceId = event?.trace_id }) {
       if (current(s) && selection === s.selection) paint(trace);
     } catch (err) {
       if (!current(s) || selection !== s.selection) return;
-      // An incoming message may be suppressed before a decision trace is created.
+      // The event snapshot remains useful if the full trace has expired.
       if (event) paint();
       else panel.replaceChildren();
-      if (event?.kind !== "received") {
+      if (!event?.detail?.skipped) {
         const error = node("div", null, "empty");
         error.append(node("p", err.message), button("重试", load, "thin"));
         panel.append(error);
@@ -110,25 +118,31 @@ function reconcile(s, refreshed = false) {
   const workers = s.visibleWorkers || [];
   const events = s.events || [];
   const sel = s.selection;
+  if (sel?.event?.kind === "received" && (s.inspecting || events[0]?.id === sel.event.id)) {
+    const related = relation(s, sel.event);
+    const previous = sel.relatedBatch;
+    if (related && (related.trace_id !== previous?.trace_id || related.detail?.count !== previous?.detail?.count)) {
+      return show(s, { event: sel.event });
+    }
+    if (s.inspecting) return;
+  }
   const id = sel?.worker?.trace_id || sel?.traceId;
   const live = id && s.runtime?.active_workers?.find(w => w.trace_id === id);
-  const batch = sel?.event?.kind === "batch" ? sel.event : undefined;
+  const batch = sel?.event?.kind === "batch" ? sel.event
+    : id && events.find(e => e.trace_id === id && e.kind === "batch");
   if (live) return show(s, { worker: live, event: batch });
   const outcome = id && events.find(e => e.trace_id === id && isOutcome(e));
   if (sel?.worker) {
     // stage_clear precedes persistence. Keep the pane until a fresh snapshot arrives.
     if (!refreshed && !outcome) return;
-    return show(s, { traceId: id, event: batch || outcome || events.find(e => e.trace_id === id) });
+    return show(s, { traceId: id, event: batch || outcome });
   }
-  // An interrupted turn may have a trace and only the originating message.
-  if (sel?.traceId && outcome && (!sel.event || sel.event.kind === "received")) sel.event = outcome;
   if (s.inspecting && sel) return;
   if (workers.length) return show(s, { worker: workers[0] });
-  if (sel?.traceId && sel.event?.kind === "received" && events.some(e => e.id === sel.event.id)) return;
   if (events.length) {
-    const event = events.find(isOutcome) || events[0];
+    const event = events[0];
     if (sel?.event?.id === event.id) return;
-    return show(s, { event, traceId: isOutcome(event) ? event.trace_id : null });
+    return show(s, { event });
   }
   if (s.events) {
     s.selection = null;
@@ -186,9 +200,9 @@ function pendingRoom(room) {
   time.title = "预计触发时间 " + date(time.dataset.triggerAt);
   top.append(node("strong", room.chat_name || room.chat_key, "track-room"), time);
   const info = node("div", null, "pending-info");
-  const label = !room.direct ? "定时打包" : room.chat_key?.startsWith("private:") ? "私聊待发" : "被 @ 待发";
+  const label = !room.direct ? "定时打包" : room.chat_key?.startsWith("private:") ? "私聊" : "@ / 引用触发";
   info.append(node("span", label, "track-kind"),
-    node("span", `已攒 ${room.pending_count ?? 1} 条`));
+    node("span", `待判断 ${room.pending_count ?? 1} 条`));
   body.append(top, info);
   if (room.preview) body.append(node("div", "最新 · " + room.preview, "track-summary"));
   card.append(mark, body);
@@ -238,7 +252,8 @@ export function renderWorkers(s, snapshot = false) {
     old.delete(w.trace_id);
     el.dataset.start = w.started_at;
     el.querySelector(".track-room").textContent = w.chat_name || w.chat_key;
-    el.querySelector(".track-kind").textContent = output ? "接收输出" : stages[w.stage] || w.stage;
+    const stage = output ? "接收输出" : stages[w.stage] || w.stage;
+    el.querySelector(".track-kind").textContent = w.batch?.count ? `打包 ${w.batch.count} 条 · ${stage}` : stage;
     el.querySelector(".track-summary").textContent = summary;
   }
   for (const stale of old.values()) stale.remove();

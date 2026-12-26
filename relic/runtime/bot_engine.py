@@ -1156,31 +1156,42 @@ class BotEngine:
                 room.proactive_cancellable.discard(task)
 
     def _record_batch(
-        self, chat: str, tracer: TurnTraceBuilder, batch: ProactiveBatch, interval: int,
-        stamp: float, trigger: BatchItem,
+        self, chat: str, tracer: TurnTraceBuilder | None, batch: ProactiveBatch, interval: int,
+        stamp: float, rows: list[BatchItem], *, skipped_reason: str = "", mode: str = "live",
     ) -> None:
         items, buffered, start, _, _ = batch
-        direct = tracer.trace.direct
+        direct = bool(tracer and tracer.trace.direct)
         count = buffered + int(direct)
         if direct:
-            items = [*items, trigger]
-            summary = f"打包发送（被 @ 触发 · {count} 条 · 水位已重置）"
-        else:
-            summary = f"打包发送（定时主动 · {count} 条 · 间隔 {interval}s）"
+            items = [*items, rows[-1]]
+        summary = f"{'@ / 引用判断' if direct else '定时判断'} · 打包 {count} 条"
+        mids = {mid for mid, _, _ in items}
+        matched = sum(mid in mids for mid, _, _ in rows)
+        # Old batch IDs may have been evicted. An unmatched row can then be history or a late arrival.
+        exact = len(items) == count or matched == len(rows)
+        preview = items[-20:]
         detail = {
             "trigger": "direct" if direct else "proactive",
             "count": count,
             "buffered_count": buffered,
+            "context_count": len(rows),
+            "context_batch_count": matched if exact else None,
             "interval_sec": interval,
             "window_sec": round(max(0.0, stamp - start), 2) if buffered else 0.0,
-            "watermark_ts": stamp,
-            "watermark_reset": True,
-            "mode": tracer.trace.mode,
-            "messages": [f"{sp}: {txt[:100]}" for _, sp, txt in items[-20:]],
+            "watermark_ts": None if skipped_reason else stamp,
+            "watermark_reset": not skipped_reason,
+            "mode": tracer.trace.mode if tracer else mode,
+            "messages": [f"{sp}: {txt[:100]}" for _, sp, txt in preview],
+            "message_ids": [mid for mid, _, _ in preview],
         }
-        tracer.record_batch(detail)
+        if skipped_reason:
+            detail.update(skipped=True, reason=skipped_reason)
+            summary += " · 已跳过"
+        if tracer:
+            tracer.record_batch(detail)
         self._safe_log_event(
-            "batch", summary, chat_key=chat, message_id=trigger[0], trace_id=tracer.trace_id, detail=detail,
+            "batch", summary, chat_key=chat, message_id=rows[-1][0] if rows else batch.target or "",
+            trace_id=tracer.trace_id if tracer else "", detail=detail,
         )
 
     async def _execute_turn(
@@ -1317,11 +1328,22 @@ class BotEngine:
             config = await ready(now)
             if config is None:
                 return
-            if target and await asyncio.to_thread(self.store.answered, chat, target):
-                return
             if not self.panel:
                 config = None
             interval = config.get("proactive_interval", 180) if config else 180
+            effective_interval = interval
+
+            def skip_timer_batch(reason: str) -> None:
+                # The timer already consumed its buffer. A rejected direct turn leaves it intact.
+                if not direct and batch_info is not None:
+                    self._record_batch(
+                        chat, tracer, batch_info, effective_interval, now, [],
+                        skipped_reason=reason, mode=pinned_mode,
+                    )
+
+            if target and await asyncio.to_thread(self.store.answered, chat, target):
+                skip_timer_batch("already_answered")
+                return
             quiet_hours = config.get("quiet_hours") if config else None
             policy = (
                 dict(config.get("reply_policy") or default_reply_policy_dict())
@@ -1464,6 +1486,8 @@ class BotEngine:
                             queued_at=queued_at,
                         )
                         tracer.record_policy({**policy_trace, "decision": rate_reason})
+                    skip_timer_batch(rate_reason)
+                    if tracer:
                         _close_trace("skipped", reason=rate_reason)
                     self._safe_log_event(
                         "skip",
@@ -1536,6 +1560,8 @@ class BotEngine:
                                 queued_at=queued_at,
                             )
                             tracer.record_policy({**policy_trace, "decision": bp_reason, "bot_peer": bp_detail})
+                        skip_timer_batch(bp_reason)
+                        if tracer:
                             _close_trace("skipped", reason=bp_reason)
                         self._safe_log_event(
                             "skip",
@@ -1548,9 +1574,9 @@ class BotEngine:
                         return
 
             options: set[str] | None = None
-            effective_interval = interval
             if not direct:
                 if not room.has_space(now):
+                    skip_timer_batch("proactive_burst_limit")
                     return
                 # 3. Dynamic mention-to-proactive suppression
                 suppression = await asyncio.to_thread(self._suppression, chat, config or {}, now)
@@ -1563,6 +1589,7 @@ class BotEngine:
                     if suppression["active"] and await asyncio.to_thread(
                         self.store.can_interject, chat, now, False, interval, quiet_hours
                     ):
+                        skip_timer_batch("mention_suppress_interval")
                         self._safe_metric("skip_mention_suppress", chat)
                         self._safe_log_event(
                             "skip",
@@ -1570,12 +1597,16 @@ class BotEngine:
                             chat_key=chat,
                             detail={"reason": "mention_suppress_interval", **suppression},
                         )
+                    else:
+                        active = in_active_hours(datetime.fromtimestamp(now, TZ).hour, quiet_hours)
+                        skip_timer_batch("proactive_cooldown" if active else "entered_quiet_hours")
                     return
 
                 if suppression["active"] and suppression["proactive_pass_prob"] < 1.0:
                     pro_roll = self.rng.random()
                     policy_trace["proactive_suppress_roll"] = round(pro_roll, 4)
                     if pro_roll >= suppression["proactive_pass_prob"]:
+                        skip_timer_batch("mention_suppress_prob")
                         self._safe_metric("skip_mention_suppress", chat)
                         self._safe_log_event(
                             "skip",
@@ -1663,7 +1694,7 @@ class BotEngine:
             tracer.record_policy(policy_trace)
             room.active_trace_id = tracer.trace_id
             if not private and batch_info is not None:
-                self._record_batch(chat, tracer, batch_info, effective_interval, watermark, rows[-1])
+                self._record_batch(chat, tracer, batch_info, effective_interval, watermark, rows)
 
             with bind_log_context(bot_id=self.bot_id, chat_key=chat, trace_id=tracer.trace_id):
                 link_request = (

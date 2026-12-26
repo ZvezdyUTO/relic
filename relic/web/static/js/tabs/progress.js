@@ -17,7 +17,7 @@ const outcomes = {
 };
 const kinds = {
   received: "收到消息", collect: "自动收录", config: "配置变更", platform: "平台状态",
-  batch: "打包发送", observe: "观察试跑", skip: "已跳过", ...outcomes,
+  batch: "打包判断", observe: "观察试跑", skip: "已跳过", ...outcomes,
 };
 const join = (...parts) => parts.filter(Boolean).join(" · ");
 const seconds = ms => (ms / 1000).toFixed(2) + " s";
@@ -35,12 +35,30 @@ function icon(path) {
   return item;
 }
 
+const dispositions = new Map(Object.entries({
+  batched_proactive: "已加入待判断队列",
+  queued_direct: "已进入直接回复队列",
+  resolving_quote: "正在查找被引用的消息",
+  stored_mention_only: "只记录消息，主动插话已关闭",
+  observe_recorded: "全局保险已开启，仅记录消息",
+  room_muted: "会话已静音，不触发回复",
+  ignored_share_or_other_mention: "分享内容或提及他人，不触发回复",
+  stop_cmd: "收到停止指令，已中止本轮回复",
+  owner_mute_cmd: "已处理管理员会话指令",
+}));
+
 function status(worker, trace, event) {
   if (worker) {
     const last = worker.progress?.at(-1);
     const state = { request: "等待模型", thinking: "推理中", output: "接收输出中", response: "响应已返回", failure: "调用失败", local: "本地匹配" };
     return [state[last?.event] || active[worker.stage] || "执行中", "live"];
   }
+  if (!trace && event?.kind === "received") {
+    if (event.chat_key?.startsWith("private:")) return ["私聊", ""];
+    const direct = event.detail?.direct || event.detail?.disposition === "queued_direct";
+    return direct ? ["被 @ 或引用", "purple"] : ["群消息", ""];
+  }
+  if (!trace && event?.kind === "batch" && event.detail?.skipped) return ["已跳过", "warn"];
   const outcome = trace?.outcome || event?.kind;
   if (trace?.stages?.delivery?.partial_delivery || event?.detail?.partial) return ["部分发送", "warn"];
   if (outcome === "silent" && selectionFailure(trace?.stages?.select || event?.detail)) return ["选句失败", "err"];
@@ -53,19 +71,21 @@ function heading(worker, trace, event) {
   const [label, tone] = status(worker, trace, event);
   const badge = node("span", label, "tag " + tone);
   if (worker) badge.prepend(node("i", null, "dot"));
-  bar.append(node("h2", worker || trace ? "推理追踪" : "事件详情"), badge);
-  const id = worker?.trace_id || trace?.trace_id || event?.trace_id;
+  const received = event?.kind === "received";
+  bar.append(node("h2", received ? "收到消息" : worker || trace ? "推理追踪" : "事件详情"), badge);
+  const id = String((received ? event.message_id : worker?.trace_id || trace?.trace_id || event?.trace_id) ?? "");
+  const idLabel = received ? "消息编号" : "追踪编号";
   if (id) {
     const copy = button("#" + id.slice(-8), async () => {
       try {
         await navigator.clipboard.writeText(id);
-        toast("已复制追踪编号");
+        toast("已复制" + idLabel);
       } catch {
         copy.firstChild.textContent = id;
-        toast("请手动复制追踪编号");
+        toast("请手动复制" + idLabel);
       }
     }, "bare pp-copy");
-    copy.title = "复制追踪编号 " + id;
+    copy.title = "复制" + idLabel + " " + id;
     copy.append(icon("M9 9h12v12H9z M5 15H3V3h12v2"));
     bar.append(copy);
   }
@@ -100,19 +120,71 @@ function origin(s, turn) {
   return item;
 }
 
-function batchDetails(batch) {
-  const { subtitle, fields, messages } = batchInfo(batch);
-  const panel = node("section", null, "pp-batch");
-  const heading = node("div", null, "flex wrap");
-  heading.append(symbol("trackBatch"), node("h3", "打包发送"), node("span", subtitle));
-  const info = Object.entries(fields).filter(([, value]) => value).map(([key, value]) => key + " " + value);
-  panel.append(heading, node("small", info.join(" · ")));
-  if (messages.length) {
-    const list = node("ol");
-    list.start = Math.max(1, (batch.count || messages.length) - messages.length + 1);
-    for (const text of messages) list.append(node("li", text));
-    panel.append(list);
+function receipt(s, event, relatedBatch, onRelated) {
+  const panel = origin(s, event);
+  const detail = event.detail || {};
+  const line = node("div", null, "pp-receipt");
+  const position = detail.batch_count > 0 ? "入队时第 " + format(detail.batch_count) + " 条" : "";
+  const timing = detail.trigger_at ? "当时预计 " + timeShort(detail.trigger_at) + " 判断" : "";
+  const mode = detail.mode === "observe_dry_run" ? "仅试跑" : "";
+  line.append(node("span", join(dispositions.get(detail.disposition) || "已接收", position, timing, mode)));
+  if (onRelated && relatedBatch && (relatedBatch.id || relatedBatch.trace_id)) {
+    const size = relatedBatch.detail?.count;
+    const link = button(size ? "查看所属判断 · " + format(size) + " 条" : "查看对应推理",
+      () => onRelated(relatedBatch.trace_id), "bare");
+    link.append(icon("M5 12h14m-6-6 6 6-6 6"));
+    line.append(link);
   }
+  panel.querySelector(".grow").append(line);
+  return panel;
+}
+
+function batchDetails(s, turn, batch) {
+  const { size, trigger, context, messages, preview } = batchInfo(batch);
+  const panel = node("section", null, "pp-batch");
+  const heading = node("div", null, "pp-batch-title flex wrap");
+  heading.append(symbol("trackBatch"), node("h3", "打包判断"),
+    node("strong", "入包 " + format(size) + " 条"), node("span", trigger));
+  const stamp = batch.watermark_ts || turn.started_at || turn.created_at;
+  const windowText = batch.window_sec != null ? "打包窗口 " + batch.window_sec + " 秒" : "";
+  panel.append(heading, node("small", join(turn.chat_name || turn.chat_key, stamp && timeShort(stamp), windowText)));
+  if (batch.skipped) {
+    panel.append(node("p", join("打包后跳过", reasonLabel(batch.reason)), "pp-batch-skipped"));
+  } else if (context) {
+    panel.append(node("p", context, "pp-batch-context"));
+  }
+
+  const triggerId = turn.trigger_mid || turn.message_id;
+  const ids = batch.message_ids;
+  const index = triggerId && Array.isArray(ids) ? ids.indexOf(triggerId) : messages.length - 1;
+  const images = messageImages(s, turn, turn.trigger_text || messages[index] || "");
+  if (messages.length) {
+    const details = node("details", null, "pp-preview");
+    const summary = node("summary", "本包消息");
+    summary.append(node("span", join(preview, messages.length > 1 && "最新在前")));
+    const list = node("ol");
+    list.start = size;
+    list.reversed = true;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const item = node("li", messages[i]);
+      if (i === index && images) item.append(images);
+      list.append(item);
+    }
+    details.append(summary, list);
+    panel.append(details);
+    // SSE replaces the pane as inference advances. Preserve the reader's position within this turn.
+    if (!turn.trace_id || s.batchPreview?.id !== turn.trace_id) {
+      s.batchPreview = { id: turn.trace_id, open: true, top: 0 };
+    }
+    const view = s.batchPreview;
+    details.open = view.open;
+    details.ontoggle = () => { if (details.isConnected) view.open = details.open; };
+    list.onscroll = () => { if (details.open) view.top = list.scrollTop; };
+    if (view.top) requestAnimationFrame(() => { if (list.isConnected) list.scrollTop = view.top; });
+  } else if (turn.trigger_text) {
+    panel.append(node("p", join(turn.trigger_speaker, turn.trigger_text), "pp-batch-context"));
+  }
+  if (images && index < 0) panel.append(images);
   return panel;
 }
 
@@ -342,22 +414,28 @@ function withoutPreview(record) {
   return { ...record, error_detail: detail };
 }
 
-export function renderProgress({ session, worker, trace, event, onRelated }) {
+export function renderProgress({ session, worker, trace, event, relatedBatch, onRelated }) {
+  const received = event?.kind === "received";
+  if (received) worker = trace = null;
   const root = node("div", null, "progress-pane");
   const head = heading(worker, trace, event);
   const content = node("div", null, "pp-body");
   root.append(head, content);
-  content.append(origin(session, worker || trace || event));
-  const batch = trace?.stages?.batch || (event?.kind === "batch" && event.detail);
-  if (batch) content.append(batchDetails(batch));
+  const turn = worker || trace || event;
+  const batch = [worker?.batch, trace?.stages?.batch, event?.kind === "batch" && event.detail]
+    .find(data => data && Object.keys(data).length);
+  if (received) content.append(receipt(session, event, relatedBatch, onRelated));
+  else if (batch) content.append(batchDetails(session, turn, batch));
+  else content.append(origin(session, turn));
   const related = event?.detail?.during_trace_ids;
   if (onRelated && Array.isArray(related) && related.length) {
     const controls = node("div", null, "pp-related flex wrap");
     for (const id of related) {
+      if (id === relatedBatch?.trace_id) continue;
       const label = related.length === 1 ? "查看同期推理" : "查看同期推理 #" + id.slice(-8);
       controls.append(button(label, () => onRelated(id), "thin"));
     }
-    content.append(controls);
+    if (controls.childElementCount) content.append(controls);
   }
   if (!worker && !trace) {
     const extra = { ...withoutPreview(event.detail) };

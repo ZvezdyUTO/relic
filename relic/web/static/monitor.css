@@ -105,16 +105,41 @@ main:has(#savebar:not([hidden])) .workspace { padding-bottom:108px; }
 .pending-room .track-top time { color:var(--tone); font:500 13px var(--mono); }
 .pending-info { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:3px; color:#c5d1de; font-size:12px; }
 .pending-room .track-summary { margin-top:4px; font-size:13px; }
-.pp-batch { margin:12px var(--pp-pad) 0; overflow-wrap:anywhere; }
-.pp-batch .flex { gap:7px; color:var(--tone); font-size:13px; }
-.pp-batch h3 { color:#e2edf6; margin-right:auto; }
-.pp-batch small { color:#a9bdd0; margin-top:5px; font-size:12px; }
-.pp-batch ol {
-  margin:9px 0 0; padding:6px 0 0 3em; border-top:1px solid #27414e;
-  max-height:13em; overflow:auto; scrollbar-width:thin;
+.pp-receipt {
+  display:flex; align-items:center; flex-wrap:wrap; gap:5px 12px;
+  margin-top:10px; padding-top:9px; border-top:1px solid var(--line);
+  color:#a9bdd0; font-size:12.5px; line-height:1.6;
 }
-.pp-batch li { padding:3px 4px; white-space:pre-wrap; }
-.pp-batch li::marker { color:var(--tone); font:12px var(--mono); }
+.pp-receipt .bare { margin-left:auto; padding:2px 0; color:var(--mint); font-size:inherit; }
+.pp-receipt .bare .i { width:15px; height:15px; }
+.pp-batch { margin:16px var(--pp-pad) 0; padding:14px 16px; overflow-wrap:anywhere; }
+.pp-batch-title { gap:8px; color:var(--tone); font-size:13px; }
+.pp-batch-title h3 { color:#e2edf6; font-size:15px; }
+.pp-batch-title strong {
+  padding:2px 8px; border-radius:6px; background:var(--tint); font-size:14px;
+  font-weight:600; font-variant-numeric:tabular-nums;
+}
+.pp-batch-title span { margin-left:auto; }
+.pp-batch > small { display:block; color:#a9bdd0; margin-top:7px; font-size:12px; }
+.pp-batch-context,.pp-batch-skipped { margin-top:6px; font-size:13px; color:#d6e3ed; }
+.pp-batch-skipped { color:var(--gold); }
+.pp-preview { margin-top:11px; border-top:1px solid #27414e; }
+.pp-preview summary { padding-top:10px; color:#d6e3ed; font-size:13px; }
+.pp-preview summary span { color:#9db4c6; font-size:12px; font-weight:400; }
+.pp-preview ol {
+  margin:6px 0 0; padding:0 0 0 3em; max-height:12em; overflow:auto;
+  scrollbar-width:thin; scrollbar-color:#344e61 transparent;
+}
+.pp-preview li { padding:3px 5px; white-space:pre-wrap; line-height:1.55; }
+.pp-preview li::marker { color:var(--tone); font:12px var(--mono); }
+.pp-batch .pp-images { white-space:normal; }
+@container (max-width:390px) {
+  .pp-batch { padding:12px; }
+  .pp-batch-title { gap:5px 7px; }
+  .pp-batch-title span { margin-left:0; }
+  .pp-preview summary { flex-wrap:wrap; gap:4px 8px; }
+  .pp-preview ol { padding-left:2.5em; }
+}
 .track-toolbar { min-height:63px; padding:0 15px 0 20px; }
 .track-toolbar h2 { letter-spacing:-.25px; flex:none; }
 .track-counts {
@@ -221,4 +246,30 @@ main:has(#savebar:not([hidden])) .workspace { padding-bottom:108px; }
   #monitorMore .metrics-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   #monitorMore .stat { padding:10px; }
   #monitorMore .stat b { font-size:15px; }
+}
+
+/* A batch is a decision boundary in the timeline, distinct from receipts and delivery. */
+#monitor .track-row[data-kind=batch] {
+  width:calc(100% - 24px); margin:7px 12px; padding:12px;
+  min-height:74px; gap:10px; border:1px solid #2b4759; background:#12232f; border-radius:10px;
+}
+#monitor .track-row[data-kind=batch].batch-skipped {
+  --tone:#efd096; --tint:#372e22; border-color:#493c2d; background:#23211e;
+}
+#monitor .track-row[data-kind=batch]:hover { border-color:var(--tone); }
+#monitor .track-row[data-kind=batch][aria-pressed=true] {
+  background:#143333; border-color:#347c73; box-shadow:inset 3px 0 var(--mint);
+}
+#monitor .track-row[data-kind=batch] .track-kind {
+  font-weight:600; font-variant-numeric:tabular-nums; background:var(--tint);
+  padding:2px 7px; border-radius:5px;
+}
+.track-row[data-kind=batch]::before, .track-row[data-kind=batch]+.track-row::before { display:none; }
+#monitor .track-row:is([data-kind=received],[data-kind=mention]) { min-height:68px; }
+#monitor .track-row[data-kind=received] .track-icon { width:31px; height:31px; }
+#monitor .track-row[data-kind=received] .track-summary { margin-top:3px; }
+@container (max-width:440px) {
+  #monitor .track-row[data-kind=batch] { margin-inline:7px; width:calc(100% - 14px); padding-inline:8px; }
+  .track-top:has(.track-during) { flex-wrap:wrap; row-gap:3px; }
+  .track-top:has(.track-during) .track-room { flex:1 1 4em; }
 }

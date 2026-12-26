@@ -8,6 +8,7 @@ import random
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -16,7 +17,7 @@ from relic.domain.events import IncomingEvent
 from relic.observability.bus import BotLiveBus
 from relic.pipeline.decision.coordinator import CharacterEngine
 from relic.runtime.bot_engine import BotEngine
-from relic.storage.chat_state_repo import ChatStateRepo
+from relic.storage.chat_state_repo import TZ, ChatStateRepo
 from relic.storage.panel import CharacterPanel
 from tests.helpers import fake_text_resp
 
@@ -137,7 +138,13 @@ class TestProactiveBatching(unittest.IsolatedAsyncioTestCase):
         detail = event["detail"]
         self.assertEqual(trace["stages"]["batch"], detail)
         self.assertEqual(detail["trigger"], "proactive")
+        self.assertEqual(event["summary"], "定时判断 · 打包 55 条")
         self.assertEqual((detail["count"], detail["buffered_count"]), (55, 55))
+        self.assertEqual((detail["context_count"], detail["context_batch_count"]), (30, 30))
+        self.assertEqual(detail["message_ids"], [str(i) for i in range(35, 55)])
+        received = self.obs.list_events(kind="received")
+        self.assertEqual(len(received), 55)
+        self.assertEqual(received[0]["trace_id"], trace["trace_id"])
         self.assertEqual(detail["messages"], [f"群友: 消息{i}" for i in range(35, 55)])
         self.assertEqual((detail["interval_sec"], detail["window_sec"]), (60, 60))
         self.assertEqual(detail["watermark_ts"], self.start + 60)
@@ -176,11 +183,23 @@ class TestProactiveBatching(unittest.IsolatedAsyncioTestCase):
             return fake_text_resp("1: 原话一")
 
         self.complete.side_effect = complete
+        sub = self.bus.subscribe()
         self.receive("1")
         task, release = await self.timer(self.start + 60)
         self.clock.time.return_value = self.start + 60
         release.set()
         await asyncio.wait_for(selecting.wait(), timeout=2)
+        active, = self.bus.runtime_state()["active_workers"]
+        batch, = self.obs.list_events(kind="batch")
+        self.assertEqual(active["batch"], batch["detail"])
+        frames = []
+        while not sub.empty():
+            frames.append(sub.get_nowait())
+        self.bus.unsubscribe(sub)
+        stages = [frame for frame in frames if frame["type"] == "stage"]
+        self.assertTrue(stages)
+        for frame in stages:
+            self.assertEqual(frame["batch"], active["batch"])
         self.clock.time.return_value += 1
         self.receive("2")
         initial, _ = await self.timer(self.start + 121)
@@ -199,6 +218,11 @@ class TestProactiveBatching(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.complete.await_count, 3)
         self.assert_empty_batch()
         self.send.assert_awaited_once()
+        newest, first = self.obs.list_events(kind="batch")
+        self.assertNotEqual(newest["trace_id"], first["trace_id"])
+        self.assertEqual(first["detail"], active["batch"])
+        self.assertEqual(newest["detail"]["message_ids"], ["2"])
+        self.assertEqual(newest["detail"]["context_batch_count"], 1)
 
     async def test_accepted_direct_consumes_buffer_and_resets_watermark(self) -> None:
         self.complete.return_value = fake_text_resp("1: 原话一")
@@ -220,7 +244,10 @@ class TestProactiveBatching(unittest.IsolatedAsyncioTestCase):
         detail = event["detail"]
         self.assertEqual(trace["stages"]["batch"], detail)
         self.assertEqual(detail["trigger"], "direct")
+        self.assertEqual(event["summary"], "@ / 引用判断 · 打包 3 条")
         self.assertEqual((detail["count"], detail["buffered_count"]), (3, 2))
+        self.assertEqual((detail["context_count"], detail["context_batch_count"]), (3, 3))
+        self.assertEqual(detail["message_ids"], ["1", "2", "3"])
         self.assertEqual(detail["messages"], ["群友: 消息1", "群友: 消息2", "群友: 消息3"])
         self.assertEqual((detail["interval_sec"], detail["window_sec"]), (60, 12))
         self.assertEqual(detail["watermark_ts"], self.start + 12)
@@ -298,10 +325,96 @@ class TestProactiveBatching(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([mid for mid, _, _ in rows], [str(i) for i in range(11, 40)] + ["direct"])
         event, = self.obs.list_events(kind="batch")
         self.assertEqual(event["detail"]["count"], 41)
+        self.assertEqual(event["detail"]["context_count"], 30)
+        self.assertEqual(event["detail"]["context_batch_count"], 30)
+        self.assertEqual(event["detail"]["message_ids"], [str(i) for i in range(21, 40)] + ["direct"])
         self.assertEqual(len(event["detail"]["messages"]), 20)
         self.assertIs(self.bot.rooms[OTHER].proactive_timer_task, other_timer)
         self.assertEqual(self.bot.rooms[OTHER].proactive_watermark_ts, 0)
         self.assertEqual(self.store.last_proactive_watermark(OTHER), 0)
+
+    async def test_batch_context_excludes_history_and_filtered_rows_from_packet_count(self) -> None:
+        self.store.add("old", GROUP, "群友", "同样的正文", ts=self.start - 1)
+        self.receive("one", text="同样的正文")
+        timer = await self.timer(self.start + 60)
+        self.receive("ignored", text="https://example.com")
+        self.receive("two", text="甲" * 150)
+        await self.fire(timer)
+        event, = self.obs.list_events(kind="batch")
+        detail = event["detail"]
+        self.assertEqual(detail["message_ids"], ["one", "two"])
+        self.assertEqual(detail["messages"][-1], "群友: " + "甲" * 100)
+        self.assertEqual((detail["count"], detail["context_batch_count"], detail["context_count"]), (2, 2, 3))
+
+    async def test_evicted_batch_ids_do_not_produce_a_false_exact_count(self) -> None:
+        for i in range(51):
+            self.receive(str(i))
+        timer = await self.timer(self.start + 60)
+        # An older arrival can sort into the recent window when the platform clock is out of order.
+        with patch.object(self.store, "recent", return_value=[("0", "群友", "消息0"), ("50", "群友", "消息50")]):
+            await self.fire(timer)
+        event, = self.obs.list_events(kind="batch")
+        self.assertEqual(event["detail"]["count"], 51)
+        self.assertEqual(event["detail"]["context_count"], 2)
+        self.assertIsNone(event["detail"]["context_batch_count"])
+
+    async def test_timer_quota_skip_has_no_fabricated_trace_or_watermark(self) -> None:
+        self.receive("one")
+        timer = await self.timer(self.start + 60)
+        self.receive("two")
+        with patch.object(self.store, "can_interject", return_value=False):
+            await self.fire(timer)
+        event, = self.obs.list_events(kind="batch")
+        self.assertEqual(event["trace_id"], "")
+        self.assertEqual(event["message_id"], "two")
+        detail = event["detail"]
+        self.assertTrue(detail["skipped"])
+        self.assertEqual(detail["reason"], "proactive_cooldown")
+        self.assertEqual(detail["message_ids"], ["one", "two"])
+        self.assertEqual((detail["count"], detail["context_count"], detail["context_batch_count"]), (2, 0, 0))
+        self.assertFalse(detail["watermark_reset"])
+        self.assertIsNone(detail["watermark_ts"])
+        self.assertEqual(self.store.last_proactive_watermark(GROUP), 0)
+        self.assertEqual(self.obs.list_events(kind="skip"), [])
+        self.assertEqual(self.obs.list_traces(), [])
+        self.complete.assert_not_awaited()
+        self.send.assert_not_awaited()
+
+    async def test_skipped_batch_distinguishes_inactive_hours_and_burst_cap(self) -> None:
+        hour = datetime.fromtimestamp(self.start + 60, TZ).hour
+        rev, st = self.panel.state()
+        st["quiet_hours"] = [(hour + 1) % 24, (hour + 2) % 24]
+        self.panel.save(rev, st)
+        self.receive("one")
+        await self.fire(await self.timer(self.start + 60))
+        self.receive("two")
+        with patch.object(type(self.room), "has_space", return_value=False):
+            await self.fire(await self.timer(self.start + 120))
+        events = self.obs.list_events(kind="batch")
+        self.assertEqual([e["detail"]["reason"] for e in events],
+                         ["proactive_burst_limit", "entered_quiet_hours"])
+        self.complete.assert_not_awaited()
+        self.send.assert_not_awaited()
+
+    async def test_hourly_skip_preserves_dry_run_trace_and_single_skip_event(self) -> None:
+        rev, st = self.panel.state()
+        st.update(live_reply=False, dry_run_in_observe=True)
+        st["reply_policy"]["hourly_chat_turns"] = 1
+        self.panel.save(rev, st)
+        self.store.record_rate_event(GROUP, "direct_turn", ts=self.start)
+        self.receive("one")
+        await self.fire(await self.timer(self.start + 60))
+        event, = self.obs.list_events(kind="batch")
+        skip, = self.obs.list_events(kind="skip")
+        trace, = self.obs.list_traces(include_stages=True)
+        self.assertEqual(event["trace_id"], skip["trace_id"])
+        self.assertEqual(event["trace_id"], trace["trace_id"])
+        self.assertEqual(event["detail"], trace["stages"]["batch"])
+        self.assertEqual(event["detail"]["reason"], "hourly_chat_turns")
+        self.assertTrue(event["detail"]["skipped"])
+        self.assertEqual(trace["outcome"], "skipped")
+        self.assertEqual(self.room.proactive_watermark_ts, 0)
+        self.complete.assert_not_awaited()
 
     async def test_group_deadlines_are_independent_and_stop_only_clears_its_own_batch(self) -> None:
         self.store.record_proactive_watermark(GROUP, self.start + 10)
