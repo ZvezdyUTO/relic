@@ -1,0 +1,190 @@
+#rules {
+  --room-allow: #69adff;
+  --room-block: #ff727e;
+  --room-outline: color-mix(in srgb, var(--mint) 34%, var(--line));
+}
+.room-bar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--card);
+  container: room-bar / inline-size;
+}
+.room-bar button {
+  flex: none;
+  white-space: nowrap;
+  font-weight: 500;
+  min-height: 32px;
+  border-radius: 7px;
+}
+.room-bar .room-tab, .room-bar .room-arrow, .room-bar .room-voice {
+  border: none;
+  color: var(--muted);
+  background: transparent;
+}
+#roleDefaults {
+  position: relative;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  margin-right: 12px;
+  background: #202836;
+}
+#roleDefaults::after {
+  content: "";
+  position: absolute;
+  right: -9px;
+  height: 22px;
+  border-right: 1px solid var(--line);
+}
+#roleDefaults[aria-current=true], .room-unit.picked {
+  color: var(--mint);
+  background: var(--teal);
+  box-shadow: inset 0 0 0 1px var(--room-outline);
+}
+#roleDefaults[aria-current=true] { font-weight: 600; }
+#manageRooms { height: 32px; padding: 0 10px; margin-inline: 3px 2px; background: var(--well); }
+#manageRooms:hover { border-color: var(--mint); color: var(--mint); }
+.room-bar .room-arrow { padding: 0; width: 24px; height: 40px; font: 22px var(--mono); }
+.room-bar .room-arrow:disabled { opacity: .35; }
+#roomTabs {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  align-items: center;
+  gap: 3px;
+  padding-block: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  user-select: none;
+  scroll-padding-inline: 9px;
+}
+#roomTabs::-webkit-scrollbar { display: none; }
+#roomTabs.can-prev { mask-image: linear-gradient(to right, transparent, #000 13px); }
+#roomTabs.can-next { mask-image: linear-gradient(to left, transparent, #000 13px); }
+#roomTabs.can-prev.can-next { mask-image: linear-gradient(to right, transparent, #000 13px, #000 calc(100% - 13px), transparent); }
+#roomTabs.dragging, #roomTabs.dragging button { cursor: grabbing; }
+#roomTabs .room-avatar { pointer-events: none; }
+#roomTabs button:focus-visible { outline-offset: -2px; }
+.room-unit {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-width: 0;
+  max-width: min(235px, calc(100% - 10px));
+  border-radius: 8px;
+}
+.room-unit.picked { max-width: min(272px, calc(100% - 9px)); }
+.room-unit .room-tab {
+  flex: 1 1 auto;
+  max-width: 100%;
+  height: 40px;
+  gap: 8px;
+  padding: 0 11px;
+}
+#roomTabs .picked .room-tab {
+  padding-right: 9px;
+  background: transparent;
+  color: var(--mint);
+  font-weight: 600;
+}
+.room-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--room-block);
+}
+.room-on .room-dot { background: var(--room-allow); }
+#roomTabs .custom::after, #groups .custom::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  transform: rotate(45deg);
+  background: var(--gold);
+  margin-right: 1px;
+}
+#roomTabs .room-voice {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 32px;
+  padding: 0;
+  margin-right: 3px;
+  border-radius: 6px;
+  color: var(--room-block);
+}
+#roomTabs .room-voice[aria-checked=true] { color: var(--room-allow); }
+#roomTabs .room-voice:hover { background: color-mix(in srgb, currentColor 11%, transparent); }
+.room-voice::before {
+  content: "";
+  position: absolute;
+  height: 17px;
+  left: 0;
+  border-left: 1px solid var(--room-outline);
+}
+.room-voice .i { width: 18px; height: 18px; }
+#locateRoom {
+  display: block;
+  flex: 1 1 12ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: var(--mint);
+}
+#locateRoom:not([hidden]) + .tc-status:not(.tc-error) { display: none; }
+#roomPicker { width: min(480px, 100% - 26px); padding: 20px; }
+#roomPicker .stack { gap: 12px; }
+#roomPicker .list { max-height: 48dvh; overscroll-behavior: contain; }
+#roomPicker .row { gap: 8px; }
+#groupCount { margin-right: auto; white-space: nowrap; }
+#groups .item { flex-wrap: nowrap; padding: 9px 2px; }
+#groups .room-jump { color: var(--ink); flex: 1; justify-content: start; gap: 10px; padding: 0; min-height: 36px; text-align: left; }
+#groups .room-jump:hover { color: var(--mint); }
+#groups .room-jump span { min-width: 0; }
+#groups .room-avatar { width: 34px; height: 34px; }
+#groups .room-status { font-size: 12px; white-space: nowrap; color: var(--room-block); }
+#groups .room-on .room-status { color: var(--room-allow); }
+#groups .toggle { background: var(--room-block); }
+#groups .toggle:checked { background: var(--room-allow); }
+#groups .toggle::after { background: var(--well); }
+@container room-bar (max-width: 720px) {
+  .room-unit .room-tab { padding-inline: 8px; gap: 6px; }
+  #roomTabs .room-voice { width: 33px; }
+  #roleDefaults { padding-inline: 8px; }
+}
+@container room-bar (max-width: 655px) {
+  #manageRooms { gap: 0; padding-inline: 8px; }
+  #manageRooms span { display: none; }
+  .room-bar .room-arrow { width: 18px; }
+  .room-name { font-size: 12px; }
+}
+@container room-bar (max-width: 490px) {
+  #roleDefaults { padding: 0 6px; font-size: 12px; margin-right: 0; }
+  #roleDefaults::after, #roleDefaults .i { display: none; }
+  #manageRooms { margin: 0; padding-inline: 6px; }
+  .room-bar .room-arrow { width: 16px; }
+  #roomTabs { gap: 2px; }
+  #roomTabs .room-tab { padding-inline: 5px; height: 36px; gap: 5px; }
+  #roomTabs .picked .room-tab { padding-right: 5px; }
+  #roomTabs .room-voice { width: 30px; height: 32px; margin-right: 1px; }
+  #roomTabs .room-avatar { width: 21px; height: 21px; }
+  .room-dot { width: 7px; height: 7px; }
+}
+@media (max-width: 760px) {
+  .room-bar { gap: 1px; padding: 3px; }
+  #roomPicker { padding: 14px; }
+  #groups .room-avatar { width: 27px; height: 27px; }
+  #groups .room-jump { gap: 6px; font-size: 12px; }
+  #groups .room-status { font-size: 11px; }
+}

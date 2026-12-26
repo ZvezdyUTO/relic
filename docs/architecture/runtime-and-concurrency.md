@@ -36,7 +36,7 @@
 策略解析入口在 `relic/domain/settings.py`（`effective_reply_policy`、`compute_mention_suppression`），运行时执行与账本统计位于 `relic/runtime/bot_engine.py` 与 `relic/storage/chat_state_repo.py`（`rate_events`）：
 
 - **活跃时段（`quiet_hours`）**：尽管字段名为 `quiet_hours`，语义上定义的是 **Asia/Shanghai 时区下允许主动插话的时段**（例如 `[9, 23]` 表示 09:00–23:00 允许主动插话）。
-- **群聊与私聊授权分离**：群聊受 `enabled_groups` 白名单与分群策略约束；私聊由 `private_chat`（总开关与可选账号白名单，已配置 `owner` 始终可用）控制，并跟随角色「正式开口 / 观察模式」总开关；私聊仅在收到消息时直连回复、绝不主动发言，且跳过概率略过、活跃时段、动态抑频与小时限流（也不计入 `rate_events`）。
+- **群聊与私聊授权分离**：群聊受 `enabled_groups` 白名单与分群策略约束；私聊由 `private_chat`（总开关与可选账号白名单，已配置 `owner` 始终可用）控制，并受当前角色的「全局保险」控制（开启保险即 `live_reply=false`，群聊和私聊均不外发消息）；私聊仅在收到消息时直连回复、绝不主动发言，且跳过概率略过、活跃时段、动态抑频与小时限流（也不计入 `rate_events`）。
 - **分群覆盖继承**：单群 `group_policies[chat]` 中为 `null` 或省略的字段自动继承角色默认 `reply_policy` / `proactive_interval`。
 - **连发句间间隔**：首条消息不额外等待。后续每条在本轮生效的 `bubble_delay_range` 范围内独立抽取等待秒数，长句倾向较长间隔，短句和表情包倾向较短间隔。两端相等时使用固定间隔，`[0, 0]` 关闭等待。等待结束后仍须通过发前门禁。
 - **滚动 60 分钟限流**：按全角色轮数、单群总轮数、单群主动轮数与单群气泡数四个维度在 `rate_events` 上做滚动窗口计数；直连消息是否豁免小时上限由 `hourly_direct_exempt` 控制，豁免不绕过 `direct_reply_prob` 概率掷骰。

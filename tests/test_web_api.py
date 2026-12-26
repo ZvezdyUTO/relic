@@ -102,6 +102,8 @@ class TestWebApi(unittest.TestCase):
                 self.assertEqual(client.get("/static/styles.css").status_code, 200)
                 self.assertEqual(client.get("/static/js/main.js").status_code, 200)
                 for asset in (
+                    "tuning.css", "room-rail.css", "room-avatar.css", "js/navigation.js",
+                    "js/room-avatar.js", "js/tabs/room-rail.js", "js/tabs/tuning.js", "js/tabs/rules.js",
                     "trace.css", "monitor.css", "progress.css", "js/graph.js", "js/policy.js",
                     "js/tabs/monitor.js", "js/tabs/feed.js", "js/tabs/progress.js", "js/tabs/messageMedia.js",
                 ):
@@ -171,6 +173,15 @@ class TestWebApi(unittest.TestCase):
                 sync = client.post("/api/bots/v_silver/groups/sync", json={}, headers=MUT_HEADERS)
                 self.assertEqual(sync.status_code, 200)
                 self.assertIn("888888", sync.json()["groups"])
+                before = client.get("/api/bots/v_silver/state").json()
+                fake_napcat.fetch_group_list.return_value = [("888888", "群名更新"), ("777777", "新增群")]
+                for _ in range(2):
+                    sync = client.post("/api/bots/v_silver/groups/sync", json={}, headers=MUT_HEADERS)
+                    self.assertEqual(sync.json()["groups"]["888888"], "群名更新")
+                    self.assertEqual(sync.json()["groups"]["777777"], "新增群")
+                after = client.get("/api/bots/v_silver/state").json()
+                self.assertEqual(after["rev"], before["rev"])
+                self.assertEqual(after["state"], before["state"])
 
                 # Upload sticker + save state with dry_run_in_observe
                 b64 = base64.b64encode(make_png_bytes()).decode("ascii")

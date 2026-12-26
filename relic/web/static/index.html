@@ -9,6 +9,9 @@
 <link rel="stylesheet" href="/static/trace.css">
 <link rel="stylesheet" href="/static/monitor.css">
 <link rel="stylesheet" href="/static/progress.css">
+<link rel="stylesheet" href="/static/room-avatar.css">
+<link rel="stylesheet" href="/static/room-rail.css">
+<link rel="stylesheet" href="/static/tuning.css">
 <script type="module" src="/static/js/main.js"></script>
 </head>
 <body>
@@ -68,9 +71,9 @@
         <span class="track-online">在线</span><span class="track-check">待检查</span>
         <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
       </button>
-      <div class="mode" role="group" aria-label="真实会话回复模式">
-        <button id="observe" aria-pressed="true"><svg class="i track-mode-icon" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/></svg>观察模式</button><button id="live" aria-pressed="false"><svg class="i track-mode-icon"><use href="#trackRadio"/></svg>正式开口</button>
-      </div>
+      <button id="replySafety" type="button" role="switch" aria-label="全局保险" aria-checked="true">
+        <svg class="i"><use href="#shield"/></svg>全局保险<span id="safetyLabel">全部静默</span><i></i>
+      </button>
       <button id="toggleBot">暂停连接</button>
     </div>
   </div></header>
@@ -93,12 +96,19 @@
     </section>
 
     <div id="botView" hidden>
+      <dialog id="releaseSafety" aria-labelledby="releaseTitle" aria-describedby="releaseInfo">
+        <h2 id="releaseTitle"><svg class="i"><use href="#shield"/></svg>解除全局保险？</h2>
+        <p id="releaseInfo" class="sub"></p>
+        <div class="actions">
+          <button id="keepSilent" autofocus>保持静默</button>
+          <button id="allowReply" class="primary">确认解除</button>
+        </div>
+      </dialog>
       <section class="card" id="nap" aria-label="平台连接状态">
         <button type="button" class="bare track-close" popovertarget="nap" popovertargetaction="hide" aria-label="关闭平台连接状态"><svg class="i"><use href="#x"/></svg></button>
         <div class="row platform-bar">
           <div class="flex platform-status"><strong id="platformLabel">NapCat</strong><span id="napState" class="tag">正在检查…</span></div>
           <div class="actions">
-            <button id="refreshNap" class="bare"><svg class="i"><use href="#sync"/></svg>刷新状态</button>
             <button id="webToggle" class="thin" aria-expanded="false" aria-controls="webForm"><svg class="i"><use href="#sliders"/></svg>WebUI 设置</button>
             <button id="restartNap" class="thin danger" hidden><svg class="i"><use href="#power"/></svg>重启 NapCat</button>
           </div>
@@ -124,7 +134,7 @@
 
       <div class="role-nav">
         <nav class="tabs" aria-label="角色工作区">
-          <button data-tab="monitor"><svg class="i"><use href="#pulse"/></svg><span><span class="track-tab-prefix">可观测性 · </span>实时追踪</span></button>
+          <button data-tab="monitor"><svg class="i"><use href="#pulse"/></svg>实时追踪</button>
           <button data-tab="rules"><svg class="i"><use href="#people"/></svg>白名单 &amp; 规则</button>
           <button data-tab="memory"><svg class="i"><use href="#book"/></svg>语料 &amp; 人物记忆</button>
           <button data-tab="stickers"><svg class="i"><use href="#smile"/></svg>表情包</button>
@@ -187,11 +197,11 @@
 
       <section id="rules" class="stack" hidden>
         <div class="room-bar">
-          <button id="roleDefaults" class="room-tab"><svg class="i"><use href="#sliders"/></svg>角色默认</button>
+          <button id="roleDefaults" class="room-tab"><svg class="i"><use href="#sliders"/></svg>全局设置</button>
           <button id="roomsPrev" class="room-arrow" aria-label="向左滚动群聊">‹</button>
           <div id="roomTabs" role="navigation" aria-label="群聊列表"></div>
           <button id="roomsNext" class="room-arrow" aria-label="向右滚动群聊">›</button>
-          <button id="manageRooms" class="thin" aria-label="管理群聊" title="查找、添加或同步群聊"><svg class="i"><use href="#people"/></svg><span>管理群聊</span></button>
+          <button id="manageRooms" class="thin" aria-label="管理群聊" title="查找、添加或管理群聊"><svg class="i"><use href="#people"/></svg><span>管理群聊</span></button>
         </div>
         <dialog id="roomPicker" aria-labelledby="pickerTitle">
           <div class="stack">
@@ -199,211 +209,102 @@
             <form id="groupTools">
               <input id="gid" aria-label="手动添加群号或会话 ID" placeholder="输入群号 / 会话 ID" required>
               <button class="thin"><svg class="i"><use href="#plus"/></svg>添加</button>
-              <button type="button" id="syncGroups" class="thin"><svg class="i"><use href="#sync"/></svg>同步会话列表</button>
             </form>
+            <p id="groupSync" class="notice" role="status"></p>
             <p id="groupMsg" class="notice" role="status"></p>
             <div class="search"><svg class="i"><use href="#searchIcon"/></svg><input type="search" placeholder="搜索会话名称或 ID" aria-label="搜索会话名称或 ID" id="groupSearch"></div>
             <div id="groups" class="list"></div>
           </div>
         </dialog>
-        <div id="roomSettings" class="stack" hidden>
-          <section class="card room-heading">
-            <div class="flex grow">
-              <span class="avatar" id="roomIcon"></span>
-              <div class="grow"><h2 id="roomTitle"></h2><small id="roomIdentity"></small></div>
-            </div>
-            <div class="actions">
-              <button id="clearGroupOverride" class="bare">恢复默认</button>
-              <label class="check"><span id="roomState"></span><input type="checkbox" class="toggle" id="roomEnabled" aria-label="在本群启用角色"></label>
-            </div>
-          </section>
-          <div id="overrideFields" class="cols">
-            <section class="card stack">
-              <h2><svg class="i"><use href="#talk"/></svg>回复方式</h2>
-              <div>
-                <div class="row"><label for="ovProbSlider">被 @ 或引用时回复</label>
-                  <div class="percent"><input type="number" id="ovDirectProb" aria-label="本群回复概率百分比" min="0" max="100" step="0.01">%</div>
-                </div>
-                <input type="range" id="ovProbSlider" min="0" max="100" step="1">
-              </div>
-              <div class="pair">
-                <label class="field">最少连发条数<input type="number" id="ovBubbleMin" min="1" max="8"></label>
-                <label class="field">最多连发条数<input type="number" id="ovBubbleMax" min="1" max="8"></label>
-              </div>
-              <h3 id="ovDelayLabel">连发句间随机间隔（秒）</h3>
-              <div class="pair" role="group" aria-labelledby="ovDelayLabel">
-                <label class="field">最短间隔<input type="number" id="ovDelayMin" min="0" max="60" step="0.5"></label>
-                <label class="field">最长间隔<input type="number" id="ovDelayMax" min="0" max="60" step="0.5"></label>
-              </div>
-              <label class="field">主动插话间隔（秒）<input type="number" id="ovInterval" min="0" max="86400"><small>填 0 仅回应被 @ 或引用的消息，开启时至少间隔 30 秒。</small></label>
-              <label class="field">高频 @ 动态抑频
-                <select id="ovSuppress"><option value="">继承角色设置</option><option value="true">开启</option><option value="false">关闭</option></select>
-              </label>
-            </section>
-            <section class="card stack">
-              <div class="row wrap"><h2><svg class="i"><use href="#clock"/></svg>小时限流</h2><small>滚动 60 分钟 · 0 表示不限</small></div>
-              <div class="pair">
-                <label class="field">本群回复轮数<input type="number" id="ovChatTurns" min="0" max="1000"></label>
-                <label class="field">其中主动插话轮数<input type="number" id="ovProactiveTurns" min="0" max="1000"></label>
-                <label class="field">本群消息条数<input type="number" id="ovChatBubbles" min="0" max="3000"></label>
-                <label class="field">被 @ 时豁免限流
-                  <select id="ovExempt"><option value="">继承角色设置</option><option value="true">豁免</option><option value="false">不豁免</option></select>
-                </label>
-              </div>
-              <div class="notice-field">
-                <div class="row">
-                  <label class="field" for="ovRateLimitNotice">被限流且被 @ 时的自定义提示</label>
-                  <button type="button" class="bare" id="resetRateLimitNotice" hidden>恢复继承</button>
-                </div>
-                <input type="text" id="ovRateLimitNotice" maxlength="200" aria-describedby="ovNoticeHint">
-                <small id="ovNoticeHint">清空后沿用角色默认提示，同群 60 秒内最多发一次。</small>
-              </div>
-            </section>
-            <small class="inherit-hint">灰色占位内容来自角色默认设置。连发条数和句间间隔分别成对保存，清空一对即可恢复该项继承。</small>
-          </div>
-        </div>
-        <div id="defaultSettings" class="stack">
-          <div class="cols rules">
+        <div id="tuning"></div>
+        <p id="policyMsg" class="notice" role="status"></p>
+        <div id="defaultSettings" class="stack" hidden>
+          <details id="advancedRules" class="card">
+            <summary><svg class="i"><use href="#sliders"/></svg>更多设置 <small>角色与时段、总限流、私聊与收集</small></summary>
             <div class="stack">
-              <section class="card stack">
-                <h2><svg class="i"><use href="#people"/></svg>角色通用设置</h2>
-                <p id="modeHint" class="notice"></p>
-                <label class="row check">
-                  <span><strong>观察模式下试跑模型决策</strong><small>执行全量选句、双重核对与避重，结果写入「实时追踪」，不外发消息。</small></span>
-                  <input type="checkbox" class="toggle" id="dryRunObserve">
-                </label>
-              </section>
-              <section class="card stack">
-                <h2><svg class="i"><use href="#clock"/></svg>发言节奏</h2>
-                <div class="pair" id="rhythm">
-                  <label class="field">主动插话间隔
-                    <select id="pace">
-                      <option value="0">仅被 @ 或引用</option><option value="75">活跃 · 75 秒</option>
-                      <option value="180">适中 · 3 分钟</option><option value="600">佛系 · 10 分钟</option><option value="custom">自定义秒数</option>
-                    </select>
+              <div class="cols rules">
+                <div class="stack">
+                  <section class="card stack">
+                    <h2><svg class="i"><use href="#people"/></svg>角色通用设置</h2>
+                    <p id="modeHint" class="notice"></p>
+                    <label class="row check">
+                      <span><strong>全局保险开启时试跑模型决策</strong><small>执行全量选句、双重核对与避重，结果写入「实时追踪」，不外发消息。</small></span>
+                      <input type="checkbox" class="toggle" id="dryRunObserve">
+                    </label>
+                  </section>
+                  <section class="card stack">
+                    <h2><svg class="i"><use href="#clock"/></svg>发言节奏</h2>
+                    <div><label class="field" for="startHour">活跃时段 · 北京时间</label>
+                      <div class="time"><select id="startHour" aria-label="开始时间"></select><small>至</small><select id="endHour" aria-label="结束时间"></select></div>
+                    </div>
+                    <small>起止相同表示全天。时段只限制主动插话。</small>
+                    <label class="field"><span class="row">补充人设说明 <span id="personaLength" class="num"></span></span>
+                      <textarea id="persona" maxlength="600" rows="3" placeholder="例如，习惯冷幽默，优先挑简短、有反差的原话"></textarea>
+                    </label>
+                  </section>
+                </div>
+                <div class="stack">
+                  <section class="card stack" id="replyPolicyCard">
+                    <h2><svg class="i"><use href="#sliders"/></svg>角色总限流与抑频</h2>
+                    <small>所有群共享滚动 60 分钟额度，0 表示不限。</small>
+                    <label class="field">角色总回复轮数
+                      <input type="number" id="hourlyGlobalTurns" min="0" max="5000" step="1" value="60">
+                    </label>
+                    <h3>高频 @ 抑频参数</h3>
+                    <div class="pair" id="mentionSuppressFields">
+                      <label class="field">窗口（分钟）
+                        <input type="number" id="mentionSuppressWindow" min="5" max="360" step="1" value="60">
+                      </label>
+                      <label class="field">阈值（次）
+                        <input type="number" id="mentionSuppressThreshold" min="1" max="50" step="1" value="3">
+                      </label>
+                      <label class="field">抑频强度
+                        <input type="number" id="mentionSuppressStrength" min="0.1" max="3.0" step="any" value="0.5">
+                      </label>
+                    </div>
+                    <small id="mentionSuppressPreview"></small>
+                  </section>
+                  <section class="card stack" id="botPeersCard">
+                    <div class="row"><h2><svg class="i"><use href="#shield"/></svg>机器人账号防互刷</h2><span id="botPeerCount" class="tag num"></span></div>
+                    <p class="sub">同群内，标注的机器人共享回复次数和冷却时间。即使被 @ 也不豁免。</p>
+                    <div class="accounts-field">
+                      <div class="row wrap">
+                        <label class="field" for="botPeerAccounts">机器人账号</label>
+                        <button type="button" class="thin" id="fillBotPeers" hidden><svg class="i"><use href="#plus"/></svg>一键填入本机其他角色账号</button>
+                      </div>
+                      <textarea id="botPeerAccounts" rows="2" maxlength="2000" placeholder="QQ 号或账号 ID，用逗号、空格或换行分隔" spellcheck="false"></textarea>
+                    </div>
+                    <div id="botPeerList" class="tags"></div>
+                    <div class="pair">
+                      <label class="field">每小时回复上限<input type="number" id="botPeerHourlyLimit" min="0" max="60" step="1"><small>0 表示完全不回复</small></label>
+                      <label class="field">冷却时间（秒）<input type="number" id="botPeerCooldownSec" min="0" max="3600" step="1"><small>0 表示不限间隔</small></label>
+                    </div>
+                    <p id="botPeerMsg" class="notice" role="status"></p>
+                  </section>
+                </div>
+              </div>
+              <div class="cols account-rules">
+                <section class="card stack">
+                  <div class="row"><h2><svg class="i"><use href="#talk"/></svg>私聊回复</h2><input type="checkbox" class="toggle" id="privateChatEnabled" aria-label="允许私聊回复"></div>
+                  <p class="sub">受全局保险控制，只回应私聊，不主动发言。群聊概率、活跃时段和小时限流均不影响私聊。</p>
+                  <label class="field"><span class="row">私聊白名单 <span id="privateWhitelistCount" class="num"></span></span>
+                    <textarea id="privateWhitelist" rows="2" maxlength="4000" placeholder="留空允许所有人，多个账号用逗号或换行分隔" spellcheck="false"></textarea>
                   </label>
-                  <div><label class="field" for="startHour">活跃时段 · 北京时间</label>
-                    <div class="time"><select id="startHour" aria-label="开始时间"></select><small>至</small><select id="endHour" aria-label="结束时间"></select></div>
-                  </div>
-                </div>
-                <label class="field" id="customPace" hidden>间隔秒数（0 或 30–86400）<input type="number" id="interval" min="0" max="86400" step="1" required></label>
-                <small>起止相同表示全天。时段只限制主动插话。</small>
-                <label class="field"><span class="row">补充人设说明 <span id="personaLength" class="num"></span></span>
-                  <textarea id="persona" maxlength="600" rows="3" placeholder="例如，习惯冷幽默，优先挑简短、有反差的原话"></textarea>
-                </label>
-              </section>
-              <section class="card stack" id="botPeersCard">
-                <div class="row"><h2><svg class="i"><use href="#shield"/></svg>机器人账号防互刷</h2><span id="botPeerCount" class="tag num"></span></div>
-                <p class="sub">同群内，标注的机器人共享回复次数和冷却时间。即使被 @ 也不豁免。</p>
-                <div class="accounts-field">
-                  <div class="row wrap">
-                    <label class="field" for="botPeerAccounts">机器人账号</label>
-                    <button type="button" class="thin" id="fillBotPeers" hidden><svg class="i"><use href="#plus"/></svg>一键填入本机其他角色账号</button>
-                  </div>
-                  <textarea id="botPeerAccounts" rows="2" maxlength="2000" placeholder="QQ 号或账号 ID，用逗号、空格或换行分隔" spellcheck="false"></textarea>
-                </div>
-                <div id="botPeerList" class="tags"></div>
-                <div class="pair">
-                  <label class="field">每小时回复上限<input type="number" id="botPeerHourlyLimit" min="0" max="60" step="1"><small>0 表示完全不回复</small></label>
-                  <label class="field">冷却时间（秒）<input type="number" id="botPeerCooldownSec" min="0" max="3600" step="1"><small>0 表示不限间隔</small></label>
-                </div>
-                <p id="botPeerMsg" class="notice" role="status"></p>
-              </section>
+                  <div id="privateWhitelistList" class="tags"></div>
+                  <p id="privateChatMsg" class="notice" role="status"></p>
+                </section>
+                <section class="card stack">
+                  <div class="row"><h2><svg class="i"><use href="#target"/></svg>自动收集目标账号</h2><input type="checkbox" class="toggle" id="collect" aria-label="自动收集目标账号发言"></div>
+                  <p class="sub">只收集白名单会话内的纯文字，跳过图片和卡片。可能保留一条前文，请先征得相关成员同意。</p>
+                  <label class="field"><span class="row">目标账号 <span id="targetCount" class="num"></span></span>
+                    <textarea id="targets" rows="2" maxlength="600" placeholder="QQ 号或账号 ID，用逗号或换行分隔" spellcheck="false"></textarea>
+                  </label>
+                  <div id="targetList" class="tags"></div>
+                  <p id="targetMsg" class="notice" role="status"></p>
+                </section>
+              </div>
             </div>
-            <section class="card stack" id="replyPolicyCard">
-              <div class="row wrap">
-                <h2><svg class="i"><use href="#sliders"/></svg>消息回复策略</h2>
-                <span class="tag" id="policySummaryTag"></span>
-              </div>
-              <div class="pair">
-                <label class="field">最少连发条数
-                  <input type="number" id="bubbleMin" min="1" max="8" step="1" value="2">
-                </label>
-                <label class="field">最多连发条数
-                  <input type="number" id="bubbleMax" min="1" max="8" step="1" value="5">
-                </label>
-              </div>
-              <small id="bubbleHint">每次回复按顺序连发 2–5 条原话。</small>
-              <h3 id="polDelayLabel">连发句间随机间隔（秒）</h3>
-              <div class="pair" role="group" aria-labelledby="polDelayLabel">
-                <label class="field">最短间隔<input type="number" id="polDelayMin" min="0" max="60" step="0.5" value="10"></label>
-                <label class="field">最长间隔<input type="number" id="polDelayMax" min="0" max="60" step="0.5" value="20"></label>
-              </div>
-              <small>长句通常多等一会儿，短句和表情包更快。两项相同则固定间隔，都填 0 则不等待。</small>
-              <label class="field">
-                <span class="row"><span>被 @ / 引用回复概率</span><strong id="directProbLabel" class="num">100%</strong></span>
-                <input type="range" aria-label="被 @ 回复概率" id="directProb" min="0" max="100" step="1" value="100">
-                <small>仅影响群聊，调低后可能跳过被 @ 或引用的消息。</small>
-              </label>
-              <div class="sep stack">
-                <div class="row wrap"><h3>小时限流策略</h3><small>滚动 60 分钟 · 0 表示不限</small></div>
-                <div class="pair">
-                  <label class="field">单群回复轮数
-                    <input type="number" id="hourlyChatTurns" min="0" max="1000" step="1" value="15">
-                  </label>
-                  <label class="field">其中主动插话轮数
-                    <input type="number" id="hourlyProactiveTurns" min="0" max="1000" step="1" value="6">
-                  </label>
-                  <label class="field">角色总回复轮数
-                    <input type="number" id="hourlyGlobalTurns" min="0" max="5000" step="1" value="60">
-                  </label>
-                  <label class="field">单群消息条数
-                    <input type="number" id="hourlyChatBubbles" min="0" max="3000" step="1" value="45">
-                  </label>
-                </div>
-                <label class="row check">
-                  <span><strong>被 @ 时豁免单群与全局小时上限</strong><small>主动插话和机器人防互刷仍受限制。</small></span>
-                  <input type="checkbox" class="toggle" id="hourlyDirectExempt">
-                </label>
-                <div class="notice-field">
-                  <div class="row">
-                    <label class="field" for="polRateLimitNotice">被限流且被 @ 时的自定义提示</label>
-                    <span class="num" id="noticeLength"></span>
-                  </div>
-                  <input type="text" id="polRateLimitNotice" maxlength="200" placeholder="例如，先歇一会儿，晚点再聊" aria-describedby="polNoticeHint">
-                  <small id="polNoticeHint">留空则保持静默，同群 60 秒内最多发一次。</small>
-                </div>
-              </div>
-              <div class="sep stack">
-                <label class="row check">
-                  <span><strong>高频被 @ 动态减少主动回复</strong><small>近期被 @ 次数越多，主动插话间隔越长、通过率越低。</small></span>
-                  <input type="checkbox" class="toggle" id="mentionSuppressEnabled" checked>
-                </label>
-                <div class="pair" id="mentionSuppressFields">
-                  <label class="field">窗口（分钟）
-                    <input type="number" id="mentionSuppressWindow" min="5" max="360" step="1" value="60">
-                  </label>
-                  <label class="field">阈值（次）
-                    <input type="number" id="mentionSuppressThreshold" min="1" max="50" step="1" value="3">
-                  </label>
-                  <label class="field">抑频强度
-                    <input type="number" id="mentionSuppressStrength" min="0.1" max="3.0" step="any" value="0.5">
-                  </label>
-                </div>
-                <small id="mentionSuppressPreview"></small>
-              </div>
-            </section>
-          </div>
-          <div class="cols account-rules">
-            <section class="card stack">
-              <div class="row"><h2><svg class="i"><use href="#talk"/></svg>私聊回复</h2><input type="checkbox" class="toggle" id="privateChatEnabled" aria-label="允许私聊回复"></div>
-              <p class="sub">跟随角色回复模式，只回应私聊，不主动发言。群聊概率、活跃时段和小时限流均不影响私聊。</p>
-              <label class="field"><span class="row">私聊白名单 <span id="privateWhitelistCount" class="num"></span></span>
-                <textarea id="privateWhitelist" rows="2" maxlength="4000" placeholder="留空允许所有人，多个账号用逗号或换行分隔" spellcheck="false"></textarea>
-              </label>
-              <div id="privateWhitelistList" class="tags"></div>
-              <p id="privateChatMsg" class="notice" role="status"></p>
-            </section>
-            <section class="card stack">
-              <div class="row"><h2><svg class="i"><use href="#target"/></svg>自动收集目标账号</h2><input type="checkbox" class="toggle" id="collect" aria-label="自动收集目标账号发言"></div>
-              <p class="sub">只收集白名单会话内的纯文字，跳过图片和卡片。可能保留一条前文，请先征得相关成员同意。</p>
-              <label class="field"><span class="row">目标账号 <span id="targetCount" class="num"></span></span>
-                <textarea id="targets" rows="2" maxlength="600" placeholder="QQ 号或账号 ID，用逗号或换行分隔" spellcheck="false"></textarea>
-              </label>
-              <div id="targetList" class="tags"></div>
-              <p id="targetMsg" class="notice" role="status"></p>
-            </section>
-          </div>
+          </details>
           <details id="settings" class="card">
             <summary><svg class="i"><use href="#cable"/></svg>平台与连接设置 <small>角色信息、通道凭据与管理员</small></summary>
             <form id="editForm" class="stack" autocomplete="off">
@@ -413,7 +314,6 @@
             </form>
           </details>
         </div>
-        <p id="policyMsg" class="notice" role="status"></p>
       </section>
 
       <section id="memory" class="stack" hidden>
@@ -704,7 +604,7 @@
   <form id="newForm" class="stack" autocomplete="off">
     <div class="row"><h2 id="createTitle">新建角色</h2><button type="button" class="bare" id="cancelNew" aria-label="关闭新建角色"><svg class="i"><use href="#x"/></svg></button></div>
     <div id="newFields" class="stack"></div>
-    <small>创建后默认处于观察模式，白名单为空。</small>
+    <small>创建后默认开启全局保险，白名单为空。</small>
     <p class="notice" id="newMsg" role="alert"></p>
     <div class="actions"><button class="primary">创建并连接</button></div>
   </form>

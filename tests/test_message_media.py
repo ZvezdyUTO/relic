@@ -50,6 +50,39 @@ class TestMessageMedia(unittest.TestCase):
             get.return_value = b"not an image"
             self.assertEqual(self.http.get(url).status_code, 404)
 
+    def test_group_avatar_only_for_known_qq_groups_of_the_selected_role(self) -> None:
+        url = "/api/bots/bot/platform/group-avatar/12345"
+        self.manager.get_panel_cached("wh").sync_rooms([("12345", "Webhook")])
+        with patch.object(OneBotSender, "download_url") as get:
+            self.assertEqual(self.http.get(url).status_code, 404)
+            self.manager.get_panel_cached("bot").sync_rooms([("12345", "示例群"), ("01234", "非法群号")])
+            self.assertEqual(self.http.get(url, headers={"X-Admin-Token": ""}).status_code, 401)
+            for path in (
+                url.replace("/bot/", "/wh/"), url.replace("/bot/", "/other/"),
+                url.replace("/bot/", "/unknown/"), url.replace("12345", "01234"),
+                url.replace("12345", "private:12345"), url + "a",
+            ):
+                self.assertEqual(self.http.get(path).status_code, 404)
+            get.assert_not_awaited()
+            raw = io.BytesIO()
+            Image.new("RGB", (300, 300)).save(raw, format="PNG")
+            get.return_value = raw.getvalue()
+            res = self.http.get(url)
+            get.assert_awaited_once_with("https://p.qlogo.cn/gh/12345/12345/100", max_bytes=256 * 1024)
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.headers["content-type"], "image/jpeg")
+            self.assertEqual(res.headers["cache-control"], "no-store")
+            self.assertIn("img-src 'self' data:", res.headers["content-security-policy"])
+            with Image.open(io.BytesIO(res.content)) as img:
+                self.assertEqual(img.format, "JPEG")
+                self.assertEqual(img.size, (100, 100))
+            get.return_value = b"not an image"
+            self.assertEqual(self.http.get(url).status_code, 404)
+            get.side_effect = TimeoutError("upstream URL")
+            failure = self.http.get(url)
+            self.assertEqual(failure.status_code, 404)
+            self.assertNotIn("upstream", failure.text)
+
     def test_media_is_detected_without_parsing_truncated_message_text(self) -> None:
         for chat in ("12345", "private:12345"):
             self.obs.log_event(EventLogEntry("received", "caption", chat_key=chat, message_id="10"))

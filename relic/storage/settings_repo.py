@@ -41,7 +41,11 @@ class SettingsRepo:
         if not rooms:
             return
         with self.pool.connect() as db:
-            db.executemany("INSERT OR REPLACE INTO rooms VALUES(?,?)", rooms)
+            db.executemany(
+                "INSERT INTO rooms(chat, name) VALUES(?,?) "
+                "ON CONFLICT(chat) DO UPDATE SET name=excluded.name WHERE rooms.name IS NOT excluded.name",
+                rooms,
+            )
         for gid, gname in rooms:
             self.known_rooms[gid] = gname
 

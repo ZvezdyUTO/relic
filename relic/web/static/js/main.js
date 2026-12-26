@@ -1,3 +1,4 @@
+import { lastTab, lastView, rememberApi, rememberTab } from "./navigation.js";
 import {
   authCancelled,
   botApi,
@@ -162,7 +163,9 @@ async function overview(preferredId) {
     if (changed) renderRoles();
     const session = getActiveSession();
     if (preferredId || !session || (session.view === "empty" && bots.length)) {
-      if (bots.length) selectRole(preferredId || bots[0].bot_id, true);
+      const target = preferredId ? { id: preferredId } : lastView(bots);
+      if (target.view === "api") $("navApi").click();
+      else if (target.id) selectRole(target.id, true);
       else navigate("empty");
     } else if (session.view === "api") {
       paintConfig(config);
@@ -172,6 +175,8 @@ async function overview(preferredId) {
       if (bot) {
         Object.assign(session.bot, bot);
         header(session);
+        session.refreshSafety?.();
+        if (session.tab === "rules") session.refreshRooms?.();
         if (changed) session.refreshPeerShortcut();
         paintMemoryControls(session, config);
       } else {
@@ -243,7 +248,7 @@ function initPlatformBar(s) {
     feedback("webMsg", "WebUI 配置已保存。", "good");
     refreshNap(s);
   }));
-  $("refreshNap").onclick = () => refreshNap(s);
+  if ("popover" in $("nap")) $("nap").popover = "auto";
   $("restartNap").onclick = () => restartNap(s);
   $("refreshQr").onclick = () => refreshNap(s, "refresh-qr");
   refreshNap(s);
@@ -255,7 +260,7 @@ async function restartNap(s) {
   clearTimeout(s.napTimer);
   const ticket = ++s.napSeq;
   const valid = () => current(s) && ticket === s.napSeq;
-  s.napBusy = $("restartNap").disabled = $("refreshNap").disabled = true;
+  s.napBusy = $("restartNap").disabled = true;
   badge("napState", "正在重启 NapCat…", "warn");
   $("napState").prepend(dot("warn"));
   feedback("napError");
@@ -272,7 +277,7 @@ async function restartNap(s) {
     }
   } finally {
     if (valid()) {
-      s.napBusy = $("restartNap").disabled = $("refreshNap").disabled = false;
+      s.napBusy = $("restartNap").disabled = false;
       if (!authCancelled) s.napTimer = setTimeout(() => refreshNap(s), 2500);
     }
   }
@@ -327,7 +332,6 @@ async function refreshNap(s, action = "status", uin) {
   const ticket = ++s.napSeq;
   const valid = () => current(s) && ticket === s.napSeq;
   let delay = 4000;
-  $("refreshNap").disabled = true;
   s.napBusy = $("napLogin").inert = action !== "status";
   try {
     let data = await botApi(s, "/napcat/" + action, action === "status" ? undefined : uin ? { uin } : {});
@@ -348,7 +352,7 @@ async function refreshNap(s, action = "status", uin) {
     }
   } finally {
     if (valid()) {
-      s.napBusy = $("refreshNap").disabled = $("napLogin").inert = false;
+      s.napBusy = $("napLogin").inert = false;
       if (!authCancelled && !document.hidden) s.napTimer = setTimeout(() => refreshNap(s), delay);
     }
   }
@@ -356,20 +360,23 @@ async function refreshNap(s, action = "status", uin) {
 
 function showTab(s, tab) {
   s.tab = tab;
-  const nap = $("nap");
-  if (tab === "monitor" && "popover" in nap) nap.popover = "auto";
-  else nap.removeAttribute("popover");
+  rememberTab(s.id, tab);
   $("policyStatus").open = false;
-  for (const b of document.querySelectorAll("[data-tab]")) {
+  for (const b of s.tabs) {
     const selected = b.dataset.tab === tab;
     b.setAttribute("aria-current", selected);
     $(b.dataset.tab).hidden = !selected;
+    if (selected) b.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   if (tab === "monitor") {
     refreshMonitorAll(s);
     startMonitorStream(s);
   } else {
     stopMonitorStream(s);
+  }
+  if (tab === "rules") {
+    s.revealRoom();
+    s.refreshRooms();
   }
   if (tab === "stickers") paintStickers(s);
   if (tab === "sandbox") {
@@ -415,8 +422,17 @@ async function selectRole(id, force = false) {
     initStickers(s);
     initChat(s);
     initPlatformBar(s);
-    document.querySelectorAll("[data-tab]").forEach((b) => { b.onclick = () => showTab(s, b.dataset.tab); });
-    showTab(s, "monitor");
+    s.tabs = [...document.querySelectorAll("[data-tab]")];
+    for (const b of s.tabs) b.onclick = () => showTab(s, b.dataset.tab);
+    // 窄屏上把用量放进概览，切换页面时保持导航栏可用宽度不变。
+    const compact = matchMedia("(max-width: 970px)");
+    const placeUsage = () => {
+      if (compact.matches) $("metricsGrid").after($("policyStatus"));
+      else s.tabs[0].closest(".role-nav").append($("policyStatus"));
+    };
+    compact.addEventListener("change", placeUsage, { signal: s.controller.signal });
+    placeUsage();
+    showTab(s, lastTab(id, s.tabs.map(b => b.dataset.tab)));
   } catch (e) {
     if (current(s)) problem(e.message, () => selectRole(id, true));
   }
@@ -440,6 +456,7 @@ $("navApi").onclick = () => {
   if (getActiveSession()?.view === "api") return menu(false);
   if (!canLeave()) return;
   const s = navigate("api");
+  rememberApi();
   initModels(s, (api) => {
     overviewSeq++;
     config = api;

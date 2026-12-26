@@ -1,30 +1,27 @@
-/* Keep the shared bot header and platform controls intact on other tabs. */
-.role-nav { display:contents; }
-#monitorNapToggle,.track-mode-icon,.track-edit,.track-close,.role-nav #policyStatus { display:none; }
-main:has(#botView:not([hidden]) #monitor:not([hidden])) {
+#monitorNapToggle,.track-edit,.track-close,.role-nav #policyStatus { display:none; }
+main:has(#botView:not([hidden])) {
+  min-height:100dvh;
   --space:clamp(16px,2.2vw,32px);
   --track-gap:clamp(14px,1.6vw,24px);
   --track-card:#131921;
   --track-line:#28313c;
   background:#0d1117;
 }
-main:has(#monitor:not([hidden])) header { border:0; }
-main:has(#monitor:not([hidden])) .bar { min-height:79px; padding-block:9px; }
-main:has(#monitor:not([hidden])) .workspace { padding-block:0 var(--track-gap); }
-main:has(#monitor:not([hidden])) .track-mode-icon { display:block; width:15px; height:15px; }
-main:has(#monitor:not([hidden])) #renameRole { padding:4px; color:var(--muted); }
-main:has(#monitor:not([hidden])) #renameRole span { display:none; }
-main:has(#monitor:not([hidden])) .track-edit { display:block; width:15px; height:15px; }
-main:has(#monitor:not([hidden])) #roleActions { gap:12px; flex-shrink:0; }
-main:has(#monitor:not([hidden])) #identity span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-#botView:has(#monitor:not([hidden])) .role-nav {
+main:has(#botView:not([hidden])) header { border:0; }
+main:has(#botView:not([hidden])) .bar { min-height:79px; padding-block:9px; }
+main:has(#botView:not([hidden])) .workspace { padding-block:0 var(--track-gap); }
+main:has(#botView:not([hidden])) #renameRole { padding:4px; color:var(--muted); }
+main:has(#botView:not([hidden])) #renameRole span { display:none; }
+main:has(#botView:not([hidden])) .track-edit { display:block; width:15px; height:15px; }
+main:has(#botView:not([hidden])) #roleActions { gap:12px; flex-shrink:0; }
+main:has(#botView:not([hidden])) #identity span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.role-nav {
   display:flex; align-items:center; gap:20px; background:var(--sidebar);
   margin:0 calc(-1 * var(--space)) var(--track-gap); padding-inline:var(--space);
   border-bottom:1px solid var(--track-line);
 }
-.role-nav .tabs:has([data-tab=monitor][aria-current=true]) { margin:0; border:0; flex:1; gap:clamp(16px,2.4vw,35px); }
-.role-nav .tabs:has([data-tab=monitor][aria-current=true]) button { height:46px; padding:0; gap:8px; }
-[data-tab=monitor][aria-current=true] .track-tab-prefix { display:none; }
+.role-nav .tabs { margin:0; border:0; flex:1; gap:clamp(16px,2.4vw,35px); }
+.role-nav .tabs button { height:46px; padding:0; gap:8px; }
 #botView:has(#monitor:not([hidden])) #policyStatus { display:block; position:relative; flex:none; }
 #policyStatus summary { gap:7px; color:var(--muted); font-size:12.5px; min-height:38px; }
 #policyStatus summary strong { font-weight:450; }
@@ -36,7 +33,7 @@ main:has(#monitor:not([hidden])) #identity span { overflow:hidden; text-overflow
   padding:12px; background:var(--track-card); border:1px solid var(--edge); border-radius:12px; box-shadow:0 16px 48px #0006;
 }
 @supports selector(:popover-open) {
-  main:has(#nap[popover]):has(#monitor:not([hidden])) #monitorNapToggle {
+  main:has(#nap[popover]) #monitorNapToggle {
     display:inline-flex; padding-right:17px; border-radius:0; border-right-color:var(--line); font-weight:500;
     color:#b9c7d6; gap:6px;
   }
@@ -59,6 +56,11 @@ main:has(#monitor:not([hidden])) #identity span { overflow:hidden; text-overflow
 #monitorMore .metrics-grid { margin-block:16px; }
 #monitorMore .actions { border-top:1px solid var(--line); padding-top:14px; }
 #monitorMore #clearObs { margin-left:auto; }
+
+#monitorMore #policyStatus { margin-bottom:12px; }
+#monitorMore #policyStatus summary strong { display:inline; }
+#monitorMore .policy-rooms { position:static; width:auto; box-shadow:none; }
+main:has(#savebar:not([hidden])) .workspace { padding-bottom:108px; }
 
 /* Filters, pinned workers, history and detail each have their own scroll boundary. */
 #monitor {
@@ -155,20 +157,18 @@ main:has(#monitor:not([hidden])) #identity span { overflow:hidden; text-overflow
 @media (max-width:1240px) {
   #monitor { gap:12px; }
   #policyStatus summary strong { display:none; }
-  .role-nav .tabs:has([data-tab=monitor][aria-current=true]) { gap:16px; }
+  .role-nav .tabs { gap:16px; }
 }
 @media (max-width:760px) {
-  main:has(#monitor:not([hidden])) .bar { flex-wrap:wrap; }
-  main:has(#monitor:not([hidden])) #roleActions { gap:5px; }
-  main:has(#nap[popover]):has(#monitor:not([hidden])) #monitorNapToggle { font-size:12px; padding:0 8px 0 0; }
+  main:has(#botView:not([hidden])) .bar { flex-wrap:wrap; }
+  main:has(#botView:not([hidden])) #roleActions { gap:5px; }
+  main:has(#nap[popover]) #monitorNapToggle { font-size:12px; padding:0 8px 0 0; }
   #roleActions #monitorNapToggle .i,#policyStatus summary .tag:last-child { display:none; }
-  main:has(#monitor:not([hidden])) .mode button { padding-inline:7px; }
-  main:has(#monitor:not([hidden])) .track-mode-icon { display:none; }
-  main:has(#monitor:not([hidden])) #toggleBot { padding-inline:8px; }
+  main:has(#botView:not([hidden])) #toggleBot { padding-inline:8px; }
   #monitor { grid-template-columns:minmax(0,1fr); height:auto; }
   #monitor .track-feed { height:clamp(365px,55dvh,535px); }
   #monitorDetail { scroll-margin-top:138px; }
-  #botView:has(#monitor:not([hidden])) .role-nav { gap:10px; }
+  .role-nav { gap:10px; }
   #monitorMore .metrics-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   #monitorMore .stat { padding:10px; }
   #monitorMore .stat b { font-size:15px; }
@@ -177,6 +177,5 @@ main:has(#monitor:not([hidden])) #identity span { overflow:hidden; text-overflow
 }
 @media (max-width:370px) {
   main #roleActions #monitorNapToggle :is(.track-online,.track-check) { display:none; }
-  main:has(#monitor:not([hidden])) .mode button { padding-inline:4px; }
-  main:has(#monitor:not([hidden])) #toggleBot { padding-inline:5px; }
+  main:has(#botView:not([hidden])) #toggleBot { padding-inline:5px; }
 }

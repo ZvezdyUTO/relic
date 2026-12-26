@@ -1,0 +1,37 @@
+// 标签页各自恢复位置。新标签页没有历史时，沿用浏览器上次的位置。
+const prefix = "relic.nav.";
+function read(key) {
+  for (const store of ["sessionStorage", "localStorage"]) {
+    try {
+      const value = window[store].getItem(prefix + key);
+      if (value !== null) return value;
+    } catch { /* 存储不可用时仍可操作控制台。 */ }
+  }
+}
+
+function write(key, value) {
+  for (const store of ["sessionStorage", "localStorage"]) {
+    try { window[store].setItem(prefix + key, value); } catch { /* 浏览器可能禁止持久化。 */ }
+  }
+}
+
+export function lastView(bots) {
+  const view = read("view");
+  if (view === "api") return { view };
+  const bot = bots.find(b => "role:" + b.bot_id === view) || bots[0];
+  return bot ? { view: "role", id: bot.bot_id } : { view: "empty" };
+}
+
+export function lastTab(id, tabs) {
+  const tab = read("tab." + id);
+  return tabs.includes(tab) ? tab : "monitor";
+}
+
+export function rememberTab(id, tab) {
+  write("view", "role:" + id);
+  write("tab." + id, tab);
+}
+
+export const rememberApi = () => write("view", "api");
+export const lastRoom = id => read("room." + id);
+export const rememberRoom = (id, room) => write("room." + id, room);

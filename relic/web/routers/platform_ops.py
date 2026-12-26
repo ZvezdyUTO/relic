@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from PIL.Image import DecompressionBombError
 
 from relic.domain.settings import QQ_ID_RE
 from relic.platforms.onebot.provisioning import restart_napcat_instance
@@ -24,19 +25,35 @@ from relic.web.security import MAX_WEBHOOK_BYTES, read_json_bounded, read_raw_bo
 def build_platform_ops_router(ctx: WebContext) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/api/bots/{bot_id}/platform/avatar/{uid}")
-    async def qq_avatar(bot_id: str, uid: str) -> Response:
-        entry = ctx.reg.get(bot_id.strip().lower())
-        if not entry or entry["platform"] != "onebot_v11" or not QQ_ID_RE.fullmatch(uid):
-            raise HTTPException(status_code=404, detail="无可用头像")
-        url = f"https://q1.qlogo.cn/g?b=qq&nk={uid}&s=100"
+    async def _avatar_response(url: str) -> Response:
         try:
             async with asyncio.timeout(5):
                 data = await OneBotSender.download_url(url, max_bytes=256 * 1024)
-                jpeg = await asyncio.to_thread(poster, data)
-        except (httpx.HTTPError, OSError, ValueError, TimeoutError):
+                jpeg = await asyncio.to_thread(poster, data, max_side=100)
+        except (httpx.HTTPError, OSError, ValueError, DecompressionBombError):
             raise HTTPException(status_code=404, detail="无可用头像") from None
         return Response(content=jpeg, media_type="image/jpeg")
+
+    @router.get("/api/bots/{bot_id}/platform/avatar/{uid}")
+    async def qq_avatar(bot_id: str, uid: str) -> Response:
+        entry = await asyncio.to_thread(ctx.reg.get, bot_id.strip().lower())
+        if not entry or entry["platform"] != "onebot_v11" or not QQ_ID_RE.fullmatch(uid):
+            raise HTTPException(status_code=404, detail="无可用头像")
+        return await _avatar_response(f"https://q1.qlogo.cn/g?b=qq&nk={uid}&s=100")
+
+    @router.get("/api/bots/{bot_id}/platform/group-avatar/{gid}")
+    async def qq_group_avatar(bot_id: str, gid: str) -> Response:
+        bid = bot_id.strip().lower()
+
+        def known_group() -> bool:
+            entry = ctx.reg.get(bid)
+            if not entry or entry["platform"] != "onebot_v11":
+                return False
+            return gid in ctx.get_panel(bid).known_rooms
+
+        if not QQ_ID_RE.fullmatch(gid) or not await asyncio.to_thread(known_group):
+            raise HTTPException(status_code=404, detail="无可用头像")
+        return await _avatar_response(f"https://p.qlogo.cn/gh/{gid}/{gid}/100")
 
     async def _platform_status(bot_id: str) -> dict[str, Any]:
         bid = bot_id.strip().lower()

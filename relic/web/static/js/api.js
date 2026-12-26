@@ -65,7 +65,7 @@ export function initAuthDialog() {
   };
 }
 
-export async function request(path, { body, method, scope, image = false, onHeaders } = {}) {
+export async function request(path, { body, method, scope, image = false, onHeaders, promptAuth = true } = {}) {
   check(scope);
   const headers = {};
   const token = sessionStorage.getItem(tokenKey);
@@ -83,7 +83,7 @@ export async function request(path, { body, method, scope, image = false, onHead
     options.body = JSON.stringify(body ?? {});
   }
   let res = await fetch("/api/" + path, options);
-  if (res.status === 401) {
+  if (res.status === 401 && promptAuth) {
     check(scope);
     if (sessionStorage.getItem(tokenKey) === token && !(await authenticate())) {
       throw Error("需要管理令牌才能访问控制台");
