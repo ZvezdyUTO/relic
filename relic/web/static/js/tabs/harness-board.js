@@ -1,3 +1,4 @@
+import { fetchEfforts } from "./harness-efforts.js";
 import { $, node, button, icon } from "../dom.js";
 import { confirmAction } from "../controls.js";
 import { backendList, backendOf, botName, catalog, defaults, groupName, local, modelName, nameOf, primary, processOf, purposes, roomKeys, roomOverride } from "./harness-routing.js";
@@ -43,6 +44,47 @@ function choice(title, text, select, cls) {
   const label = node("label", null, cls);
   label.append(title, text, node("span", null, "hb-chevron"), select);
   return label;
+}
+
+function roomEffort(s, room, change, backend, values, key, name) {
+  const cat = catalog(s.models, backend);
+  const custom = room.override[roomKeys[key]];
+  const model = custom || values[key] || cat.defaults?.model;
+  const prop = key === "gate" ? "gate_model_effort" : "model_effort";
+  const saved = room.override[prop] || "";
+  const inherited = !custom || custom === values[key] ? values[key + "_effort"] : "";
+  const select = node("select");
+  const title = purposes[key] + "推理强度";
+  select.setAttribute("aria-label", name + " · " + title);
+  const text = node("strong", "加载中", "rd-type");
+  const field = choice(node("span", "强度", "rd-label"), text, select, "rd-choice rd-effort");
+  field.classList.toggle("rd-local", !!saved);
+  select.disabled = true;
+  select.onchange = () => {
+    const override = roomOverride(s.models, room, prop, select.value);
+    select.value = saved;
+    change(room, override);
+  };
+  function fill(list) {
+    const label = id => list.find(item => item.id === id)?.name || id;
+    const fallback = inherited ? "跟随默认 · " + label(inherited) : "模型默认";
+    options(select, list, saved, fallback);
+    select.disabled = !list.length && !saved;
+    text.textContent = saved ? label(saved) : select.disabled ? "不支持" : label(inherited) || "默认";
+    field.title = title + " · " + (saved || select.disabled ? text.textContent : fallback);
+  }
+  const cached = cat.efforts_by_model?.[model];
+  if (cached) fill(cached);
+  else if (!model) fill(cat.efforts || []);
+  else if (cat.models?.length && processOf(s.models, backend)?.status === "connected") {
+    fetchEfforts(s, backend.slice(4), model).then(list => {
+      if (select.isConnected) fill(list);
+    }).catch(err => {
+      text.textContent = "不可用";
+      field.title = err.message;
+    });
+  } else text.textContent = saved || "未连接";
+  return field;
 }
 
 function roomCard(s, room, change) {
@@ -99,7 +141,10 @@ function roomCard(s, room, change) {
       select.value = custom || "";
       change(room, override);
     };
-    article.append(field);
+    const route = node("div", null, "rd-route");
+    route.append(field);
+    if (backend.startsWith("acp:")) route.append(roomEffort(s, room, change, backend, values, key, name));
+    article.append(route);
   }
   article.append(activity);
   return { article, status, activity, room };

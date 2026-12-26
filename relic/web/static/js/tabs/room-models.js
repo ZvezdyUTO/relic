@@ -1,3 +1,4 @@
+import { fetchEfforts } from "./harness-efforts.js";
 import { request, run } from "../api.js";
 import { button, node, toast } from "../dom.js";
 import { confirmSwitch, options } from "./harness-board.js";
@@ -17,21 +18,6 @@ function field(label, control) {
   return wrap;
 }
 
-export async function fetchEfforts(s, id, model) {
-  s.effortRequests ||= new Map();
-  const key = JSON.stringify([id, model]);
-  if (!s.effortRequests.has(key)) {
-    const path = "models/harnesses/" + encodeURIComponent(id) + "/efforts";
-    const load = request(path, { scope: s, body: { model_id: model } }).then(({ efforts }) => {
-      const cat = catalog(s.models, "acp:" + id);
-      cat.efforts_by_model = { ...cat.efforts_by_model, [model]: efforts };
-      return efforts;
-    }).finally(() => s.effortRequests.delete(key));
-    s.effortRequests.set(key, load);
-  }
-  return s.effortRequests.get(key);
-}
-
 function modelPicker(s, slot, changed, room) {
   const wrap = node("div", null, "model-picker");
   const backends = backendList(s.models);
@@ -44,7 +30,7 @@ function modelPicker(s, slot, changed, room) {
     const next = backend.value;
     backend.value = slot.backend;
     if (!await confirmSwitch(s, slot.backend || global, next || global, [room], { reset: !next }) || !wrap.isConnected) return;
-    Object.assign(slot, { backend: next, model: "", effort: "", gate: "" });
+    Object.assign(slot, { backend: next, model: "", effort: "", gate: "", gateEffort: "" });
     backend.value = next;
     backend.options[0].text = label();
     changed(slot);
@@ -126,7 +112,7 @@ export async function paintRoomModels(s, root, overrides, changed, chatKey) {
   body.className = "card stack room-model";
   body.append(node("h3", "本群模型与 Harness"));
   const slot = { backend: overrides.model_backend || "", model: overrides.model_id || "",
-    effort: overrides.model_effort || "", gate: overrides.gate_model_id || "" };
+    effort: overrides.model_effort || "", gateEffort: overrides.gate_model_effort || "", gate: overrides.gate_model_id || "" };
   try {
     s.models ||= await request("models/state", { scope: s });
     if (!body.isConnected) return;

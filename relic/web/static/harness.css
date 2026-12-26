@@ -43,6 +43,9 @@
   align-items:center; gap:10px; min-height:35px; padding:5px 10px; border:1px solid var(--edge);
   border-radius:2px; background:var(--well); font-size:13px;
 }
+#rg-cards .rd-route { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px; }
+#rg-cards .rd-route .rd-choice { grid-template-columns:auto minmax(0,1fr) 10px; gap:5px; padding-inline:6px; }
+#rg-cards .rd-route .rd-effort { width:110px; font-size:12px; }
 #rg-cards .rd-label { color:var(--muted); font-size:12px; }
 #rg-cards .rd-local .rd-label,#rg-cards .rd-follow.rd-local { color:var(--blue); font-weight:600; }
 #rg-cards .hb-chevron { flex:none; width:6px; height:6px; justify-self:center; margin:-3px 3px 0; border:solid currentColor; border-width:0 1px 1px 0; transform:rotate(45deg); }

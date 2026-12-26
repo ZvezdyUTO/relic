@@ -50,13 +50,13 @@ test("a one-model edit pins the current room instance, and reset drops both over
   assert.equal(local(follower), false);
 });
 
-test("model-specific effort only belongs to the chosen reply model", () => {
+test("changing a model clears only its own effort", () => {
   const state = example();
-  const room = { override: { model_backend: "acp:b", model_id: "custom", model_effort: "high", gate_model_id: "other" } };
+  const room = { override: { model_backend: "acp:b", model_id: "custom", model_effort: "high", gate_model_id: "other", gate_model_effort: "low" } };
   assert.deepEqual(roomOverride(state, room, "gate_model_id", ""), {
     model_backend: "acp:b", model_id: "custom", model_effort: "high",
   });
-  assert.deepEqual(roomOverride(state, room, "model_id", ""), { model_backend: "acp:b", gate_model_id: "other" });
+  assert.deepEqual(roomOverride(state, room, "model_id", ""), { model_backend: "acp:b", gate_model_id: "other", gate_model_effort: "low" });
   assert.equal(room.override.model_effort, "high");
 });
 

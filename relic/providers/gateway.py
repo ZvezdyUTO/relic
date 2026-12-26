@@ -359,7 +359,8 @@ class OpenAICompatGateway:
         effort = base.effort if base else saved.get("gate_effort", "")
         model = model or default_model
         override = self._target("proactive_gate", {
-            "backend": backend, "model": model, "effort": effort if model == default_model else "",
+            "backend": backend, "model": model,
+            "effort": chat_override.get("gate_model_effort") or (effort if model == default_model else ""),
             "pool": base.pool if base and model == base.model else "",
             "timeout": routing["proactive_gate"]["timeout"],
         })

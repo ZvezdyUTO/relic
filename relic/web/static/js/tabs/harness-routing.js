@@ -21,6 +21,7 @@ export function roomOverride(state, room, field, value) {
   if (value) next[field] = value;
   else delete next[field];
   if (field === "model_id") delete next.model_effort;
+  if (field === "gate_model_id") delete next.gate_model_effort;
   return next;
 }
 

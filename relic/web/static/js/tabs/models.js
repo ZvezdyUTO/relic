@@ -3,7 +3,7 @@ import { $, dot, feedback, toast } from "../dom.js";
 import { backendList, backendOf, catalog, defaults, local, nameOf, primary, processOf, slots, withDefaults } from "./harness-routing.js";
 import { confirmSwitch, options, renderActivity, renderBoard } from "./harness-board.js";
 import { initEditor } from "./harness-editor.js";
-import { fetchEfforts } from "./room-models.js";
+import { fetchEfforts } from "./harness-efforts.js";
 export { paintRoomModels } from "./room-models.js";
 
 export function stopModelStream(s) {

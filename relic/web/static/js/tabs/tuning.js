@@ -104,10 +104,10 @@ export function initTuning(s, { changed, savePolicy }) {
     if (id !== room && undo?.room) resetUndo();
     room = id;
     for (const update of refresh) update();
-    paintRoomModels(s, models, room ? own() : null, ({ backend, model, effort, gate }) => {
+    paintRoomModels(s, models, room ? own() : null, ({ backend, model, effort, gate, gateEffort }) => {
       if (id !== room) return;
       const next = { ...own() };
-      for (const [key, value] of Object.entries({ model_backend: backend, model_id: model, model_effort: effort, gate_model_id: gate })) {
+      for (const [key, value] of Object.entries({ model_backend: backend, model_id: model, model_effort: effort, gate_model_id: gate, gate_model_effort: gateEffort })) {
         if (value) next[key] = value;
         else delete next[key];
       }

@@ -329,7 +329,9 @@ class TestAcpHarness(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((spec.backend, spec.model), ("acp:b", "gate"))
         reply = gateway.tier_specs(chat_override=room)[0]
         self.assertEqual((reply.backend, reply.model, reply.effort), ("acp:b", "m2", "high"))
-        room["gate_model_id"] = "gate"
+        room.update(gate_model_id="gate", gate_model_effort="low")
+        self.assertEqual(gateway.proactive_gate_spec(chat_override=room).effort, "low")
+        self.assertEqual(gateway.tier_specs(chat_override=room)[0].effort, "high")
         self.cfg["defaults"]["b"].update(gate="changed", reply="m1", reply_effort="low")
         self.assertEqual(gateway.proactive_gate_spec(chat_override=room).model, "gate")
         self.assertEqual(gateway.tier_specs(chat_override=room)[0].model, "m1")

@@ -250,7 +250,7 @@ def _validate_reply_policy(raw: Any) -> dict[str, Any]:
     return out
 
 
-_MODEL_FIELDS = {"model_backend": 64, "model_id": 160, "gate_model_id": 160, "model_effort": 40}
+_MODEL_FIELDS = {"model_backend": 64, "model_id": 160, "gate_model_id": 160, "model_effort": 40, "gate_model_effort": 40}
 
 
 def _model_fields(ov: dict[str, Any], *, strict: bool) -> dict[str, str]:

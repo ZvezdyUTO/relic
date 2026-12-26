@@ -645,7 +645,8 @@ class TestHarnessApi(unittest.TestCase):
         refresh = self.http.post("/api/models/harnesses/a/refresh", json={}, headers=MUT_HEADERS)
         self.assertEqual(refresh.status_code, 200)
         self.assertEqual(write({"model_backend": "acp:a", "gate_model_id": "foreign"}).status_code, 400)
-        override = {"model_backend": "acp:a", "gate_model_id": "m2", "model_id": "m1", "model_effort": "low"}
+        override = {"model_backend": "acp:a", "gate_model_id": "m2", "gate_model_effort": "high",
+                    "model_id": "m1", "model_effort": "low"}
         result = write(override).json()["rooms"][0]
         self.assertEqual(result["override"], override)
         self.assertEqual(panel.snapshot("public")["chat_model_override"], override)
