@@ -71,14 +71,14 @@
 .dg-inspect b { font:500 12px var(--mono); margin-right:auto; }
 .dg .dg-nav { border:var(--hair); width:27px; min-height:27px; border-radius:2px; background:none; padding:0; }
 .dg .dg-nav:not(:disabled):hover { background:var(--yellow); color:var(--black); border-color:currentColor; }
-.dg .dg-back,.dg .dg-link {
+.dg .dg-back {
   border:0; background:none; color:var(--blue); padding:0; min-height:25px;
   gap:7px; font-weight:600; font-size:13px; text-align:left;
 }
 .dg .dg-back { display:none; }
-.dg-link { margin:12px 0; }
-.dg-link:hover,.dg-back:hover { text-decoration:underline; }
-.dg :is(.dg-nav,.dg-back,.dg-link) svg { width:15px; height:15px; }
+
+.dg-back:hover { text-decoration:underline; }
+.dg :is(.dg-nav,.dg-back) svg { width:15px; height:15px; }
 .dg-h3 { font-size:19px; font-weight:800; margin-block:6px; }
 .dg-note { font-size:13px; line-height:1.75; border-left:3px solid var(--blue); padding:6px 0 6px 11px; }
 .dg-note.warn { border-color:var(--yellow); }
@@ -188,3 +188,8 @@
   .dg .dg-batch-foot { gap:7px; }
   .dg-batch-foot>span { font-size:12px; }
 }
+
+.dg-section .dg-corpus { margin-left:auto; padding:0; min-height:22px; font-size:12px; color:var(--mint); }
+.dg-reply { padding:10px 12px; margin-top:7px; border:var(--hair); background:var(--well); }
+.dg-reply p { white-space:pre-wrap; font-size:14px; line-height:1.5; }
+.dg-reply small { display:block; margin-top:5px; font-size:12px; color:var(--muted); }

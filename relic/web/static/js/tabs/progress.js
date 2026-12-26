@@ -333,7 +333,7 @@ export function renderProgress({ session, worker, trace, event, relatedBatch, on
     const record = worker ? { ...worker, outcome: "working", stages }
       : trace ? { ...trace, stages }
       : { ...event, outcome: batch.skipped ? "skipped" : "", stages };
-    head.querySelector("h2").textContent = batch ? "打包决策图" : "决策图";
+    head.querySelector("h2").textContent = "模型决策";
     if (worker || trace?.elapsed_ms != null) {
       const total = node("div", null, "dg-total");
       total.append(symbol("clock"), node("span", worker ? "已用时" : batch ? "判断耗时" : "总耗时"),
@@ -343,7 +343,7 @@ export function renderProgress({ session, worker, trace, event, relatedBatch, on
     }
     const label = status(worker, trace, event)[0];
     let foot;
-    if (trace && trace.outcome !== "silent") foot = result(record, label);
+    if (trace && !["silent", "sent"].includes(trace.outcome) && !stages.delivery?.sent_bubbles?.length) foot = result(record, label);
     else if (worker?.stage === "selecting") foot = liveOutput(stages.progress);
     if (!foot && !trace) {
       foot = node("div", null, "pp-foot dg-batch-foot");

@@ -95,6 +95,21 @@ function evidence(pane, step, options) {
   }
   if (step.id === "batch") messages(pane, session, trace, onMessage);
   if (step.id === "context") pane.append(origin(session, trace));
+  if (step.replies?.length) {
+    const heading = section("实际回复", step.replies.length + " 条");
+    const corpus = button("查看语料", () => {
+      document.querySelector('[data-tab="memory"]').click();
+      document.getElementById("corpusCard")?.scrollIntoView({ block: "center" });
+    }, "bare dg-corpus");
+    heading.append(corpus);
+    pane.append(heading);
+    for (const { text, id, receipt } of step.replies) {
+      const card = node("div", null, "dg-reply");
+      const meta = ["已发送", id && "#" + id, receipt && "回执 " + receipt].filter(Boolean);
+      card.append(node("p", text), node("small", meta.join(" · ")));
+      pane.append(card);
+    }
+  }
   for (const group of step.sections || []) {
     const fields = fieldList(group.fields);
     if (!fields.childElementCount) continue;
@@ -210,12 +225,6 @@ export function renderDecision(options) {
     title.setAttribute("aria-live", "polite");
     pane.replaceChildren(back, controls, title);
     evidence(pane, step, options);
-    const next = all[i + 1] || (batch && all.find(n => n.id === "batch" && n !== step));
-    if (next) {
-      const link = button("查看" + next.title, () => inspect(next, true), "dg-link");
-      link.append(arrow("M4 12h16m-6-6 6 6-6 6"));
-      pane.append(link);
-    }
     if (step.data) pane.append(rawSection("节点原始数据", step.data, raw, state));
     pane.append(rawSection("完整追踪记录", trace, raw, state));
     tick(root);
@@ -264,6 +273,7 @@ export function renderDecision(options) {
   }
   const byId = id => all.find(n => n.id === id);
   const initial = byId(state.selected) || all.find(n => n.active) || (eventKind === "batch" && byId("batch")) ||
+    (trace.outcome === "sent" && byId("delivery")) ||
     all.find(n => n.error) || byId("verify") || byId("select") || byId("gate") || byId("batch") || all.at(-1);
   if (initial) inspect(initial);
   // A live worker is repainted on new progress. Preserve the reader's position

@@ -192,13 +192,24 @@ function deliveryNode(trace, stage, { points, span }) {
   const select = trace.stages?.select;
   const gate = select?.tier === "proactive_gate" && Array.isArray(select.attempts) && select.attempts.find(a => a?.tier === "proactive_gate");
   const reason = gate && gate.status !== "pass" ? "主动插话判断" + (gate.status === "reject" ? "未通过" : "不可用") : stage.fields.原因;
+  const fields = { ...stage.fields, 原因: reason, 发送阶段耗时: time, 句间隔: interval };
+  const bubbles = d.sent_bubbles ?? (status === "sent" ? trace.final_bubbles : null);
+  const replies = Array.isArray(bubbles) ? bubbles.map((text, index) => {
+    const item = select?.items?.find(it => it.text === text);
+    return { text, id: item?.short_id || item?.id, receipt: d.sent_mids?.[index] };
+  }) : [];
+  if (replies.length) {
+    delete fields.实发;
+    if (d.sent_mids?.length === replies.length) delete fields.回执;
+    if (JSON.stringify(fields.计划) === JSON.stringify(bubbles)) delete fields.计划;
+  }
   const result = status === "sent" && actual != null ? join(stage.subtitle + " " + count, interval && "间隔 " + interval)
     : reason || stage.error || stage.subtitle;
   return {
     id: "delivery", title: status === "sent" ? "发送回复" : stage.subtitle,
     icon: status === "silent" ? "trackMoon" : "sendIcon", badge: time || amount(actual),
     summary: result, error: stage.error, points: points.sending, data: d,
-    sections: [section("投递结果", { ...stage.fields, 原因: reason, 发送阶段耗时: time, 句间隔: interval })],
+    replies, sections: [section("投递结果", fields)],
   };
 }
 
