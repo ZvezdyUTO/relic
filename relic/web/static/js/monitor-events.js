@@ -20,6 +20,34 @@ export function relatedDecision(event, events, workers) {
   if (outcome) return { trace_id: outcome.trace_id };
 }
 
+const mention = ev => ev.kind === "received" && ev.detail?.direct && !ev.chat_key?.startsWith("private:");
+
+// Pages follow the API's descending id cursor. Under server-side filters a gap may
+// hide a reply, another conversation, or a decision, so don't bridge that gap.
+export function groupReceipts(events, filtered = false) {
+  const groups = [];
+  let prev;
+  for (const event of events) {
+    const foldable = event.kind === "received" && event.chat_key && !mention(event);
+    if (foldable && prev && event.chat_key === prev.chat_key && event.bot_id === prev.bot_id &&
+        (!filtered || prev.id - event.id === 1)) {
+      groups.at(-1).push(event);
+    } else groups.push([event]);
+    prev = foldable ? event : null;
+  }
+  return groups;
+}
+
+// Several folded pages can fit at scrollTop 0. Keep the loaded depth when the
+// refresh overlaps the previous head, without joining disjoint snapshots.
+export function refreshedEvents(rows, previous, pageSize) {
+  if (previous?.length > pageSize && rows.length > pageSize) {
+    const overlap = rows.findIndex(e => e.id === previous[0].id);
+    if (overlap > 0) return rows.slice(0, overlap).concat(previous.slice(0, -overlap));
+  }
+  return rows.slice(0, pageSize);
+}
+
 export function describeEvent(ev) {
   const d = ev.detail || {};
   if (ev.kind === "batch") {
@@ -33,8 +61,7 @@ export function describeEvent(ev) {
     return { kind: "batch", label, summary };
   }
   const failure = ev.kind === "silent" && selectionFailure(d);
-  const mention = ev.kind === "received" && d.direct && !ev.chat_key?.startsWith("private:");
-  const kind = failure ? "error" : mention ? "mention" : ev.kind;
+  const kind = failure ? "error" : mention(ev) ? "mention" : ev.kind;
   const position = ev.kind === "received" && d.disposition === "batched_proactive" && d.batch_count > 0;
   const label = failure ? "选句失败" : d.partial ? "部分发送"
     : position ? `收到消息 · 入队第 ${d.batch_count} 条` : labels[kind] || kind;

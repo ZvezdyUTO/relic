@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describeEvent, isOutcome, relatedDecision } from "../relic/web/static/js/monitor-events.js";
+import { describeEvent, groupReceipts, isOutcome, refreshedEvents, relatedDecision } from "../relic/web/static/js/monitor-events.js";
 
 const received = { kind: "received", chat_key: "group", message_id: "a", trace_id: "first",
   summary: "甲: 早上好", detail: { disposition: "batched_proactive", batch_count: 1 } };
@@ -40,4 +40,42 @@ test("skipped packets without a trace can be opened and do not look like a model
   assert.equal(describeEvent(skipped).label, "打包后跳过 · 55 条");
   assert.match(describeEvent(skipped).summary, /已达上限/);
   assert.doesNotMatch(describeEvent(skipped).summary, /进入上下文/);
+});
+
+test("adjacent ordinary receipts fold newest first, across pages and new arrivals", () => {
+  const incoming = id => ({ ...received, id, sender_name: "成员 " + id });
+  const page = [incoming(9), incoming(8)];
+  const history = [incoming(7), { ...packet, id: 6 }, incoming(5)];
+  const ids = rows => groupReceipts(rows).map(run => run.map(row => row.id));
+  assert.deepEqual(ids(page), [[9, 8]]);
+  assert.deepEqual(ids(page.concat(history)), [[9, 8, 7], [6], [5]]);
+  assert.deepEqual(ids([incoming(10), ...page]), [[10, 9, 8]]);
+  assert.deepEqual(ids([]), []);
+});
+
+test("filter gaps, other rooms, roles, group mentions and decisions break a run", () => {
+  const newer = { ...received, id: 8 }, older = { ...received, id: 6 };
+  assert.equal(groupReceipts([newer, older]).length, 1);
+  assert.equal(groupReceipts([newer, older], true).length, 2);
+  assert.equal(groupReceipts([newer, { ...older, id: 7 }], true).length, 1);
+  for (const boundary of [
+    { kind: "sent" }, { kind: "batch" }, { kind: "skip" }, { kind: "platform" },
+    { chat_key: "different" }, { chat_key: "" }, { bot_id: "another" }, { detail: { direct: true } },
+  ]) {
+    const middle = { ...received, id: 7, ...boundary };
+    assert.deepEqual(groupReceipts([newer, middle, older]), [[newer], [middle], [older]]);
+  }
+  const direct = { ...newer, chat_key: "private:friend", detail: { direct: true } };
+  assert.equal(groupReceipts([direct, { ...direct, id: 7 }]).length, 1);
+});
+
+test("refresh retains the loaded depth only on overlapping pages and excludes lookahead", () => {
+  const page = (...ids) => ids.map(id => ({ ...received, id }));
+  const first = page(7, 6, 5, 4);
+  assert.deepEqual(refreshedEvents(first, null, 3), page(7, 6, 5));
+  const loaded = page(7, 6, 5, 4, 3, 2);
+  const refreshed = refreshedEvents(page(9, 8, 7, 6), loaded, 3);
+  assert.deepEqual(refreshed, page(9, 8, 7, 6, 5, 4));
+  assert.deepEqual(refreshedEvents(page(12, 11, 10, 9), loaded, 3), page(12, 11, 10));
+  assert.deepEqual(refreshedEvents([], loaded, 3), []);
 });

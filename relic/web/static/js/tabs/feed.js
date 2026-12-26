@@ -1,6 +1,6 @@
 import { botApi, current } from "../api.js";
-import { $, button, date, icon, node, timeShort } from "../dom.js";
-import { describeEvent, isOutcome, relatedDecision } from "../monitor-events.js";
+import { $, button, date, icon, node, timeShort, toast } from "../dom.js";
+import { describeEvent, groupReceipts, isOutcome, relatedDecision } from "../monitor-events.js";
 import { renderProgress, tickProgress } from "./progress.js";
 
 const icons = {
@@ -41,6 +41,53 @@ function eventRow(s, ev) {
   return el;
 }
 
+function messageItem(s, ev) {
+  const item = button(null, () => choose(s, { event: ev }), "message-item");
+  const name = ev.sender_name || ev.sender_id || "";
+  const summary = ev.summary || "";
+  const text = name && summary.startsWith(name + ": ") ? summary.slice(name.length + 2) : summary;
+  item.dataset.eventId = ev.id;
+  item.title = [describeEvent(ev).label, ev.detail?.during_trace_ids?.length && "推理期间", summary]
+    .filter(Boolean).join(" · ");
+  item.append(node("span", name, "message-sender"), node("span", text, "message-copy"),
+    node("time", timeShort(ev.created_at)));
+  item.setAttribute("aria-pressed", String(s.selection?.event?.id === ev.id));
+  return item;
+}
+
+function messageGroup(s, messages, open) {
+  const first = messages[0], room = first.chat_name || first.chat_key;
+  const group = node("section", null, "message-group");
+  const time = timeShort(first.created_at);
+  const toggle = row("received", room, "收到消息", first.summary, time);
+  const preview = toggle.querySelector(".track-summary");
+  const stamp = toggle.querySelector("time");
+  const list = node("div", null, "message-list");
+  const count = messages.length + " 条";
+  const caret = node("span", null, "message-chevron");
+  caret.setAttribute("aria-hidden", "true");
+  stamp.before(node("span", count, "message-count"), caret);
+  group.dataset.first = first.id;
+  group.dataset.last = messages.at(-1).id;
+  list.id = "messages-" + first.id;
+  toggle.classList.add("message-head");
+  toggle.setAttribute("aria-controls", list.id);
+  function expand(value) {
+    group.classList.toggle("is-open", value);
+    toggle.setAttribute("aria-expanded", String(value));
+    toggle.title = (value ? "收起" : "展开") + " " + count + "消息";
+    toggle.setAttribute("aria-label", room + "，" + toggle.title);
+    stamp.textContent = value ? "最新在前" : time;
+    preview.hidden = value;
+    list.hidden = !value;
+    if (value && !list.childElementCount) list.append(...messages.map(ev => messageItem(s, ev)));
+  }
+  toggle.onclick = () => expand(list.hidden);
+  group.append(toggle, list);
+  expand(open);
+  return group;
+}
+
 function matches(worker) {
   const chat = $("monitorChat").value;
   const q = $("eventSearch").value.trim().toLowerCase();
@@ -53,7 +100,13 @@ function matches(worker) {
 
 function markSelection(s) {
   const active = new Set(s.visibleWorkers?.map(w => w.trace_id));
-  for (const el of document.querySelectorAll("#monitor .track-row")) {
+  const selectedGroup = s.messageGroups?.get(s.selection?.event?.id);
+  const previous = $("eventRows").querySelector(".has-selection");
+  if (previous !== selectedGroup) {
+    previous?.classList.remove("has-selection");
+    selectedGroup?.classList.add("has-selection");
+  }
+  for (const el of document.querySelectorAll("#eventRows [data-event-id], #liveWorkers .track-row")) {
     // While a batch is running, its live card already represents this decision.
     if (el.dataset.batchId) el.hidden = active.has(el.dataset.batchId);
     const selected = el.dataset.traceId ? el.dataset.traceId === s.selection?.worker?.trace_id
@@ -73,6 +126,22 @@ function relation(s, event) {
   return relatedDecision(event, s.events || [], s.runtime?.active_workers || []);
 }
 
+function openMessage(s, chat, messageId) {
+  const event = messageId && chat && s.events?.find(e =>
+    e.kind === "received" && e.chat_key === chat && e.message_id === messageId);
+  if (!event) return toast("当前列表中没有这条消息，请检查筛选条件或加载更早的事件");
+  const group = s.messageGroups?.get(event.id);
+  if (group && !group.classList.contains("is-open")) group.querySelector(".message-head").click();
+  choose(s, { event });
+  const list = $("eventList");
+  const row = list.querySelector('[data-event-id="' + event.id + '"]');
+  if (row) {
+    const bounds = list.getBoundingClientRect(), item = row.getBoundingClientRect();
+    if (item.top < bounds.top) list.scrollTop += item.top - bounds.top;
+    else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom;
+  }
+}
+
 function show(s, { worker, event, traceId = event?.trace_id }) {
   if (event?.kind === "received") traceId = null;
   const panel = $("monitorDetail");
@@ -83,6 +152,7 @@ function show(s, { worker, event, traceId = event?.trace_id }) {
   const selection = s.selection = { worker, event, traceId, relatedBatch };
   if (!same) panel.scrollTop = 0;
   const onRelated = id => {
+    if (id?.kind === "batch") return choose(s, { event: id });
     if (!id && relatedBatch?.id) return choose(s, { event: relatedBatch });
     const related = s.events?.find(e => e.trace_id === id && e.kind === "batch")
       || s.events?.find(e => e.trace_id === id && isOutcome(e));
@@ -90,6 +160,7 @@ function show(s, { worker, event, traceId = event?.trace_id }) {
   };
   const paint = trace => panel.replaceChildren(renderProgress({
     session: s, worker, event, trace, relatedBatch, onRelated,
+    onMessage: messageId => openMessage(s, trace?.chat_key || worker?.chat_key || event?.chat_key, messageId),
   }));
   if (worker || !traceId) return paint();
   const running = s.runtime?.active_workers?.find(w => w.trace_id === traceId);
@@ -154,6 +225,7 @@ export function resetSelection(s) {
   s.inspecting = false;
   s.selection = null;
   s.events = null;
+  s.messageGroups = null;
   $("monitorDetail").replaceChildren();
   s.eventPage = null;
   $("eventRows").replaceChildren();
@@ -163,29 +235,40 @@ export function resetSelection(s) {
 }
 
 export function appendEvents(s, events) {
-  s.events.push(...events);
-  $("eventRows").append(...events.map(ev => {
-    const el = eventRow(s, ev);
-    el.setAttribute("aria-pressed", String(ev.id === s.selection?.event?.id));
-    return el;
-  }));
+  // A run can span the pagination boundary.
+  paintEvents(s, s.events.concat(events), true);
 }
 
-export function paintEvents(s, events) {
+export function paintEvents(s, events, append = false) {
   s.events = events;
   const box = $("eventRows");
-  const old = new Map([...box.children].map(el => [el.dataset.eventId, el]));
+  const old = new Map([...box.children].map(el => [el.dataset.eventId || el.dataset.first, el]));
+  const previous = s.messageGroups;
+  s.messageGroups = new Map();
+  const searching = !!$("eventSearch").value.trim();
+  const filtered = searching || !!$("monitorChat").value || !!$("eventKind").value;
   let cursor = box.firstElementChild;
-  for (const ev of events) {
-    const key = String(ev.id);
-    const el = old.get(key) || eventRow(s, ev);
-    old.delete(key);
+  for (const run of groupReceipts(events, filtered)) {
+    const key = String(run[0].id);
+    let el = old.get(key);
+    if (run.length === 1) {
+      if (!el?.dataset.eventId) el = eventRow(s, run[0]);
+    } else {
+      const last = run.at(-1).id;
+      if (el?.dataset.last !== String(last)) {
+        // SSE prepends to a group, pagination extends the other end.
+        const prior = previous?.get(run[0].id) || previous?.get(last);
+        el = messageGroup(s, run, prior?.classList.contains("is-open") ?? searching);
+      }
+      for (const ev of run) s.messageGroups.set(ev.id, el);
+    }
+    if (el === old.get(key)) old.delete(key);
     if (el === cursor) cursor = cursor.nextElementSibling;
     else box.insertBefore(el, cursor);
   }
   for (const stale of old.values()) stale.remove();
   if (!events.length) box.replaceChildren(node("div", "暂无匹配事件", "empty"));
-  reconcile(s, true);
+  reconcile(s, !append);
   markSelection(s);
 }
 

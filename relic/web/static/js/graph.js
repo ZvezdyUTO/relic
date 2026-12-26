@@ -167,7 +167,7 @@ export function batchInfo(batch) {
   };
 }
 
-function describe(t) {
+export function describe(t) {
   const s = t.stages || {};
   const context = s.context || {}, delivery = s.delivery || {}, select = s.select || {};
   const plan = s.plan || {}, recall = s.recall || {}, critic = s.critic || {};
@@ -209,14 +209,14 @@ function describe(t) {
   return rows;
 }
 
-// Each expanded event owns its selection and edge geometry.
-class DecisionGraph extends HTMLElement {
-  connectedCallback() { this.observer?.observe(this.querySelector(".graph")); }
-  disconnectedCallback() { this.observer?.disconnect(); }
-}
-customElements.define("decision-graph", DecisionGraph);
-
 export function renderGraph(t) {
+  // Keep the sandbox observer local to its element, including repeated opens.
+  if (!customElements.get("decision-graph")) {
+    customElements.define("decision-graph", class extends HTMLElement {
+      connectedCallback() { this.observer?.observe(this.querySelector(".graph")); }
+      disconnectedCallback() { this.observer?.disconnect(); }
+    });
+  }
   const root = node("decision-graph");
   const graph = node("div", null, "graph");
   const inspector = node("section", null, "inspector");

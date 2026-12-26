@@ -1,6 +1,6 @@
 import { button, date, format, icon as symbol, node, timeShort, toast } from "../dom.js";
 import { messageImages, senderAvatar } from "./messageMedia.js";
-import { batchInfo, renderGraph } from "../graph.js";
+import { renderDecision } from "./decision.js";
 import { reasonLabel, selectionFailure } from "../policy.js";
 
 const stages = {
@@ -76,7 +76,7 @@ function heading(worker, trace, event) {
   const id = String((received ? event.message_id : worker?.trace_id || trace?.trace_id || event?.trace_id) ?? "");
   const idLabel = received ? "消息编号" : "追踪编号";
   if (id) {
-    const copy = button("#" + id.slice(-8), async () => {
+    const copy = button(received ? "#" + id.slice(-8) : id, async () => {
       try {
         await navigator.clipboard.writeText(id);
         toast("已复制" + idLabel);
@@ -139,55 +139,6 @@ function receipt(s, event, relatedBatch, onRelated) {
   return panel;
 }
 
-function batchDetails(s, turn, batch) {
-  const { size, trigger, context, messages, preview } = batchInfo(batch);
-  const panel = node("section", null, "pp-batch");
-  const heading = node("div", null, "pp-batch-title flex wrap");
-  heading.append(symbol("trackBatch"), node("h3", "打包判断"),
-    node("strong", "入包 " + format(size) + " 条"), node("span", trigger));
-  const stamp = batch.watermark_ts || turn.started_at || turn.created_at;
-  const windowText = batch.window_sec != null ? "打包窗口 " + batch.window_sec + " 秒" : "";
-  panel.append(heading, node("small", join(turn.chat_name || turn.chat_key, stamp && timeShort(stamp), windowText)));
-  if (batch.skipped) {
-    panel.append(node("p", join("打包后跳过", reasonLabel(batch.reason)), "pp-batch-skipped"));
-  } else if (context) {
-    panel.append(node("p", context, "pp-batch-context"));
-  }
-
-  const triggerId = turn.trigger_mid || turn.message_id;
-  const ids = batch.message_ids;
-  const index = triggerId && Array.isArray(ids) ? ids.indexOf(triggerId) : messages.length - 1;
-  const images = messageImages(s, turn, turn.trigger_text || messages[index] || "");
-  if (messages.length) {
-    const details = node("details", null, "pp-preview");
-    const summary = node("summary", "本包消息");
-    summary.append(node("span", join(preview, messages.length > 1 && "最新在前")));
-    const list = node("ol");
-    list.start = size;
-    list.reversed = true;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const item = node("li", messages[i]);
-      if (i === index && images) item.append(images);
-      list.append(item);
-    }
-    details.append(summary, list);
-    panel.append(details);
-    // SSE replaces the pane as inference advances. Preserve the reader's position within this turn.
-    if (!turn.trace_id || s.batchPreview?.id !== turn.trace_id) {
-      s.batchPreview = { id: turn.trace_id, open: true, top: 0 };
-    }
-    const view = s.batchPreview;
-    details.open = view.open;
-    details.ontoggle = () => { if (details.isConnected) view.open = details.open; };
-    list.onscroll = () => { if (details.open) view.top = list.scrollTop; };
-    if (view.top) requestAnimationFrame(() => { if (list.isConnected) list.scrollTop = view.top; });
-  } else if (turn.trigger_text) {
-    panel.append(node("p", join(turn.trigger_speaker, turn.trigger_text), "pp-batch-context"));
-  }
-  if (images && index < 0) panel.append(images);
-  return panel;
-}
-
 function clock(start, kind = "elapsed") {
   const field = node("span");
   field.dataset.clock = kind;
@@ -208,16 +159,23 @@ export function tickProgress(root, worker) {
 }
 
 // Keep each request's samples separate. A retry starts its own clock and character count.
-function modelLog(points, live) {
-  const log = node("div", null, "pp-log");
+function executionLog(points, live) {
+  const log = node("div", null, "dg-times");
   let request, firstOutput, latest;
   function entry(point, label, value) {
-    const line = node("div", null, "pp-entry");
-    line.append(node("time", "+" + seconds(point.at_ms)), node("span", label), node("small", value));
+    const line = node("div");
+    line.append(node("time", "+" + (point.at_ms / 1000).toFixed(3) + " s"), node("span", label));
+    if (value) line.append(node("small", value));
     log.append(line);
   }
   for (const p of points) {
-    if (p.event === "request") {
+    if (p.event === "stage") {
+      entry(p, stages[p.stage] || p.stage, p.detail);
+    } else if (p.event === "done") {
+      entry(p, "本轮结束");
+    } else if (p.event === "sent") {
+      entry(p, "发送成功", p.detail);
+    } else if (p.event === "request") {
       request = p;
       firstOutput = latest = null;
       entry(p, "发起模型请求", join(p.model, p.tier === "proactive_gate" ? "主动插话门控" : reasonLabel(p.tier)));
@@ -248,75 +206,6 @@ function modelLog(points, live) {
     }
   }
   return log;
-}
-
-function stepSummary(stage, points, trace, worker) {
-  const last = points.at(-1);
-  if (stage === "selecting") {
-    if (last.event === "local") return "本地匹配";
-    const requests = points.filter(p => p.event === "request");
-    const current = requests.at(-1);
-    return join(current?.model || last.model || trace?.model,
-      current && "第 " + (current.attempt || requests.length) + " 次调用");
-  }
-  if (stage === "queued") return worker?.stage === "queued" ? "等待处理" : "已出队";
-  const count = trace?.stages?.catalog?.included_count ?? worker?.catalog_count;
-  if (stage === "preparing" && count != null) return "入模 " + format(count) + " 条原话";
-  if (stage === "verifying" && trace?.stages?.select?.verification?.matched_by_id) return "编号匹配 " + format(trace.stages.select.verification.matched_by_id) + " 条";
-  if (stage === "sending" && trace) return "已发送 " + (trace.stages?.delivery?.sent_bubbles || trace.final_bubbles || []).length + " 条";
-  return last.detail || (stage === "vision" && last.model) || "";
-}
-
-function timeline(worker, trace, progress) {
-  const path = node("div", null, "pp-path");
-  const head = node("div", null, "pp-head row");
-  const runtime = node("small", worker ? "已用时" : "总耗时", "flex");
-  runtime.prepend(icon("M9 2h6M12 10v4m6-6 2-2M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0"));
-  runtime.append(worker ? clock(0) : node("span", seconds(trace.elapsed_ms)));
-  head.append(node("h3", "执行记录"), runtime);
-  path.append(head);
-
-  const steps = [];
-  for (const p of progress) {
-    if (p.event === "done") continue;
-    if (steps.at(-1)?.stage !== p.stage) steps.push({ stage: p.stage, start: p.at_ms, points: [] });
-    steps.at(-1).points.push(p);
-  }
-  if (!steps.length && worker) steps.push({ stage: worker.stage, points: [worker] });
-  if (!steps.length) {
-    path.append(node("small", "此记录没有分阶段耗时，可在决策图中查看已有信息。"));
-    return path;
-  }
-  const current = steps.at(-1);
-  if (worker) {
-    const order = ["queued", "preparing", "selecting", "verifying", "sending"];
-    const index = order.indexOf(current.stage === "vision" ? "preparing" : current.stage);
-    if (index >= 0) for (const stage of order.slice(index + 1)) steps.push({ stage });
-  }
-  const rows = node("div");
-  steps.forEach(({ stage, start, points }, i) => {
-    const live = worker && steps[i] === current;
-    const failed = !worker && steps[i] === current && trace.outcome === "error";
-    const state = !points ? "pending" : live ? "active" : failed ? "failed" : "finished";
-    const row = node("div", null, "pp-row " + state);
-    const line = node("div", null, "pp-line");
-    const marker = node("div", !points ? i + 1 : failed ? "!" : "", "pp-icon");
-    if (state === "finished") marker.append(icon("m4 12 5 5L20 6"));
-    const end = steps[i + 1]?.start ?? trace?.elapsed_ms;
-    const cost = node("span", null, "pp-cost");
-    if (!points) cost.textContent = "待执行";
-    else if (start != null && live) cost.append(clock(start));
-    else if (start != null && end >= start) cost.textContent = duration(end - start);
-    line.append(marker, node("strong", stages[stage] || stage), node("small", points && stepSummary(stage, points, trace, worker)), cost);
-    row.append(line);
-    if (stage === "selecting" && points) {
-      const log = modelLog(points, live);
-      if (log.childElementCount) row.append(log);
-    }
-    rows.append(row);
-  });
-  path.append(rows);
-  return path;
 }
 
 function outputChart(samples) {
@@ -377,18 +266,24 @@ function result(trace, label) {
   const heading = node("div", null, "flex");
   heading.append(node("h3", trial ? "试跑预览" : bubbles?.length ? "实际回复" : "执行结果"));
   if (bubbles?.length) heading.append(node("small", bubbles.length + " 条" + (trial ? " · 未发送" : "")));
+  let corpus;
   if (bubbles?.length) {
-    const corpus = button("查看语料", () => {
+    corpus = button("查看语料", () => {
       document.querySelector('[data-tab="memory"]').click();
       document.getElementById("corpusCard")?.scrollIntoView({ block: "center" });
     }, "bare pp-corpus");
     corpus.prepend(symbol("book"));
     corpus.title = "打开当前角色的语料库";
-    heading.append(corpus);
   }
   panel.append(heading);
-  const reason = reasonLabel(delivery.error) || selectionFailure(select) || reasonLabel(delivery.reason);
-  if (reason || !bubbles?.length) panel.append(node("small", reason || label, "pp-message"));
+  const gate = select.tier === "proactive_gate" && Array.isArray(select.attempts) && select.attempts.find(a => a?.tier === "proactive_gate");
+  const reason = reasonLabel(delivery.error) || selectionFailure(select) ||
+    (gate?.status === "reject" ? "主动插话判断未通过" : reasonLabel(delivery.reason));
+  if (trace.outcome === "silent") {
+    panel.classList.add("dg-batch-foot");
+    heading.replaceChildren(symbol("trackMoon"), node("strong", label));
+    panel.append(node("span", reason || "本轮未发送消息"));
+  } else if (reason || !bubbles?.length) panel.append(node("small", reason || label, "pp-message"));
   if (bubbles?.length) {
     const replies = node("div", null, "pp-replies flex wrap");
     for (const text of bubbles) {
@@ -400,7 +295,7 @@ function result(trace, label) {
       if (id) line.append(node("small", "#" + id, "num"));
       replies.append(line);
     }
-    panel.append(replies);
+    panel.append(replies, corpus);
   }
   return panel;
 }
@@ -429,18 +324,47 @@ function rawEvent(data) {
   return pre;
 }
 
-export function renderProgress({ session, worker, trace, event, relatedBatch, onRelated }) {
+export function renderProgress({ session, worker, trace, event, relatedBatch, onRelated, onMessage }) {
   const received = event?.kind === "received";
   if (received) worker = trace = null;
-  const root = node("div", null, "progress-pane");
   const head = heading(worker, trace, event);
-  const content = node("div", null, "pp-body");
-  root.append(head, content);
   const turn = worker || trace || event;
   const batch = [worker?.batch, trace?.stages?.batch, event?.kind === "batch" && event.detail]
     .find(data => data && Object.keys(data).length);
+  if (trace || worker || batch) {
+    const stages = { ...trace?.stages };
+    if (batch) stages.batch = batch;
+    if (stages.select) stages.select = withoutPreview(stages.select);
+    if (worker) stages.progress = worker.progress || [];
+    const record = worker ? { ...worker, outcome: "working", stages }
+      : trace ? { ...trace, stages }
+      : { ...event, outcome: batch.skipped ? "skipped" : "", stages };
+    head.querySelector("h2").textContent = batch ? "打包决策图" : "决策图";
+    if (worker || trace?.elapsed_ms != null) {
+      const total = node("div", null, "dg-total");
+      total.append(symbol("clock"), node("span", worker ? "已用时" : batch ? "判断耗时" : "总耗时"),
+        worker ? clock(0) : node("b", seconds(trace.elapsed_ms)));
+      if (!worker) total.title = format(trace.elapsed_ms) + " ms";
+      head.append(total);
+    }
+    const label = status(worker, trace, event)[0];
+    let foot;
+    if (trace) foot = result(record, label);
+    else if (worker?.stage === "selecting") foot = liveOutput(stages.progress);
+    if (!foot) {
+      foot = node("div", null, "pp-foot dg-batch-foot");
+      foot.append(node("strong", label), node("span", worker ? join(worker.model, worker.detail) :
+        reasonLabel(batch?.reason) || "仅有打包记录，未获取到完整推理"));
+    }
+    return renderDecision({
+      session, trace: record, eventKind: event?.kind, head, foot, onMessage, origin, raw: rawEvent,
+      log: executionLog, tick: panel => tickProgress(panel, worker),
+    });
+  }
+  const root = node("div", null, "progress-pane");
+  const content = node("div", null, "pp-body");
+  root.append(head, content);
   if (received) content.append(receipt(session, event, relatedBatch, onRelated));
-  else if (batch) content.append(batchDetails(session, turn, batch));
   else content.append(origin(session, turn));
   const related = event?.detail?.during_trace_ids;
   if (onRelated && Array.isArray(related) && related.length) {
@@ -452,28 +376,12 @@ export function renderProgress({ session, worker, trace, event, relatedBatch, on
     }
     if (controls.childElementCount) content.append(controls);
   }
-  if (!worker && !trace) {
-    const extra = { ...withoutPreview(event.detail) };
-    delete extra.during_trace_ids;
-    if (Object.keys(extra).length) {
-      const raw = node("section", null, "pp-extra");
-      raw.append(node("h3", "原始事件数据"), rawEvent(extra));
-      content.append(raw);
-    }
-    return root;
-  }
-  const progress = worker?.progress || trace?.stages?.progress || [];
-  content.append(timeline(worker, trace, progress));
-  if (worker) {
-    const output = worker.stage === "selecting" && liveOutput(progress);
-    if (output) content.append(output);
-    tickProgress(root, worker);
-  } else {
-    content.append(result(trace, status(null, trace, event)[0]));
-    const graph = node("div", null, "pp-graph");
-    const stages = { ...trace.stages, select: withoutPreview(trace.stages?.select) };
-    graph.append(renderGraph({ ...trace, stages }));
-    content.append(graph);
+  const extra = { ...withoutPreview(event.detail) };
+  delete extra.during_trace_ids;
+  if (Object.keys(extra).length) {
+    const raw = node("section", null, "pp-extra");
+    raw.append(node("h3", "原始事件数据"), rawEvent(extra));
+    content.append(raw);
   }
   return root;
 }

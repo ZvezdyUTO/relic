@@ -2,6 +2,7 @@ import { confirmAction } from "../controls.js";
 import { paintPolicyStatus } from "../policy.js";
 import { botApi, current, run, tokenKey } from "../api.js";
 import { $, format, node, toast } from "../dom.js";
+import { refreshedEvents } from "../monitor-events.js";
 import { appendEvents, paintEvents, renderWorkers, resetSelection } from "./feed.js";
 
 function paintChatFilter(s) {
@@ -81,7 +82,8 @@ function eventFooter(label, enabled = false) {
 }
 
 function displayPage(s, rows, append = false) {
-  const events = rows.slice(0, eventPageSize);
+  const previous = !append && s.eventPage?.query === eventQuery() ? s.events : null;
+  const events = refreshedEvents(rows, previous, eventPageSize);
   if (append) appendEvents(s, events);
   else {
     s.eventPage = { query: eventQuery() };
@@ -96,6 +98,7 @@ function displayPage(s, rows, append = false) {
 async function loadOlder(s) {
   const page = s.eventPage;
   if (!page || $("moreEvents").disabled || page.query !== eventQuery()) return;
+  page.loading = true;
   eventFooter("正在加载更早的事件…");
   try {
     const before = s.events.at(-1).id;
@@ -108,6 +111,8 @@ async function loadOlder(s) {
     displayPage(s, data.events, true);
   } catch {
     if (current(s) && page === s.eventPage) eventFooter("加载失败，点击重试", true);
+  } finally {
+    page.loading = false;
   }
 }
 
@@ -121,7 +126,7 @@ export async function loadEvents(s) {
   if (s.eventPage?.query === query && rows.length && s.events.length) {
     if (rows[0].id === s.events[0].id) return;
     // Do not move the user's reading position or invalidate an older-page request.
-    if ($("eventList").scrollTop > 0) {
+    if (s.eventPage.loading || $("eventList").scrollTop > 0) {
       s.eventPage.latest = rows;
       $("latestEvents").hidden = false;
       return;

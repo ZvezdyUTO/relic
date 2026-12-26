@@ -106,7 +106,8 @@ class TestWebApi(unittest.TestCase):
                 for asset in (
                     "tuning.css", "room-rail.css", "room-avatar.css", "js/navigation.js",
                     "js/room-avatar.js", "js/tabs/room-rail.js", "js/tabs/tuning.js", "js/tabs/rules.js",
-                    "trace.css", "monitor.css", "progress.css", "js/graph.js", "js/policy.js",
+                    "trace.css", "monitor.css", "progress.css", "decision.css", "js/graph.js", "js/policy.js",
+                    "js/decision-nodes.js", "js/tabs/decision.js",
                     "js/tabs/monitor.js", "js/tabs/feed.js", "js/tabs/progress.js", "js/tabs/messageMedia.js",
                 ):
                     self.assertEqual(client.get("/static/" + asset).status_code, 200)
