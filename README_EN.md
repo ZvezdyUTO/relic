@@ -27,14 +27,16 @@
 
 **Relic v4.0** is a **self-hosted pure-verbatim chatbot and visual console** running on your own machine.
 
-No matter how hard you prompt a traditional chatbot, it always carries that unmistakable **"AI smell"** you can never quite wash off.
-So instead of fighting it — **why not just distill a real person straight into a chip Engram?**
+No matter how carefully you prompt a chatbot, it always reeks of that unmistakable **"AI smell."**
+If it can never convincingly fake being human — **why not just distill a real person straight into the chip instead?**
 
-Import someone's real chat history and hook up your message stream. Relic **never invents a single word** — the AI only reads the room and picks the best-fitting quotes the person actually said (plus their stickers). That **half-human, half-ghost-in-the-machine** form wipes out AI slop completely — and delivers a uniquely chaotic brand of comedy.
+Pour in someone's real chat archive and hook up your message stream. Relic **never invents a single word** — the model only reads the room from behind the glass, pulling out the most fitting fragments the person actually left behind (stickers included) and firing them back in their own cadence.
 
-Every single reply comes verbatim from the original corpus.
+**An AI mind wearing a real person's voice.** Half human, half digital séance — it wipes out the AI slop completely, leaving behind an uncanny, darkly funny charm that feels just a little too familiar.
 
-See? I am real...
+After all, every single word it speaks is something they really said.
+
+*See? I am real...*
 
 ---
 
