@@ -1,7 +1,4 @@
 import { $, button, icon, node, toggle } from "../dom.js";
-import { confirmSwitch } from "./harness-board.js";
-import { primary } from "./harness-routing.js";
-import { paintRoomModels } from "./models.js";
 
 const INTERVAL = "proactive_interval";
 export const MAX_INTERVAL = 604800;
@@ -24,6 +21,7 @@ const sections = [
   ]],
 ];
 const labels = new Map(sections.flatMap(section => section[3]));
+export const ruleOverrideCount = overrides => Object.keys(overrides || {}).filter(key => labels.has(key)).length;
 const unit = key => key === "hourly_chat_bubbles" ? "条" : "轮";
 const percent = value => Number((value * 100).toFixed(2));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -84,8 +82,7 @@ export function initTuning(s, { changed, savePolicy }) {
   dialog.setAttribute("aria-labelledby", "tc-question");
   feedback.hidden = revert.hidden = true;
   footer.append(locate, feedback, revert);
-  const models = node("div", null, "tc-models");
-  root.replaceChildren(cards, models, footer, dialog);
+  root.replaceChildren(cards, footer, dialog);
   s.controller.signal.addEventListener("abort", () => dialog.close(), { once: true });
 
   let room = "", undo = null;
@@ -104,20 +101,6 @@ export function initTuning(s, { changed, savePolicy }) {
     if (id !== room && undo?.room) resetUndo();
     room = id;
     for (const update of refresh) update();
-    paintRoomModels(s, models, room ? own() : null, ({ backend, model, effort, gate, gateEffort }) => {
-      if (id !== room) return;
-      const next = { ...own() };
-      for (const [key, value] of Object.entries({ model_backend: backend, model_id: model, model_effort: effort, gate_model_id: gate, gate_model_effort: gateEffort })) {
-        if (value) next[key] = value;
-        else delete next[key];
-      }
-      if (!backend) return changeGroup(next, "本群已继承全局路由");
-      undo = { room, previous: own() };
-      putGroup(s.state, room, next);
-      changed();
-      revert.hidden = false;
-      refreshStatus();
-    }, room);
     revert.hidden = !undo || undo.room !== room;
     refreshStatus(message, invalid);
   }
@@ -143,15 +126,6 @@ export function initTuning(s, { changed, savePolicy }) {
     if (!undo || undo.room !== room) return;
     const last = undo;
     if (room) {
-      if (own().model_backend !== last.previous.model_backend) {
-        const global = primary(s.models);
-        const target = last.previous.model_backend || global;
-        const session = { bot_name: s.bot.name, chat_key: room, group_name: s.rooms.get(room) };
-        const accepted = await confirmSwitch(s, own().model_backend || global, target, [session], {
-          override: last.previous, reset: !last.previous.model_backend,
-        });
-        if (!accepted || last !== undo || last.room !== room || s.controller.signal.aborted) return;
-      }
       putGroup(s.state, room, last.previous);
       changed();
     } else if (!await savePolicy(state => last.apply(state, true)) || s.controller.signal.aborted) return;

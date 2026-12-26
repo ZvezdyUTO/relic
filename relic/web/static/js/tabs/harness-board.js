@@ -11,7 +11,7 @@ export function options(select, items, value, placeholder) {
   select.value = value || "";
 }
 
-export function confirmSwitch(s, from, to, rooms, { global = false, reset = false, override = {}, preview = s.models } = {}) {
+export function confirmSwitch(s, from, to, rooms, { global = false, reset = false, preview = s.models } = {}) {
   if (from === to || !rooms.length) return true;
   const state = s.models;
   const content = node("div", null, "hb-switch");
@@ -28,12 +28,12 @@ export function confirmSwitch(s, from, to, rooms, { global = false, reset = fals
   const target = defaults(preview, to);
   for (const [key, title] of Object.entries(purposes)) {
     const row = node("div", null, "hb-target-model");
-    row.append(node("span", title), node("code", modelName(preview, to, override[roomKeys[key]] || target[key])));
+    row.append(node("span", title), node("code", modelName(preview, to, target[key])));
     content.append(row);
   }
   const message = global ? "独立配置的群聊保持不变。" : reset
     ? "将清除此群的 Harness 和两项模型配置，重新跟随全局默认。"
-    : override.model_backend ? "将恢复此群原有的实例和模型设置。" : "此群将使用新实例的默认模型，原有的模型覆盖会清空。";
+    : "此群将使用新实例的默认模型，原有的模型覆盖会清空。";
   return confirmAction(message, {
     title: global ? "切换全局默认 Harness" : reset ? "恢复默认 Harness" : "切换 Harness",
     confirmLabel: "确认切换", content, signal: s.controller.signal,

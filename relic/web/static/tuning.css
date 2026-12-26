@@ -107,8 +107,6 @@
   .tc-text .tc-reset { min-height:25px; }
 }
 
-.tc-models > div { padding:14px var(--gutter); border-bottom:var(--hair); }
-.tc-models .room-model { gap:12px; padding-block:18px; }
 #rules #settings { border-bottom:var(--keyline); }
 #rules #settings summary { min-height:54px; padding:0 var(--gutter); font-weight:700; }
 #rules #settings #editForm { margin:0; border-top:var(--hair); padding:16px var(--gutter); }

@@ -1,3 +1,4 @@
+import { ruleOverrideCount } from "./tuning.js";
 import { $, button, feedback, node, toast, toggle } from "../dom.js";
 import { roomAvatar } from "../room-avatar.js";
 
@@ -23,7 +24,7 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
   const signal = s.controller.signal;
   const items = new Map();
   const roomName = id => s.rooms.get(id) || id;
-  const overrides = id => Object.keys(s.state.group_policies?.[id] || {}).length;
+  const overrides = id => ruleOverrideCount(s.state.group_policies?.[id]);
   let selectedRoom, enabled, order = [];
   const voice = button(null, () => {
     if (!change(selectedRoom, !enabled.has(selectedRoom))) toast($("groupMsg").textContent);

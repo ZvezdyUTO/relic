@@ -385,17 +385,7 @@ dialog { padding:24px; width:min(650px,100% - 26px); color:inherit; background:v
 #shared :is(input:not([type=checkbox]),select) { padding:8px 10px; font-size:13px; }
 #shared input:not([type=checkbox]) { font-family:var(--mono); }
 .model-trio { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
-.model-picker {
-  display:grid; gap:12px; align-items:end; min-width:0;
-  grid-template-columns:minmax(0,1fr) minmax(0,1.45fr) minmax(0,.7fr);
-}
-.model-control { display:flex; gap:6px; align-items:end; min-width:0; }
-.model-control .field { flex:1; }
-.model-control button { flex:none; font-size:12px; }
-@container (max-width:1080px) {
-  .model-picker { gap:8px; }
-}
 @container (max-width:580px) {
-  .model-trio,#shared .pair,.model-picker { grid-template-columns:minmax(0,1fr); gap:10px; }
+  .model-trio,#shared .pair { grid-template-columns:minmax(0,1fr); gap:10px; }
   #shared .actions button { flex:auto; }
 }
