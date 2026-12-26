@@ -161,60 +161,51 @@ export function tickProgress(root, worker) {
 // Keep each request's samples separate. A retry starts its own clock and character count.
 function executionLog(points, live) {
   const log = node("div", null, "dg-times");
-  let request, firstOutput, latest, thinking;
+  let attempt;
   function entry(point, label, value) {
     const line = node("div");
     line.append(node("time", "+" + (point.at_ms / 1000).toFixed(3) + " s"), node("span", label));
     if (value) line.append(node("small", value));
     log.append(line);
   }
-  const activeRequest = live && points.at(-1)?.event === "thinking"
-    ? points.findLastIndex(p => p.event === "request") : points.length;
-  for (const [index, p] of points.entries()) {
-    if (p.event === "stage") {
-      entry(p, stages[p.stage] || p.stage, p.detail);
-    } else if (p.event === "done") {
-      entry(p, "本轮结束");
-    } else if (p.event === "sent") {
-      entry(p, "发送成功", p.detail);
-    } else if (p.event === "request") {
-      request = p;
-      firstOutput = latest = thinking = null;
-      entry(p, "发起模型请求", join(p.model, p.tier === "proactive_gate" ? "主动插话门控" : reasonLabel(p.tier)));
-    } else if (p.event === "thinking") {
-      // ACP emits a thought chunk repeatedly within one request.
-      if (!thinking) {
-        thinking = p;
-        if (index < activeRequest) entry(p, "模型开始推理");
-      }
-    } else if (p.event === "output") {
-      if (!firstOutput) {
-        firstOutput = p;
-        entry(p, "收到首段输出", request && "首段延迟 " + seconds(p.at_ms - request.at_ms));
-      }
-      latest = p;
-    } else if (p.event === "response") {
-      const chars = p.chars ?? latest?.chars;
-      entry(p, "模型输出结束", chars != null ? "共 " + format(chars) + " 字" : p.detail);
-    } else if (p.event === "failure") {
-      entry(p, "调用失败", p.detail);
-    } else if (p.detail && ["session", "local"].includes(p.event)) {
-      entry(p, p.detail);
-    }
-  }
-  if (live) {
-    const last = points.at(-1);
-    if (last.event === "output") entry(last, "持续接收输出", "已接收 " + format(last.chars) + " 字");
-    if (last.event === "thinking") {
+  function flush(active = false) {
+    if (!attempt) return;
+    const { start, last, first, chars } = attempt;
+    const failed = last.event === "failure";
+    const pending = active && !failed && last.event !== "response";
+    const label = failed ? "调用失败" : last.event === "response" ? "模型输出结束"
+      : first ? "接收输出中" : last.event === "thinking" ? "模型推理中" : "等待模型响应";
+    const info = join(start.model, start.tier === "proactive_gate" ? "主动插话门控" : reasonLabel(start.tier),
+      chars != null && format(chars) + " 字", first && "首段延迟 " + seconds(first.at_ms - start.at_ms),
+      failed && last.detail);
+    if (pending) {
       const row = node("div", null, "pp-wait row");
-      row.append(node("strong", "模型推理中", "pp-thinking"), clock(thinking.at_ms));
+      row.append(node("strong", label, "pp-thinking"), clock(start.at_ms));
       log.append(row);
-    } else if (request && ["request", "session"].includes(last.event)) {
-      const waiting = node("div", "等待模型输出", "pp-wait row");
-      waiting.append(clock(request.at_ms));
-      log.append(waiting);
+    } else entry(last, label, info || last.detail);
+    attempt = null;
+  }
+  for (const p of points) {
+    if (p.event === "request") {
+      flush();
+      attempt = { start: p, last: p };
+    } else if (["thinking", "output", "response", "failure"].includes(p.event)) {
+      attempt ||= { start: p };
+      attempt.last = p;
+      if (p.event === "output") attempt.first ||= p;
+      if (p.chars != null) attempt.chars = p.chars;
+      if (p.event === "response" || p.event === "failure") flush();
+    } else if (p.event === "session") {
+      if (p.detail && !attempt) entry(p, p.detail);
+    } else {
+      flush();
+      if (p.event === "stage" && p.stage !== "selecting") entry(p, stages[p.stage] || p.stage, p.detail);
+      else if (p.event === "done") entry(p, "本轮结束");
+      else if (p.event === "sent") entry(p, "发送成功", p.detail);
+      else if (p.event === "local" && p.detail) entry(p, p.detail);
     }
   }
+  flush(live);
   return log;
 }
 
@@ -242,17 +233,13 @@ function liveOutput(progress) {
   const attempt = progress.slice(start);
   const samples = attempt.filter(p => p.event === "output" && Number.isFinite(p.chars));
   const latest = attempt.at(-1);
+  if (!samples.length || latest.event !== "output") return;
   const panel = node("div", null, "pp-foot");
   const heading = node("div", null, "row");
   const note = node("small");
   note.append(clock(latest.at_ms, "update"));
   heading.append(node("h3", "模型输出"), note);
   panel.append(heading);
-  if (!samples.length) {
-    const label = latest.event === "failure" ? "调用失败" : latest.event === "response" ? "模型已返回" : "等待模型输出";
-    panel.append(node("small", label, "pp-message"));
-    return panel;
-  }
   const stats = node("div", null, "pp-stats");
   for (const [label, value, unit] of [
     ["已接收", format(samples.at(-1).chars), "字"],
@@ -355,7 +342,7 @@ export function renderProgress({ session, worker, trace, event, relatedBatch, on
     let foot;
     if (trace && !["silent", "sent"].includes(trace.outcome) && !stages.delivery?.sent_bubbles?.length) foot = result(record, label);
     else if (worker?.stage === "selecting") foot = liveOutput(stages.progress);
-    if (!foot && !trace) {
+    if (!foot && !trace && worker?.stage !== "selecting") {
       foot = node("div", null, "pp-foot dg-batch-foot");
       foot.append(node("strong", label), node("span", worker ? join(worker.model, worker.detail) :
         reasonLabel(batch?.reason) || "仅有打包记录，未获取到完整推理"));
