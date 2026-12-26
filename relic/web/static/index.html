@@ -85,7 +85,6 @@
       <button id="replySafety" type="button" role="switch" aria-label="全局保险" aria-describedby="safetyLabel" aria-checked="true">
         <svg class="i"><use href="#shield"/></svg>全局保险<span id="safetyLabel">已开启</span><i></i>
       </button>
-      <button id="toggleBot">暂停连接</button>
     </div>
   </div></header>
   <div class="workspace">
@@ -327,6 +326,10 @@
           <details id="settings" class="card">
             <summary><svg class="i"><use href="#cable"/></svg>平台与连接设置 <small>角色信息、通道凭据与管理员</small></summary>
             <form id="editForm" class="stack" autocomplete="off">
+              <div class="row wrap">
+                <small>暂停后，当前角色将停止收发消息，已有设置会保留。</small>
+                <button type="button" id="toggleBot" class="thin">暂停连接</button>
+              </div>
               <div id="editFields" class="stack"></div>
               <div class="row wrap"><div class="actions"><button class="primary">保存连接并重连</button><button type="button" id="discardConnection" class="bare">重置</button></div><button id="deleteRole" type="button" class="danger">删除角色</button></div>
               <p class="notice" id="editMsg" role="status"></p>

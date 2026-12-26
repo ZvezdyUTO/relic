@@ -177,7 +177,6 @@ main:has(#savebar:not([hidden])) .workspace { padding-bottom:108px; }
   main:has(#botView:not([hidden])) #roleActions { gap:5px; }
   main:has(#nap[popover]) #monitorNapToggle { font-size:12px; padding:0 8px 0 0; }
   #policyStatus summary .tag:last-child { display:none; }
-  main:has(#botView:not([hidden])) #toggleBot { padding-inline:8px; }
   #monitor { grid-template-columns:minmax(0,1fr); height:auto; }
   #monitor .track-feed { height:clamp(365px,55dvh,535px); }
   #monitorDetail { scroll-margin-top:138px; }
@@ -185,8 +184,4 @@ main:has(#savebar:not([hidden])) .workspace { padding-bottom:108px; }
   #monitorMore .metrics-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   #monitorMore .stat { padding:10px; }
   #monitorMore .stat b { font-size:15px; }
-}
-@media (max-width:370px) {
-  main #roleActions #monitorNapToggle .track-nap { display:none; }
-  main:has(#botView:not([hidden])) #toggleBot { padding-inline:5px; }
 }
