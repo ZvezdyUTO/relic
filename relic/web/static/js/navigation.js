@@ -15,7 +15,11 @@ function write(key, value) {
   }
 }
 
-export const roleOnline = bot => Boolean(bot.online ?? bot.connected);
+export function roleOnline(bot) {
+  if (bot.connected === false || bot.active === false || bot.active === 0) return false;
+  if (bot.platform === "onebot_v11") return bot.online === true;
+  return Boolean(bot.online ?? bot.connected);
+}
 
 export function onlineFirst(bots) {
   return [...bots].sort((a, b) => Number(roleOnline(b)) - Number(roleOnline(a)));

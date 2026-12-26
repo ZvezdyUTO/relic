@@ -618,7 +618,10 @@ class BotManager:
         rt = self.runtimes.get(bid)
         connected = bool(rt and rt.bridge.connected)
         # NapCat can stay connected after the QQ account itself goes offline.
-        return {"connected": connected, "online": bool(connected and rt and rt.account_online is not False)}
+        online = connected
+        if rt and rt.platform == "onebot_v11":
+            online = connected and rt.account_online is True
+        return {"connected": connected, "online": online}
 
     async def stop_all(self) -> None:
         self._stopping = True

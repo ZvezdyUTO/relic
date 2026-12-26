@@ -150,8 +150,12 @@ function show(s, { worker, event, traceId = event?.trace_id }) {
   if (event?.kind === "received") traceId = null;
   const panel = $("monitorDetail");
   const prev = s.selection;
-  const same = worker && worker.trace_id === prev?.worker?.trace_id && event === prev.event;
-  if (same && prev.worker === worker) return;
+  const same = worker && worker.trace_id === prev?.worker?.trace_id && event?.id === prev.event?.id;
+  // A heartbeat repeats the same stage with a new elapsed time. Keep the graph and its focus.
+  if (same && (prev.worker === worker || (worker.updated_at != null && worker.updated_at === prev.worker.updated_at))) {
+    prev.worker = worker;
+    return;
+  }
   const relatedBatch = relation(s, event);
   const selection = s.selection = { worker, event, traceId, relatedBatch };
   if (!same) panel.scrollTop = 0;
@@ -251,7 +255,7 @@ export function paintEvents(s, events, append = false) {
   s.messageGroups = new Map();
   const searching = !!$("eventSearch").value.trim();
   const filtered = searching || !!$("monitorChat").value || !!$("eventKind").value;
-  let cursor = box.firstElementChild;
+  const rows = [];
   for (const run of groupReceipts(events, filtered)) {
     const key = String(run[0].id);
     let el = old.get(key);
@@ -267,11 +271,16 @@ export function paintEvents(s, events, append = false) {
       for (const ev of run) s.messageGroups.set(ev.id, el);
     }
     if (el === old.get(key)) old.delete(key);
+    rows.push(el);
+  }
+  // Remove superseded groups first so inserting a new head never detaches the unchanged tail.
+  for (const stale of old.values()) stale.remove();
+  let cursor = box.firstElementChild;
+  for (const el of rows) {
     if (el === cursor) cursor = cursor.nextElementSibling;
     else box.insertBefore(el, cursor);
   }
-  for (const stale of old.values()) stale.remove();
-  if (!events.length) box.replaceChildren(node("div", "暂无匹配事件", "empty"));
+  if (!events.length) box.append(node("div", "暂无匹配事件", "empty"));
   reconcile(s, !append);
   markSelection(s);
 }
@@ -322,7 +331,14 @@ export function renderWorkers(s, snapshot = false) {
   const pending = (s.runtime?.pending_rooms || []).filter(matches);
   $("liveStageCard").hidden = !workers.length && !pending.length;
   $("streamStatus").textContent = `执行 ${workers.length} · 等待 ${pending.length}`;
-  $("pendingRooms").replaceChildren(...pending.map(pendingRoom));
+  // Countdown changes are painted by tick(), independently of stage and heartbeat snapshots.
+  const pendingKey = JSON.stringify(pending.map(room => [
+    room.chat_key, room.chat_name, room.direct, room.trigger_at ?? room.remaining_sec, room.pending_count, room.preview,
+  ]));
+  if (s.pendingKey !== pendingKey) {
+    $("pendingRooms").replaceChildren(...pending.map(pendingRoom));
+    s.pendingKey = pendingKey;
+  }
   const box = $("liveWorkers");
   const old = new Map([...box.children].map(el => [el.dataset.traceId, el]));
   for (const w of workers) {

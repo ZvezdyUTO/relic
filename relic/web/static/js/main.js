@@ -120,21 +120,37 @@ function renderRoles() {
   $("roleCount").textContent = String(bots.length).padStart(2, "0");
   $("navApi").setAttribute("aria-current", session?.view === "api");
   $("modelDot").className = config.ready || config.harness?.enabled ? "dot good" : "dot";
-  const rows = onlineFirst(bots).map((bot) => {
-    const role = button(null, () => selectRole(bot.bot_id), "role");
-    role.setAttribute("aria-current", session?.id === bot.bot_id);
-    role.title = `${bot.name} · ${platformShort(bot.platform)} · ${roleStatus(bot)}`;
-    const info = node("div", null, "grow");
-    const ident = bot.self_id ? `${platformShort(bot.platform)} ${bot.self_id}` : `${platformShort(bot.platform)} 待绑定`;
-    info.append(
-      node("strong", bot.name),
-      node("small", ident, "num"),
-      node("small", format(bot.enabled_group_count) + " 个会话 · " + format(bot.corpus_total) + " 条语料")
-    );
-    role.append(roleAvatar(bot), info);
-    return role;
-  });
-  $("roles").replaceChildren(...rows);
+  const list = $("roles");
+  const existing = new Map([...list.children].map(el => [el.dataset.botId, el]));
+  // Rank on first paint only. A reconnect must not move another role under the pointer.
+  for (const bot of existing.size ? bots : onlineFirst(bots)) {
+    const id = bot.bot_id;
+    const avatar = roleAvatar(bot);
+    let role = existing.get(id);
+    if (!role) {
+      role = button(null, () => selectRole(id), "role");
+      role.dataset.botId = id;
+      const info = node("div", null, "grow");
+      info.append(node("strong"), node("small", null, "num"), node("small"));
+      role.append(avatar, info);
+      list.append(role);
+    } else if (role.firstElementChild !== avatar) {
+      role.firstElementChild.replaceWith(avatar);
+    }
+    existing.delete(id);
+    const selected = String(session?.id === id);
+    if (role.getAttribute("aria-current") !== selected) role.setAttribute("aria-current", selected);
+    const platform = platformShort(bot.platform);
+    const title = `${bot.name} · ${platform} · ${roleStatus(bot)}`;
+    if (role.title !== title) role.title = title;
+    const [name, ident, stats] = role.lastElementChild.children;
+    const account = platform + " " + (bot.self_id || "待绑定");
+    const counts = format(bot.enabled_group_count) + " 个会话 · " + format(bot.corpus_total) + " 条语料";
+    if (name.textContent !== bot.name) name.textContent = bot.name;
+    if (ident.textContent !== account) ident.textContent = account;
+    if (stats.textContent !== counts) stats.textContent = counts;
+  }
+  for (const stale of existing.values()) stale.remove();
 }
 
 function header(s) {

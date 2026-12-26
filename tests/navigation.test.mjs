@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import {
-  lastRoom, lastTab, lastView, onlineFirst, rememberApi, rememberRoom, rememberTab,
+  lastRoom, lastTab, lastView, onlineFirst, roleOnline, rememberApi, rememberRoom, rememberTab,
 } from "../relic/web/static/js/navigation.js";
 
 function storage() {
@@ -80,4 +80,15 @@ test("sidebar follows account presence without changing selection or reordering 
   roles[0].online = true;
   assert.deepEqual(ids(onlineFirst(roles)), ["offline", "first", "second", "paused"]);
   assert.deepEqual(ids(roles), ["offline", "first", "paused", "second"]);
+});
+
+test("QQ presence needs an explicit positive heartbeat on an active connection", () => {
+  const qq = { platform: "onebot_v11", connected: true, active: 1 };
+  for (const online of [undefined, null, false, "true"]) {
+    assert.equal(roleOnline({ ...qq, online }), false);
+  }
+  assert.equal(roleOnline({ ...qq, online: true }), true);
+  assert.equal(roleOnline({ ...qq, online: true, connected: false }), false);
+  assert.equal(roleOnline({ ...qq, online: true, active: 0 }), false);
+  assert.equal(roleOnline({ platform: "generic_webhook", connected: true }), true);
 });

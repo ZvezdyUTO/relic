@@ -42,10 +42,10 @@ aside .logo,.wordmark-dot { color:var(--logo); fill:var(--logo); }
 #roles .role { min-height:94px; margin:0; border:0; border-radius:0; padding:10px 20px; gap:12px; border-bottom:1px solid var(--rail-line); background:transparent; color:var(--ink); }
 #roles .role:first-child { border-top:2px solid var(--rule); }
 #roles .role:hover,#newRole:hover,#navApi:hover,#themeToggle:hover { background:color-mix(in srgb,var(--ink) 7%,transparent); }
-#roles .role small { color:var(--rail-sub); }
+#roles .role small { color:var(--rail-sub); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #roles .role:not([aria-current=true]) .role-avatar[data-online=false] + * { opacity:.81; }
 :root.night #roles .role:not([aria-current=true]) .role-avatar[data-online=false] + * { opacity:.68; }
-#roles .role[aria-current=true],#navApi[aria-current=true] { background:var(--select-rail); color:var(--black); border-bottom:1.5px solid var(--black); }
+#roles .role[aria-current=true],#navApi[aria-current=true] { background:var(--select-rail); color:var(--black); border-bottom-color:var(--black); }
 #roles .role[aria-current=true] small { color:#45463f; }
 :root.night #roles .role[aria-current=true] small { color:#40370f; }
 #roles .role[aria-current=true] .role-avatar:not([data-online=false]) { --ring:45 113 186; }

@@ -95,6 +95,7 @@ export function roleAvatar(bot) {
   const item = portrait(bot);
   const { frame } = item;
   const online = roleOnline(bot);
+  if (frame.dataset.online === String(online)) return frame;
   if (online && frame.dataset.online === "false") item.next = item.lastAttempt + retryAfter;
   frame.dataset.online = String(online);
   frame.setAttribute("role", "img");
