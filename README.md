@@ -9,9 +9,8 @@
 <p align="center">
   <img src="https://img.shields.io/badge/RELIC-v4.0-ffda38?style=flat-square&labelColor=111110" alt="RELIC v4.0" />
   <img src="https://img.shields.io/badge/Python-3.11+-9dbbff?style=flat-square&labelColor=111110" alt="Python 3.11+" />
-  <img src="https://img.shields.io/badge/Mode-Pure%20Verbatim-77dfa8?style=flat-square&labelColor=111110" alt="Pure Verbatim" />
-  <img src="https://img.shields.io/badge/Ingress-Event%20Stream%20%2F%20Webhook-cfb6ff?style=flat-square&labelColor=111110" alt="Event Stream / Webhook" />
-  <img src="https://img.shields.io/badge/UI-Zero--Build%20Dark%20Console-ff8271?style=flat-square&labelColor=111110" alt="Zero-Build Console" />
+  <img src="https://img.shields.io/badge/Style-Pure%20Verbatim-77dfa8?style=flat-square&labelColor=111110" alt="Pure Verbatim" />
+  <img src="https://img.shields.io/badge/Self--Hosted-Local%20First-cfb6ff?style=flat-square&labelColor=111110" alt="Local First" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-c4c3ba?style=flat-square&labelColor=111110" alt="MIT License" /></a>
 </p>
 
@@ -28,7 +27,12 @@
 >
 > *“醒醒，武士。”*
 
-在夜之城，**Relic** 是一块用来承载人类数字化意识（**Engram / 记忆体**）的实验性生物芯片；在你的本地服务器上，**Relic v4.0** 是一个**自托管、通道无关的纯原话记忆体运行时与实时决策控制台**——将真实历史对话导入本地库，接入任意标准事件流或 Webhook 消息通道，采用**全量语料「只挑不写」**架构：**严格只输出本人真正说过的话（及显式启用的表情包）**，永不自由编造台词，并将每一次收发消息、候选核对与路由决策实时呈现为可回放的 **Decision Trace**。
+**Relic v4.0** 是一个运行在你自己设备上的**纯原话聊天机器人与可视化控制台**。
+
+以前的聊天机器人，不管怎么调人设，聊两句总有一股洗不干净的 **“AI 味”**。
+既然 AI 味这么重——**那我们直接把某个人「炼化」成芯片记忆体不就行了？！**
+
+把 TA 的真实历史聊天记录导入进来，接上你的消息流，Relic **绝不自己编造一个字**——AI 只负责看懂当前气氛，从本人真正说过的话（以及你允许的表情包）里挑出最接得上茬的几句自然连发出去。这种**「AI 的脑子 + 真人的嘴」半人半鬼的机器形态**，彻底告别 AI 味，还自带别有一番风味的**节目效果**。
 
 每一次回应，都来自本人真实留下的原话。
 
@@ -36,35 +40,36 @@ See? I am real...
 
 ---
 
-## 为什么是 Relic v4.0？
+## 为什么好玩？
 
-| 核心能力 | 设计承诺 |
+| 特色 | 实际体验 |
 | :--- | :--- |
-| **只挑不写，绝不 OOC** | 去重全量原话按短编号直喂上下文，服务端执行「**编号用来找，原文用来对**」双重核对，搭配按频道四维避重与 **`6:3:1`** 抽签——编造台词直接拦截截断。 |
-| **全链路实时决策台** | 收到消息后，从上下文装配、模型思考、3 候选双重核对到拟人连发回执全程可视化；支持**观察模式零外发试跑**，上线前无风险验效果。 |
-| **双轨推理与独立看板** | 内置 OpenAI 兼容网关（六级降级链 + 30 分钟额度熔断）与可选 **ACP Harness** 持久会话池；支持按频道分别固定「判断回复 / 选择回复」两路模型与推理强度。 |
-| **事件流解耦与隐私隔离** | 面向通用消息事件流与 Webhook 设计，单进程托管多角色、四层防串号隔离、未启用白名单频道零落盘、一键**全局保险**静默，零前端构建链 `./start` 即开即用。 |
+| **零 AI 味，「炼化」本人原话** | AI **只挑不写**——绝不端腔作势、绝不胡编台词；哪怕模型忍不住想自己编一句，系统也会当场拦掉。 |
+| **半人半鬼的节目效果** | 用大模型的理解力去调度真人的历史金句和表情包，既不复读、又能按真人节奏连发，常常接出意想不到的神回复。 |
+| **每句神回复怎么来的，全程可回放** | 打开「实时追踪」，就能看到 AI 读了哪段对话、备选了哪几句原话、拦掉了哪句编造、最后为什么发了这一句。 |
+| **多角色分房间随便管，随时能叫停** | 一个页面同时养好几个角色；每个房间可以单独挑模型、调活跃度；上线前可开「观察试跑」只看不发，右上角还有一键「**全局保险**」立刻全场静音。 |
+| **数据全在本地** | 运行在自己的电脑或服务器上，打开浏览器就能操作；没开白名单的房间一条消息都不会留存。 |
 
 ---
 
-## 暗色控制台实时演示
+## 控制台实录演示
 
-> 以下演示使用虚构角色 **强尼铁手（Johnny Ironhand）** 与 **亚当剪子（Adam Scissors）**，还原 Relic v4.0 暗色油墨工业控制台的真实交互流程。
+> 以下为 Relic v4.0 真实暗色控制台录屏演示，使用虚构角色 **强尼铁手（Johnny Ironhand）** 与 **亚当剪子（Adam Scissors）**。
 
-### 1. 实时追踪与「只挑不写」双重核对
+### 1. 实时追踪：看清每一句原话是怎么挑出来的
 
-镜头聚焦每一次入站事件如何流经「入站上下文 → 全量挑梗 → 双重核对 & 6:3:1 抽签 → 拟人连发回执」：命中原话库的候选通过并按权重抽签，任何模型自由编造的句子都会在核对节点被即时红框拦截并截断。
+收到消息后，右侧会实时展开完整的决策过程：先核对候选句子是不是库里的原话、自动避开近期重复，再把选中的真实原话分条发送出去。点击任意节点都能直接查看明细。
 
 <p align="center">
-  <img src="assets/showcase-monitor-zh.svg" alt="Relic v4.0 实时追踪决策台暗色动效演示 — 强尼铁手与亚当剪子" width="100%" />
+  <img src="assets/demo-monitor.gif" alt="Relic v4.0 真实暗色控制台实录 — 实时追踪与原话核对" width="100%" />
 </p>
 
-### 2. ACP Harness 与按频道两路模型看板
+### 2. 多角色与分房间调度看板
 
-在一个控制台里统一调度多个角色与频道的推理引擎：为重点频道固定本地 ACP 持久会话并独立设置「判断回复 / 选择回复」模型与推理强度（Reasoning Effort），其余频道无缝沿用全局默认与六级降级链，切换即时生效。
+不同角色、不同房间的模型可以分开配置——给重点房间指定更聪明的模型，其余房间直接跟随全局默认，切换即时生效，不用重启。
 
 <p align="center">
-  <img src="assets/showcase-harness-zh.svg" alt="Relic v4.0 Harness 模型看板暗色动效演示 — 按频道两路模型与推理强度" width="100%" />
+  <img src="assets/demo-harness.gif" alt="Relic v4.0 真实暗色控制台实录 — 多角色与分房间调度看板" width="100%" />
 </p>
 
 ---

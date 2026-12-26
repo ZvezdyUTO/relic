@@ -9,9 +9,8 @@
 <p align="center">
   <img src="https://img.shields.io/badge/RELIC-v4.0-ffda38?style=flat-square&labelColor=111110" alt="RELIC v4.0" />
   <img src="https://img.shields.io/badge/Python-3.11+-9dbbff?style=flat-square&labelColor=111110" alt="Python 3.11+" />
-  <img src="https://img.shields.io/badge/Mode-Pure%20Verbatim-77dfa8?style=flat-square&labelColor=111110" alt="Pure Verbatim" />
-  <img src="https://img.shields.io/badge/Ingress-Event%20Stream%20%2F%20Webhook-cfb6ff?style=flat-square&labelColor=111110" alt="Event Stream / Webhook" />
-  <img src="https://img.shields.io/badge/UI-Zero--Build%20Dark%20Console-ff8271?style=flat-square&labelColor=111110" alt="Zero-Build Console" />
+  <img src="https://img.shields.io/badge/Style-Pure%20Verbatim-77dfa8?style=flat-square&labelColor=111110" alt="Pure Verbatim" />
+  <img src="https://img.shields.io/badge/Self--Hosted-Local%20First-cfb6ff?style=flat-square&labelColor=111110" alt="Local First" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-c4c3ba?style=flat-square&labelColor=111110" alt="MIT License" /></a>
 </p>
 
@@ -26,7 +25,12 @@
 >
 > *"Wake up, samurai."*
 
-In Night City, **Relic** is an experimental biochip built to house a digitized human consciousness (**Engram**). On your own machine, **Relic v4.0** is a **self-hosted, channel-agnostic pure-verbatim Engram runtime and live decision console**. Import historical transcripts into a local SQLite corpus, connect any standard message event stream or webhook channel, and let Relic reply strictly by **selecting — never inventing — real lines the persona actually said** (plus explicitly enabled stickers), with every turn recorded as a replayable **Decision Trace**.
+**Relic v4.0** is a **self-hosted pure-verbatim chatbot and visual console** running on your own machine.
+
+No matter how hard you prompt a traditional chatbot, it always carries that unmistakable **"AI smell"** you can never quite wash off.
+So instead of fighting it — **why not just distill a real person straight into a chip Engram?**
+
+Import someone's real chat history and hook up your message stream. Relic **never invents a single word** — the AI only reads the room and picks the best-fitting quotes the person actually said (plus their stickers). That **half-human, half-ghost-in-the-machine** form wipes out AI slop completely — and delivers a uniquely chaotic brand of comedy.
 
 Every single reply comes verbatim from the original corpus.
 
@@ -34,42 +38,43 @@ See? I am real...
 
 ---
 
-## Why Relic v4.0?
+## Why It's Fun
 
-| Pillar | What You Get |
+| Highlight | What It Feels Like |
 | :--- | :--- |
-| **Select-Only, Zero Hallucination** | Feeds the deduplicated short-ID corpus directly to the model, then enforces server-side **ID + exact-text dual verification**, 4-way per-room deduplication, and **`6:3:1`** weighted sampling. Invented lines are blocked on the spot. |
-| **Live Decision Trace Console** | Watch every incoming event flow through context assembly, candidate selection, dual verification, and multi-bubble delivery receipts in real time — including zero-send **Observe Dry-Run** tracing. |
-| **Dual-Track Inference & Harness Board** | Combine an OpenAI-compatible gateway (6-tier fallback chain + 30-minute quota circuit breaker) with optional **ACP Harness** persistent sessions, pinning separate Gate/Reply models and reasoning effort per room. |
-| **Stream-Decoupled & Privacy-First** | Built for generic message event streams and webhooks: single-process multi-character runtime, 4-layer identity isolation, zero disk persistence for non-allowlisted rooms, one-click **Global Safety** mute, and a zero-build UI via `./start`. |
+| **Zero "AI Smell" — Distilled from Real Lines** | The AI **only selects, never writes**. If the model ever tries to make up a line on its own, Relic blocks it on the spot. |
+| **Half-Human, Half-Machine Comedy** | An AI brain piloting a real person's archive of quotes and stickers — avoiding recent repeats and firing multi-bubble replies with uncanny comedic timing. |
+| **Replay How Every Reply Happened** | Open the Live Monitor to see what context it saw, which real quotes were shortlisted, what hallucination got blocked, and what went out. |
+| **Easy Multi-Persona & Room Control** | Run multiple personas from one dashboard, pick different models per room, test quietly with zero-send **Observe Dry-Run**, or hit **Global Safety** to mute everything in one click. |
+| **Local & Private** | Runs locally in your browser; rooms outside your allowlist leave zero messages on disk. |
 
 ---
 
-## Dark Console Live Showcase
+## Live Dark Console Recording
 
-> The interactive showcases below feature fictional personas **Johnny Ironhand** and **Adam Scissors**, mirroring Relic v4.0's dark industrial ink console.
+> Recorded directly from Relic v4.0's real dark-mode console using fictional personas **Johnny Ironhand** and **Adam Scissors**.
 
-### 1. Live Monitor & Dual-Verification Decision Trace
+### 1. Live Monitor: Watch Every Verbatim Reply Get Picked
 
-Follow an incoming message from **Context Assembly → Full-Corpus Select → Dual Verify & 6:3:1 → Delivery Receipt**: verified corpus quotes are weighted and picked for natural multi-bubble delivery, while hallucinated text is immediately flagged and truncated.
+Every incoming message expands into a visual decision flow on the right: verify each candidate against real historical lines, filter repeats, and deliver the winning quotes. Click any step to inspect the details.
 
 <p align="center">
-  <img src="assets/showcase-monitor-en.svg" alt="Relic v4.0 Dark Console Live Decision Trace — Johnny Ironhand & Adam Scissors" width="100%" />
+  <img src="assets/demo-monitor.gif" alt="Relic v4.0 Real Dark Console Recording — Live Monitor & Verbatim Verification" width="100%" />
 </p>
 
-### 2. ACP Harness & Per-Room Dual-Model Board
+### 2. Multi-Character & Per-Room Model Board
 
-Orchestrate inference engines across characters and rooms from one board: pin local ACP persistent sessions with independent **Gate** and **Reply** models plus **Reasoning Effort** per room, while other rooms seamlessly follow the global default and 6-tier fallback chain.
+Assign different models to different rooms right from one board — keep key rooms on stronger models while others follow the global default, taking effect immediately with no restart.
 
 <p align="center">
-  <img src="assets/showcase-harness-en.svg" alt="Relic v4.0 Dark Console ACP Harness & Model Board — Per-Room Dual Models" width="100%" />
+  <img src="assets/demo-harness.gif" alt="Relic v4.0 Real Dark Console Recording — Multi-Character & Per-Room Model Board" width="100%" />
 </p>
 
 ---
 
 ## Quick Start & Documentation
 
-Requires Linux or macOS and Python 3.11+ (`./start` bootstraps `.venv` automatically):
+Requires Linux or macOS and Python 3.11+ (`./start` sets up the environment automatically):
 
 ```bash
 # Launch the web console and all enabled characters (default http://127.0.0.1:18785)
@@ -77,9 +82,6 @@ Requires Linux or macOS and Python 3.11+ (`./start` bootstraps `.venv` automatic
 
 # Headless / remote server mode
 ./start --no-open
-
-# Run full unit, concurrency, and security regression suite
-./start test
 ```
 
-For full architecture and protocol details, see [README.md](README.md) and [`docs/`](docs/architecture/overview.md).
+For full architecture and protocol documentation, see [README.md](README.md) and [`docs/`](docs/architecture/overview.md).
