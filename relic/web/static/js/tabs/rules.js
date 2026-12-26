@@ -102,7 +102,7 @@ function ensureBotPeers(st) {
   return st.bot_peers;
 }
 
-export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, overview, getBots = () => [], paintStickers, chatHint }) {
+export function initRules(s, { patchRole, refreshNap, navigate, overview, getBots = () => [], paintStickers, chatHint }) {
   const supportsPolicy = !!s.saved.reply_policy;
   $("replyPolicyCard").hidden = !supportsPolicy;
   ensurePolicy(s.saved);
@@ -689,7 +689,6 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     patchRole(s, { active: enabled, connected: false, status: enabled ? "连接中" : "已暂停" });
     toast(enabled ? "已启动连接" : "连接已暂停");
     refreshNap(s);
-    refreshJob(s);
   });
 
   onSubmit("editForm", () => run(s, $("editForm"), "editMsg", async () => {

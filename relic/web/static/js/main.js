@@ -11,7 +11,7 @@ import {
   setActiveSession,
 } from "./api.js";
 import { $, badge, button, dot, feedback, first, format, formData, node, onSubmit, qqRe, toast } from "./dom.js";
-import { initMemory, paintMemoryControls, refreshJob, updateJobControls } from "./tabs/memory.js";
+import { initMemory, paintMemoryControls } from "./tabs/memory.js";
 import { initModels, refreshHarness } from "./tabs/models.js";
 import { initMonitor, refreshMonitorAll, startMonitorStream, stopMonitorStream } from "./tabs/monitor.js";
 import { buildBotPayloadFromForm, initRules, syncPlatformFieldGroups, validateConnectionForm } from "./tabs/rules.js";
@@ -49,7 +49,6 @@ window.addEventListener("beforeunload", (e) => {
 
 function clearTimers(s) {
   clearTimeout(s?.napTimer);
-  clearTimeout(s?.jobTimer);
   clearTimeout(s?.searchTimer);
   clearTimeout(s?.harnessPollTimer);
   stopMonitorStream(s);
@@ -68,7 +67,6 @@ function navigate(view, id = "") {
     path: "bots/" + encodeURIComponent(id),
     tab: "monitor",
     napSeq: 0,
-    jobSeq: 0,
     turn: 0,
     fileSeq: 0,
     previewSeq: 0,
@@ -176,7 +174,6 @@ async function overview(preferredId) {
         header(session);
         if (changed) session.refreshPeerShortcut();
         paintMemoryControls(session, config);
-        updateJobControls(session, config);
       } else {
         problem("当前角色已被移除。", () => bots.length ? selectRole(bots[0].bot_id) : navigate("empty"));
       }
@@ -362,7 +359,6 @@ function showTab(s, tab) {
   } else {
     stopMonitorStream(s);
   }
-  if (tab === "memory") refreshJob(s, () => config);
   if (tab === "stickers") paintStickers(s);
   if (tab === "sandbox") {
     $("chat").scrollTop = $("chat").scrollHeight;
@@ -397,7 +393,6 @@ async function selectRole(id, force = false) {
     initRules(s, {
       patchRole,
       refreshNap,
-      refreshJob: (sess) => refreshJob(sess, () => config),
       navigate,
       overview,
       getBots: () => bots,
@@ -562,7 +557,6 @@ window.addEventListener("pageshow", (e) => {
   const s = getActiveSession();
   if (s?.bot) {
     refreshNap(s);
-    refreshJob(s, () => config);
     if (s.tab === "monitor") {
       refreshMonitorAll(s);
       startMonitorStream(s);

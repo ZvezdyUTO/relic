@@ -26,6 +26,9 @@
   <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h4l2.5-7 5 14 3-7H22"/></symbol>
   <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-2q0-5 7-5t7 5v2M16 5a3 3 0 0 1 0 6m2 3q4 1 4 5v1"/></symbol>
   <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14Z"/></symbol>
+  <symbol id="database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8.5" ry="3"/><path d="M3.5 5v14a8.5 3 0 0 0 17 0V5M3.5 12a8.5 3 0 0 0 17 0"/></symbol>
+  <symbol id="fileIcon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8ZM14 2v6h6M8 13h8m-8 4h5"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 14a2 2 0 0 0 2 1.8h8a2 2 0 0 0 2-1.8l1-14m-9 4v7m4-7v7"/></symbol>
   <symbol id="smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 14q4 5 8 0M9 9v1m6-1v1"/></symbol>
   <symbol id="talk" viewBox="0 0 24 24"><path d="M4 17a9 9 0 1 1 4 3l-6 2zM8 10h8m-8 4h5"/></symbol>
   <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
@@ -393,9 +396,51 @@
       </section>
 
       <section id="memory" class="stack" hidden>
-        <div class="cols">
-          <section class="card stack" id="importCard">
-            <div class="row wrap"><h2><svg class="i"><use href="#book"/></svg>导入语料</h2><span id="corpusCount" class="tag good"></span></div>
+        <section class="card">
+          <div class="memory-heading">
+            <div class="flex wrap"><h2>人物记忆</h2><span class="tag" id="memoryBadge" hidden></span></div>
+            <small id="memoryMeta"></small>
+            <button id="openBuild" aria-haspopup="dialog"><svg class="i" aria-hidden="true"><use href="#sync"/></svg><span id="buildLabel">重新提炼</span></button>
+          </div>
+          <div id="profile"></div>
+          <p id="memoryMsg" class="notice" role="status"></p>
+        </section>
+        <section class="card" id="corpusCard">
+          <div class="memory-heading">
+            <h2><svg class="i" aria-hidden="true"><use href="#database"/></svg>语料库</h2>
+            <small id="corpusCount"></small>
+            <div class="flex">
+              <button id="refreshBatches" class="bare" aria-label="刷新批次" title="刷新批次"><svg class="i" aria-hidden="true"><use href="#sync"/></svg></button>
+              <button id="openImport" class="primary" aria-haspopup="dialog"><svg class="i" aria-hidden="true"><use href="#plus"/></svg>导入语料</button>
+            </div>
+          </div>
+          <div id="autoLabelNotice" class="notice warn row wrap" hidden>
+            <span>自动标注已开启，角色运行时会将新增语料发送给对话模型。</span>
+            <button id="disableAutoLabel" class="thin">关闭自动标注</button>
+          </div>
+          <p id="corpusMsg" class="notice" role="status"></p>
+          <table aria-label="语料批次">
+            <thead><tr>
+              <th scope="col">批次名称</th><th scope="col">文件格式</th><th scope="col">导入时间</th>
+              <th scope="col">语料条数</th><th scope="col" aria-label="操作"></th>
+            </tr></thead>
+            <tbody id="batches"></tbody>
+          </table>
+        </section>
+        <dialog id="buildDialog" aria-labelledby="buildTitle">
+          <div class="stack">
+            <h2 id="buildTitle">提炼人物记忆</h2>
+            <p class="sub">从全部批次抽样，将前文、原话和分批摘要发给对话模型。新档案会替换本地人物记忆并立即生效。</p>
+            <label class="field">抽样上限（40–800 条）<input id="sampleLimit" type="number" min="40" max="800" value="480" required></label>
+            <div class="actions"><button id="closeBuild" class="bare">取消</button><button id="buildMemory" class="primary">确认提炼</button></div>
+          </div>
+        </dialog>
+        <dialog id="importDialog" aria-labelledby="importTitle">
+          <section class="stack" id="importCard">
+            <div class="row">
+              <h2 id="importTitle"><svg class="i" aria-hidden="true"><use href="#book"/></svg>导入语料</h2>
+              <button id="closeImport" class="bare" aria-label="关闭导入窗口"><svg class="i" aria-hidden="true"><use href="#x"/></svg></button>
+            </div>
             <details id="formatGuide" class="box">
               <summary><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>格式说明与示例</summary>
               <div class="stack">
@@ -444,39 +489,8 @@
               </div>
               <div id="samplePreview"><h3>导入预览</h3><div id="samples"></div></div>
             </div>
-            <details class="sep"><summary>已导入批次 <span id="batchCount" class="tag"></span></summary><div id="batches"></div><button id="refreshBatches" class="bare">刷新批次 ↻</button></details>
           </section>
-          <section class="card stack">
-            <div class="row wrap"><h2><svg class="i"><use href="#chip"/></svg>人物记忆档案</h2><span class="tag" id="memoryBadge"></span></div>
-            <div id="profile" class="stack"></div>
-            <small id="memoryMeta"></small>
-            <div class="sep stack">
-              <small>从全部批次抽样，将前文、原话和分批摘要发给对话模型。新档案保存在本地，替换后立即生效。</small>
-              <label class="field">抽样上限（40–800 条）<input id="sampleLimit" type="number" min="40" max="800" value="480" required></label>
-              <div class="actions"><button id="buildMemory" class="primary">提炼人物记忆</button><button class="bare" id="reloadMemory">重新读取</button></div>
-              <p id="memoryMsg" class="notice" role="status"></p>
-            </div>
-          </section>
-        </div>
-        <section class="card stack">
-          <div class="row wrap"><h2><svg class="i"><use href="#sliders"/></svg>AI 语义增强</h2><div class="actions"><span id="jobState" class="tag"></span><button id="refreshJob" class="bare">刷新进度 ↻</button></div></div>
-          <div class="stats">
-            <div class="stat"><small>全部语料</small><b id="jobTotal">0</b></div>
-            <div class="stat"><small>语义卡完成</small><b id="cardsDone">0</b><progress id="cardsBar" value="0" aria-label="语义卡完成进度"></progress></div>
-            <div class="stat"><small>向量完成</small><b id="vectorsDone">0</b><progress id="vectorsBar" value="0" aria-label="向量完成进度"></progress></div>
-          </div>
-          <label class="row box check"><span><strong>新增语料自动生成语义卡</strong><small>立即生效。角色启动时会将新增样本发送给对话模型，可能产生费用。</small></span><input type="checkbox" class="toggle" id="autoCards"></label>
-          <fieldset id="jobFields" class="stack">
-            <div class="actions"><label class="check"><input type="checkbox" id="doCards" checked>生成语义卡</label><label class="check"><input type="checkbox" id="doVectors">生成向量索引</label></div>
-            <div class="pair">
-              <label class="field">处理范围<select id="batch"></select></label>
-              <label class="field">单次最多处理条数<input id="limit" type="number" min="1" max="20000" value="200" required></label>
-            </div>
-          </fieldset>
-          <small>仅补全缺失项。手动增强会将样本前文和原话发送给所选模型，离开页面后仍会继续。停止本次任务会保留已完成的结果。</small>
-          <div class="actions"><button class="primary" id="startJob">开始增强</button><button id="stopJob" disabled>停止任务</button><small id="jobHint"></small></div>
-          <p class="notice" id="jobMsg" role="status"></p>
-        </section>
+        </dialog>
       </section>
 
       <section id="stickers" class="stack" hidden>

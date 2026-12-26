@@ -1,5 +1,5 @@
-import { authCancelled, botApi, current, request, run } from "../api.js";
-import { $, badge, button, date, feedback, format, node, toast } from "../dom.js";
+import { botApi, current, request, run } from "../api.js";
+import { $, badge, button, feedback, format, icon, node, toast } from "../dom.js";
 
 const maxTextBytes = 10 * 1024 * 1024;
 const builds = new Map();
@@ -127,86 +127,25 @@ function paintImportSummary(data) {
   feedback("emptyHint", pair_count ? "" : data.empty_hint || "没有可导入的原话，请检查内容或调整筛选。", "warn");
 }
 
+const minute = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+});
+
 export function paintMemoryControls(s, config) {
   const mem = s.persona_memory;
   const hasMemory = !!mem?.summary;
-  const total = s.enrichment?.total ?? s.corpus.total_pairs;
+  const total = s.corpus.total_pairs;
+  $("autoLabelNotice").hidden = !(s.bot.auto_cards ?? s.enrichment?.auto_cards);
   const changed = hasMemory && mem.corpus_total !== total;
-  badge("memoryBadge", s.building ? "提炼中" : changed ? "语料已变化" : hasMemory ? "已提炼" : "未提炼",
-    changed ? "warn" : hasMemory ? "good" : "");
-  $("buildMemory").textContent = s.building ? "正在抽样提炼…" : hasMemory ? "更新人物记忆" : "提炼人物记忆";
-  const hint = !total ? "请先导入或收集语料。" : !config.ready ? "请先在模型与 API 中配置对话模型。" : "";
-  $("buildMemory").disabled = !!s.building || !!s.reading || !!hint;
-  $("reloadMemory").disabled = !!s.building || !!s.reading;
-  const info = hasMemory ? `抽样 ${format(mem.sample_count)} / ${format(mem.corpus_total)} 条 · ${mem.model} · ${date(mem.updated_at)}` : "";
-  $("memoryMeta").textContent = [info, hint].filter(Boolean).join(" · ");
-}
-
-export function updateJobControls(s, config) {
-  const job = s.enrichment;
-  if (!$("doCards")) return;
-  const cards = $("doCards").checked, vectors = $("doVectors").checked;
-  let hint = "";
-  if (job.running) hint = job.auto_running ? "自动标注中，关闭自动生成可停止后续任务。" : "任务运行中，进度自动刷新。";
-  else if (!job.total) hint = "请先导入语料。";
-  else if (!cards && !vectors) hint = "请选择增强方式。";
-  else if (!$("limit").validity.valid) hint = "请输入 1–20,000 的整数。";
-  else if (cards && !config.ready) hint = "请先配置对话模型。";
-  else if (vectors && !config.embedding_ready) hint = "请先配置向量模型。";
-  $("jobHint").textContent = hint;
-  $("jobFields").disabled = !!s.jobBusy || job.running;
-  $("autoCards").disabled = $("refreshJob").disabled = !!s.jobBusy;
-  $("startJob").disabled = !!hint || !!s.jobBusy;
-  $("stopJob").disabled = !job.running || !!s.jobBusy;
-}
-
-function paintJob(s, config) {
-  const job = s.enrichment;
-  $("autoCards").checked = job.auto_cards;
-  $("jobTotal").textContent = format(job.total);
-  for (const [type, count] of [["cards", job.cards_done], ["vectors", job.vectors_done]]) {
-    $(type + "Done").textContent = format(count);
-    $(type + "Bar").max = Math.max(job.total, 1);
-    $(type + "Bar").value = count;
-  }
-  badge("jobState", job.running ? job.auto_running ? "自动标注中" : "运行中" : job.last_error ? "任务失败" : "空闲",
-    job.last_error ? "warn" : job.running ? "good" : "");
-  if (job.last_error) feedback("jobMsg", "增强失败 · " + job.last_error, "err");
-  updateJobControls(s, config);
-}
-
-function scheduleJob(s, getConfig) {
-  clearTimeout(s.jobTimer);
-  if (!current(s) || authCancelled) return;
-  if (s.enrichment.running || (s.enrichment.auto_cards && s.tab === "memory")) {
-    s.jobTimer = setTimeout(() => refreshJob(s, getConfig), s.enrichment.running ? 2500 : 10000);
-  }
-}
-
-export async function refreshJob(s, getConfig, suffix = "", body) {
-  if (!current(s) || s.jobBusy) return;
-  clearTimeout(s.jobTimer);
-  const ticket = ++s.jobSeq;
-  const valid = () => current(s) && ticket === s.jobSeq;
-  s.jobBusy = body !== undefined;
-  updateJobControls(s, getConfig());
-  try {
-    const result = await botApi(s, "/corpus/enrich" + suffix, body);
-    if (!valid()) return;
-    const ended = s.enrichment.running && !result.running;
-    s.enrichment = result;
-    feedback("jobMsg", suffix === "/auto" ? (result.auto_cards ? "已开启新增语料自动标注。" : "已关闭自动标注。")
-      : suffix === "/stop" ? "已请求停止任务。" : ended ? "本次增强已结束。" : "", "good");
-    paintMemoryControls(s, getConfig());
-  } catch (e) {
-    if (valid()) feedback("jobMsg", e.message, "err");
-  } finally {
-    if (valid()) {
-      s.jobBusy = false;
-      paintJob(s, getConfig());
-      scheduleJob(s, getConfig);
-    }
-  }
+  badge("memoryBadge", "语料已变化", "warn");
+  $("memoryBadge").hidden = !changed;
+  $("buildLabel").textContent = s.building ? "提炼中…" : hasMemory ? "重新提炼" : "提炼人物记忆";
+  const hint = !total ? "请先导入或收集语料" : !config.ready ? "请先配置对话模型" : "";
+  $("openBuild").disabled = $("buildMemory").disabled = !!s.building || !!hint;
+  $("openBuild").title = $("buildMemory").title = hint;
+  const updated = hasMemory && mem.updated_at ? "更新于 " + minute.format(mem.updated_at * 1000) : "";
+  $("memoryMeta").textContent = [updated, hint].filter(Boolean).join(" · ");
+  $("memoryMeta").title = hasMemory ? `抽样 ${format(mem.sample_count)} / ${format(mem.corpus_total)} 条 · ${mem.model}` : "";
 }
 
 export function initMemory(s, { getConfig, patchRole }) {
@@ -214,50 +153,57 @@ export function initMemory(s, { getConfig, patchRole }) {
     const profile = $("profile"), mem = s.persona_memory;
     profile.replaceChildren();
     if (mem?.summary) {
-      profile.append(node("p", mem.summary, "box"));
-      for (const [title, values] of [["性格", mem.traits], ["说话风格", mem.style], ["兴趣", mem.interests], ["常用表达", mem.catchphrases]]) {
-        if (!values?.length) continue;
+      const prose = node("div", null, "profile-prose");
+      for (const [title, text] of [["人物概述", mem.summary], ["说话风格", mem.style]]) {
+        if (!text) continue;
         const row = node("div");
-        row.append(node("small", title));
-        if (Array.isArray(values)) {
-          const tags = node("div", null, "tags");
-          for (const value of values) tags.append(node("span", value, "tag"));
-          row.append(tags);
-        } else row.append(node("p", values));
-        profile.append(row);
+        row.append(node("h3", title), node("p", text));
+        prose.append(row);
       }
+      profile.append(prose);
+      const notes = node("div", null, "profile-notes");
+      for (const [title, values, cls] of [
+        ["性格", mem.traits, "tags"], ["兴趣", mem.interests, "tags"], ["常用表达", mem.catchphrases, "words"],
+      ]) {
+        if (!values?.length) continue;
+        const row = node("div"), list = node("div", null, cls);
+        for (const value of values) list.append(node("span", value, cls === "tags" ? "tag" : ""));
+        row.append(node("h3", title), list);
+        notes.append(row);
+      }
+      if (notes.childElementCount) profile.append(notes);
     } else {
-      const empty = node("div", null, "box empty");
-      empty.append(node("strong", "尚未生成人物记忆"), node("span", "从历史发言中提炼性格、口吻、兴趣与常用表达，帮助模型选择合适的原话。"));
+      const empty = node("div", null, "empty");
+      empty.append(node("strong", "尚未生成人物记忆"), node("span", "从语料中提炼性格、说话风格、兴趣和常用表达。"));
       profile.append(empty);
     }
     paintMemoryControls(s, getConfig());
   }
 
-  async function memoryAction(build) {
-    if (s.building || s.reading) return;
-    if (build && !$("sampleLimit").reportValidity()) return;
-    s.building = build;
-    s.reading = !build;
-    paintMemoryControls(s, getConfig());
-    feedback("memoryMsg", build ? "正在抽样提炼人物记忆…" : "正在读取本地档案…");
+  async function buildMemory() {
+    if (!current(s) || s.building) return;
     let pending = builds.get(s.id);
+    if (!pending) {
+      if (!$("sampleLimit").reportValidity()) return;
+      $("buildDialog").close();
+      pending = request(s.path + "/persona-memory/build", { body: { sample_limit: $("sampleLimit").valueAsNumber } });
+      builds.set(s.id, pending);
+    }
+    s.building = true;
+    paintMemoryControls(s, getConfig());
+    feedback("memoryMsg", "正在抽样提炼人物记忆…");
     try {
-      if (build && !pending) {
-        pending = request(s.path + "/persona-memory/build", { body: { sample_limit: $("sampleLimit").valueAsNumber } });
-        builds.set(s.id, pending);
-      }
-      const data = build ? await pending : await botApi(s, "/persona-memory");
+      const data = await pending;
       if (!current(s)) return;
-      s.persona_memory = build ? data.persona_memory : data;
+      s.persona_memory = data.persona_memory;
       paintMemory();
-      feedback("memoryMsg", build ? "已更新本地人物记忆。" : "已读取本地档案。", "good");
+      feedback("memoryMsg", "已更新人物记忆。", "good");
     } catch (e) {
       if (current(s)) feedback("memoryMsg", e.message, "err");
     } finally {
-      if (build && pending === builds.get(s.id)) builds.delete(s.id);
+      if (pending === builds.get(s.id)) builds.delete(s.id);
       if (current(s)) {
-        s.building = s.reading = false;
+        s.building = false;
         paintMemoryControls(s, getConfig());
       }
     }
@@ -348,47 +294,67 @@ export function initMemory(s, { getConfig, patchRole }) {
 
   function paintBatches() {
     const { total_pairs, batches } = s.corpus;
-    badge("corpusCount", format(total_pairs) + " 条语料", "good");
-    badge("batchCount", format(batches.length));
-    const selected = $("batch").value;
-    $("batch").replaceChildren(new Option("全部批次", ""));
-    $("batches").replaceChildren();
-    if (!batches.length) $("batches").append(node("small", "暂无导入或自动收集的批次"));
-    for (const b of batches) {
-      $("batch").append(new Option(b.name + " · " + format(b.pair_count) + " 条", b.id));
-      const row = node("div", null, "row item");
-      const info = node("div", null, "grow");
-      const live = b.format === "live_auto";
-      info.append(node("strong", b.name),
-        node("small", [formatName(b.format), format(b.pair_count) + " 条", !live && b.target_speaker, date(b.created_at)].filter(Boolean).join(" · ")));
-      row.append(info, button("删除", () => {
-        if (!confirm(`删除批次「${b.name}」的全部语料及其索引？已有的人物记忆将保留。`)) return;
-        changeCorpus("/corpus/delete", { batch_id: b.id });
-      }, "danger"));
-      $("batches").append(row);
+    $("corpusCount").textContent = `${format(total_pairs)} 条语料 · ${format(batches.length)} 个批次`;
+    const table = $("batches");
+    table.replaceChildren();
+    if (!batches.length) {
+      const row = node("tr"), empty = node("td", "暂无语料，可导入聊天记录或粘贴原话。", "empty");
+      empty.colSpan = 5;
+      row.append(empty);
+      table.append(row);
     }
-    if (batches.some((b) => b.id === selected)) $("batch").value = selected;
+    for (const b of batches) {
+      const row = node("tr");
+      const name = node("div", null, "batch-name"), info = node("div");
+      info.append(node("strong", b.name));
+      if (b.format !== "live_auto" && b.target_speaker) info.append(node("small", b.target_speaker));
+      name.append(icon("fileIcon"), info);
+      const remove = button(null, () => {
+        if (!confirm(`删除批次「${b.name}」的全部语料？已有的人物记忆将保留。`)) return;
+        changeCorpus("/corpus/delete", { batch_id: b.id });
+      }, "bare batch-delete");
+      remove.title = "删除批次";
+      remove.setAttribute("aria-label", "删除批次 " + b.name);
+      remove.append(icon("trash"));
+      for (const [label, value] of [
+        ["批次名称", name], ["文件格式", formatName(b.format)], ["导入时间", minute.format(b.created_at * 1000)],
+        ["语料条数", format(b.pair_count) + " 条"], ["操作", remove],
+      ]) {
+        const cell = node("td");
+        cell.dataset.label = label;
+        cell.append(value);
+        row.append(cell);
+      }
+      table.append(row);
+    }
   }
 
   function changeCorpus(endpoint, body) {
     const applying = endpoint === "/import/apply";
-    run(s, $("importCard"), "importMsg", async () => {
+    const output = applying ? "importMsg" : "corpusMsg";
+    run(s, $(applying ? "importCard" : "corpusCard"), output, async () => {
       const ticket = ++s.corpusSeq;
-      feedback("importMsg", applying ? "正在导入…" : "正在更新批次…");
+      const previousMemory = s.persona_memory;
+      feedback(output, applying ? "正在导入…" : "正在更新批次…");
       const data = await botApi(s, endpoint, body);
-      if (ticket !== s.corpusSeq) return;
+      if (!current(s) || ticket !== s.corpusSeq) return;
       s.corpus = data.corpus;
-      s.enrichment.total = s.corpus.total_pairs;
       if (applying) {
         clearSource();
         $("speaker").value = "";
         $("importFormat").value = $("importMode").value = "auto";
+        $("importDialog").close();
       }
-      feedback("importMsg", applying ? "已导入 " + format(data.pairs_added) + " 条原话。" : body ? "已删除批次。" : "已刷新批次。", "good");
+      feedback("corpusMsg", applying ? "已导入 " + format(data.pairs_added) + " 条原话。" : body ? "已删除批次。" : "已刷新批次。", "good");
       paintBatches();
       patchRole(s, { corpus_total: s.corpus.total_pairs });
-      paintMemoryControls(s, getConfig());
-      refreshJob(s, getConfig);
+      // A refresh started before a build finished must not replace its newer profile.
+      if (endpoint === "/state" && !s.building && previousMemory === s.persona_memory) {
+        s.persona_memory = data.persona_memory;
+        paintMemory();
+      } else {
+        paintMemoryControls(s, getConfig());
+      }
     });
   }
 
@@ -435,9 +401,13 @@ export function initMemory(s, { getConfig, patchRole }) {
   }
 
   paintMemory();
-  if (builds.has(s.id)) memoryAction(true);
-  $("buildMemory").onclick = () => memoryAction(true);
-  $("reloadMemory").onclick = () => memoryAction(false);
+  if (builds.has(s.id)) buildMemory();
+  $("openBuild").onclick = () => $("buildDialog").showModal();
+  $("closeBuild").onclick = () => $("buildDialog").close();
+  $("buildMemory").onclick = buildMemory;
+  $("openImport").onclick = () => $("importDialog").showModal();
+  $("closeImport").onclick = () => { if (!$("importCard").inert) $("importDialog").close(); };
+  $("importDialog").oncancel = (e) => { if ($("importCard").inert) e.preventDefault(); };
   const showFormat = initFormatGuide((id, example) => {
     clearSource();
     $("content").value = example;
@@ -472,21 +442,11 @@ export function initMemory(s, { getConfig, patchRole }) {
   $("preview").onclick = () => previewImport();
   $("import").onclick = () => { if (s.preview) changeCorpus("/import/apply", s.preview); };
   $("refreshBatches").onclick = () => changeCorpus("/state");
-  paintBatches();
-
-  const cfg = getConfig();
-  $("doCards").checked = cfg.ready || !cfg.embedding_ready;
-  $("doVectors").checked = !cfg.ready && cfg.embedding_ready;
-  $("jobFields").oninput = () => updateJobControls(s, getConfig());
-  $("autoCards").onchange = () => refreshJob(s, getConfig, "/auto", { enabled: $("autoCards").checked });
-  $("refreshJob").onclick = () => refreshJob(s, getConfig);
-  $("startJob").onclick = () => refreshJob(s, getConfig, "", {
-    do_cards: $("doCards").checked,
-    do_vectors: $("doVectors").checked,
-    limit: $("limit").valueAsNumber,
-    batch_id: $("batch").value,
+  $("disableAutoLabel").onclick = () => run(s, $("corpusCard"), "corpusMsg", async () => {
+    const data = await botApi(s, "/corpus/enrich/auto", { enabled: false });
+    patchRole(s, { auto_cards: data.auto_cards });
+    paintMemoryControls(s, getConfig());
+    feedback("corpusMsg", "已关闭自动标注。", "good");
   });
-  $("stopJob").onclick = () => refreshJob(s, getConfig, "/stop", {});
-  paintJob(s, cfg);
-  scheduleJob(s, getConfig);
+  paintBatches();
 }

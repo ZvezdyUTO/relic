@@ -16,6 +16,16 @@ export function node(tag, text, cls) {
   return item;
 }
 
+export function icon(id) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "i");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(svg.namespaceURI, "use");
+  use.setAttribute("href", "#" + id);
+  svg.append(use);
+  return svg;
+}
+
 export function button(label, fn, cls) {
   const el = node("button", label, cls);
   el.type = "button";
