@@ -31,6 +31,8 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
   }, "room-voice");
   voice.setAttribute("role", "switch");
 
+  const vertical = () => getComputedStyle(tabs).flexDirection === "column";
+
   function updateArrows() {
     prev.disabled = tabs.scrollLeft <= 1;
     next.disabled = tabs.scrollLeft + tabs.clientWidth >= tabs.scrollWidth - 1;
@@ -40,7 +42,9 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
     if (!locate) return;
     const label = items.get(selectedRoom)?.label.getBoundingClientRect();
     const frame = tabs.getBoundingClientRect();
-    locate.hidden = !label || !frame.width || (label.left >= frame.left - 1 && label.right <= frame.right + 1);
+    locate.hidden = !label || !frame.width || (vertical()
+      ? label.top >= frame.top - 1 && label.bottom <= frame.bottom + 1
+      : label.left >= frame.left - 1 && label.right <= frame.right + 1);
     if (!locate.hidden) {
       const label = "定位当前群 · " + roomName(selectedRoom);
       if (locate.textContent !== label) locate.textContent = label;
@@ -52,6 +56,11 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
     const item = items.get(selectedRoom)?.unit;
     if (item && tabs.clientWidth) {
       const frame = tabs.getBoundingClientRect(), rect = item.getBoundingClientRect();
+      if (vertical()) {
+        const top = rect.top < frame.top ? rect.top - frame.top : Math.max(0, rect.bottom - frame.bottom);
+        if (top) tabs.scrollBy({ top, behavior });
+        return updateArrows();
+      }
       const left = rect.left < frame.left + 3 ? rect.left - frame.left - 7
         : rect.right > frame.right - 3 ? rect.right - frame.right + 7 : 0;
       if (left) tabs.scrollBy({ left, behavior });
@@ -208,7 +217,7 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
   next.onclick = () => tabs.scrollBy({ left: tabs.clientWidth * .8, behavior: motion() });
   tabs.onscroll = updateArrows;
   tabs.onwheel = event => {
-    if (event.ctrlKey || event.metaKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+    if (vertical() || event.ctrlKey || event.metaKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
     const before = tabs.scrollLeft;
     tabs.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? tabs.clientWidth : 1);
     if (tabs.scrollLeft !== before) event.preventDefault();
@@ -216,7 +225,8 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
   tabs.onkeydown = event => {
     const unit = event.target.closest(".room-unit");
     if (!unit) return;
-    const dest = { ArrowLeft: unit.previousElementSibling, ArrowRight: unit.nextElementSibling,
+    const dest = { [vertical() ? "ArrowUp" : "ArrowLeft"]: unit.previousElementSibling,
+      [vertical() ? "ArrowDown" : "ArrowRight"]: unit.nextElementSibling,
       Home: tabs.firstElementChild, End: tabs.lastElementChild }[event.key]?.querySelector(".room-tab");
     if (!dest) return;
     event.preventDefault();
@@ -227,7 +237,7 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
   let drag, dragged = false;
   tabs.onpointerdown = event => {
     dragged = false;
-    if (event.pointerType === "mouse" && !event.button) drag = { id: event.pointerId, start: event.clientX, left: tabs.scrollLeft };
+    if (!vertical() && event.pointerType === "mouse" && !event.button) drag = { id: event.pointerId, start: event.clientX, left: tabs.scrollLeft };
   };
   tabs.onpointermove = event => {
     if (!drag || drag.id !== event.pointerId || !(event.buttons & 1)) return;
@@ -251,7 +261,12 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
       dragged = false;
     }
   }, { capture: true, signal });
-  const resize = new ResizeObserver(() => reveal());
+  const header = document.querySelector("main header");
+  const resize = new ResizeObserver(() => {
+    $("rules").style.setProperty("--rules-top", header.offsetHeight + "px");
+    reveal();
+  });
+  resize.observe(header);
   resize.observe(tabs);
   signal.addEventListener("abort", () => {
     resize.disconnect();
