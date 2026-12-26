@@ -88,7 +88,7 @@
     </div>
     <div class="actions" id="roleActions" hidden>
       <button id="monitorNapToggle" class="bare" type="button" popovertarget="nap">
-        <i class="dot"></i><span class="track-nap">NapCat</span><span class="track-hook">Webhook</span>
+        <i class="dot"></i><span class="track-nap">网关</span><span class="track-hook">Webhook</span>
         <span class="track-online">在线</span><span class="track-check">待检查</span>
         <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
       </button>
@@ -111,7 +111,7 @@
         <use href="#chip" x="124" y="29" width="112" height="112" color="#5eead4"/>
       </svg>
       <h2>创建你的第一个角色</h2>
-      <p class="sub">支持 QQ（OneBot v11 / NapCat）与通用 HTTP Webhook 多平台接入。导入真实语料，全链路追踪每一次模型决策。</p>
+      <p class="sub">支持标准事件流网关与通用 HTTP Webhook 多平台接入。导入真实语料，全链路追踪每一次模型决策。</p>
       <button id="firstRole" class="primary"><svg class="i"><use href="#plus"/></svg>新建角色</button>
     </section>
 
@@ -126,16 +126,16 @@
       </dialog>
       <section class="card" id="nap" aria-label="平台连接状态">
         <div class="row platform-bar">
-          <div class="flex platform-status"><strong id="platformLabel">NapCat</strong><span id="napState" class="tag">正在检查…</span></div>
+          <div class="flex platform-status"><strong id="platformLabel">事件流网关</strong><span id="napState" class="tag">正在检查…</span></div>
           <button type="button" class="bare track-close" popovertarget="nap" popovertargetaction="hide" aria-label="关闭平台连接状态"><svg class="i"><use href="#x"/></svg></button>
         </div>
         <div id="webhookEndpointHint" class="sep sub" hidden></div>
         <div id="napLogin" class="sep" hidden>
           <div class="flex nap-scan">
-            <img id="qr" alt="NapCat 登录二维码" hidden>
+            <img id="qr" alt="网关登录二维码" hidden>
             <div class="grow">
               <h3 id="qrTitle"></h3>
-              <p class="sub" id="qrHint">请用手机 QQ 扫码并确认，请勿转发二维码。</p>
+              <p class="sub" id="qrHint">请使用客户端扫码并确认，请勿转发二维码。</p>
               <button type="button" class="thin" id="refreshQr"><svg class="i"><use href="#sync"/></svg>刷新二维码</button>
             </div>
           </div>
@@ -154,7 +154,7 @@
           </div>
           <p id="webMsg" class="notice" role="status"></p>
           <div class="row nap-actions">
-            <button type="button" id="restartNap" class="bare danger" hidden><svg class="i"><use href="#power"/></svg>重启 NapCat</button>
+            <button type="button" id="restartNap" class="bare danger" hidden><svg class="i"><use href="#power"/></svg>重启网关</button>
             <button class="primary">保存设置</button>
           </div>
         </form>
@@ -324,7 +324,7 @@
                   <label class="field" for="botPeerAccounts">机器人账号</label>
                   <button type="button" class="thin" id="fillBotPeers" hidden><svg class="i"><use href="#plus"/></svg>一键填入本机其他角色账号</button>
                 </div>
-                <textarea id="botPeerAccounts" rows="2" maxlength="2000" placeholder="QQ 号或账号 ID，用逗号、空格或换行分隔" spellcheck="false"></textarea>
+                <textarea id="botPeerAccounts" rows="2" maxlength="2000" placeholder="账号 ID，用逗号、空格或换行分隔" spellcheck="false"></textarea>
               </div>
               <div id="botPeerList" class="tags"></div>
               <div class="pair">
@@ -439,7 +439,7 @@
             <div class="row"><h2><svg class="i"><use href="#target"/></svg>自动收集目标账号</h2><input type="checkbox" class="toggle" id="collect" aria-label="自动收集目标账号发言"></div>
             <p class="sub">只收集白名单会话内的纯文字，跳过图片和卡片。可能保留一条前文，请先征得相关成员同意。</p>
             <label class="field"><span class="row">目标账号 <span id="targetCount" class="num"></span></span>
-              <textarea id="targets" rows="2" maxlength="600" placeholder="QQ 号或账号 ID，用逗号或换行分隔" spellcheck="false"></textarea>
+              <textarea id="targets" rows="2" maxlength="600" placeholder="账号 ID，用逗号或换行分隔" spellcheck="false"></textarea>
             </label>
             <div id="targetList" class="tags"></div>
             <p id="targetMsg" class="notice" role="status"></p>
@@ -654,21 +654,21 @@
 
 <template id="connectionFields">
   <div class="pair">
-    <label class="field">角色 ID<input name="bot_id" required maxlength="48" pattern="[a-zA-Z0-9_\-]{2,48}" placeholder="如 qq_main" spellcheck="false"></label>
+    <label class="field">角色 ID<input name="bot_id" required maxlength="48" pattern="[a-zA-Z0-9_\-]{2,48}" placeholder="如 role_main" spellcheck="false"></label>
     <label class="field">角色名称<input name="name" maxlength="40" placeholder="群里点名用的昵称" required><small>用于控制台显示和群聊点名识别，修改后不影响平台昵称或角色 ID。</small></label>
   </div>
   <label class="field">接入消息平台
     <select name="platform">
-      <option value="onebot_v11">QQ · OneBot v11 / NapCat</option>
+      <option value="onebot_v11">标准事件流（WS 网关）</option>
       <option value="generic_webhook">通用 HTTP Webhook 通道</option>
     </select>
   </label>
   <div class="stack" data-platform-fields="onebot_v11">
-    <label class="field">NapCat WebSocket 地址<input name="ws_url" placeholder="ws://127.0.0.1:18786" value="ws://127.0.0.1:18786" spellcheck="false"></label>
+    <label class="field">事件流 WebSocket 地址<input name="ws_url" placeholder="ws://127.0.0.1:18786" value="ws://127.0.0.1:18786" spellcheck="false"></label>
     <div class="pair">
-      <label class="field">OneBot HTTP 地址 · 可选<input name="http_url" placeholder="http://127.0.0.1:18787" spellcheck="false"></label>
-      <label class="field">Access Token · 可选<input name="access_token" type="password" maxlength="256" autocomplete="off" placeholder="与 OneBot 配置一致"></label>
-      <label class="field">NapCat WebUI 地址 · 可选<input name="webui_url" maxlength="300" placeholder="http://127.0.0.1:6199" spellcheck="false"></label>
+      <label class="field">事件流 HTTP 地址 · 可选<input name="http_url" placeholder="http://127.0.0.1:18787" spellcheck="false"></label>
+      <label class="field">Access Token · 可选<input name="access_token" type="password" maxlength="256" autocomplete="off" placeholder="与网关配置一致"></label>
+      <label class="field">WebUI 地址 · 可选<input name="webui_url" maxlength="300" placeholder="http://127.0.0.1:6199" spellcheck="false"></label>
       <label class="field">WebUI Token · 可选<input name="webui_token" type="password" maxlength="256" autocomplete="off" placeholder="用于扫码登录"></label>
     </div>
   </div>

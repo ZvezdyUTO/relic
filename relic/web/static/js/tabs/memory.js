@@ -7,13 +7,13 @@ const builds = new Map();
 
 const jsonFields = [
   "正文必填，使用 text、content、message 或 raw_message。",
-  "可选字段包括昵称（speaker / nickname / sender）、账号（user_id / qq / uin）、时间（time / timestamp / date）和会话（group_id / chat_id）。",
+  "可选字段包括昵称（speaker / nickname / sender）、账号（user_id / uin）、时间（time / timestamp / date）和会话（group_id / chat_id）。",
 ];
 const importFormats = new Map([
   ["qq_txt", {
-    label: "QQ 导出 TXT", tab: "QQ TXT",
+    label: "时间线文本 (TXT)", tab: "时间线 TXT",
     notes: [
-      "适合 QQ 导出的聊天记录。首行写日期、时间和昵称，可附 QQ 号，下一行写正文。",
+      "适合标准时间线格式的纯文本聊天记录。首行写日期、时间和昵称，可附账号 ID，下一行写正文。",
       "也可写成「[YYYY-MM-DD HH:MM:SS] 昵称: 内容」，时间外的方括号可省略。用「消息对象: 群名」分隔会话。",
     ],
     example: `2025-05-16 18:20:00 小明(10001)

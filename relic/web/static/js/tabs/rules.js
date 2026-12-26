@@ -49,7 +49,7 @@ export function validateConnectionForm(raw) {
   if (!raw.name) throw Error("请填写角色名称。");
   const platform = raw.platform || "onebot_v11";
   if (platform === "onebot_v11") {
-    if (!raw.ws_url) throw Error("请填写 NapCat WebSocket 地址。");
+    if (!raw.ws_url) throw Error("请填写事件流 WebSocket 地址。");
     if (raw.webui_token && !raw.webui_url) throw Error("请一并填写 WebUI 地址。");
   }
 }
@@ -243,7 +243,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     const targets = s.state.auto_collect.targets;
     if (targets.length > 20) return "最多添加 20 个不同的目标账号";
     if (targets.some((id) => !validUserId(id, platform()))) {
-      return platform() === "onebot_v11" ? "QQ 号应为 5–15 位数字，首位不能为 0" : "目标账号 ID 格式无效";
+      return platform() === "onebot_v11" ? "账号 ID 应为 5–15 位数字，首位不能为 0" : "目标账号 ID 格式无效";
     }
     return "";
   }
@@ -252,7 +252,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     const { whitelist } = s.state.private_chat;
     if (whitelist.length > 500) return "私聊白名单最多添加 500 个账号";
     if (whitelist.some((id) => !validUserId(id, platform()))) {
-      return platform() === "onebot_v11" ? "私聊白名单 QQ 号应为 5–15 位数字，首位不能为 0" : "私聊白名单账号 ID 格式无效";
+      return platform() === "onebot_v11" ? "私聊白名单账号 ID 应为 5–15 位数字，首位不能为 0" : "私聊白名单账号 ID 格式无效";
     }
     return "";
   }
@@ -261,7 +261,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     const bp = s.state.bot_peers;
     if (bp.accounts.length > 100) return "标注的机器人账号最多添加 100 个";
     if (bp.accounts.some((id) => !validUserId(id, platform()))) {
-      return platform() === "onebot_v11" ? "机器人 QQ 号应为 5–15 位数字，首位不能为 0" : "机器人账号 ID 格式无效";
+      return platform() === "onebot_v11" ? "机器人账号 ID 应为 5–15 位数字，首位不能为 0" : "机器人账号 ID 格式无效";
     }
     if (!Number.isInteger(bp.hourly_limit) || bp.hourly_limit < 0 || bp.hourly_limit > 60) {
       return "机器人每小时回复上限应为 0–60 的整数";
@@ -722,7 +722,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   onSubmit("groupTools", () => {
     const id = $("gid").value.trim();
     if (!validRoomId(id, platform())) {
-      return feedback("groupMsg", platform() === "onebot_v11" ? "请输入 5–15 位 QQ 群号，首位不能为 0。" : "会话 ID 格式无效。", "err");
+      return feedback("groupMsg", platform() === "onebot_v11" ? "请输入 5–15 位数字频道 ID，首位不能为 0。" : "会话 ID 格式无效。", "err");
     }
     if (!changeGroup(id, true)) return;
     if (!s.rooms.has(id)) s.rooms.set(id, id);

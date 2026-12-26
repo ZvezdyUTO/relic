@@ -113,7 +113,7 @@ function problem(text, retry) {
 
 const tone = (bot) => roleOnline(bot) ? "good" : bot.active ? "warn" : "";
 const roleStatus = (bot) => bot.connected && !roleOnline(bot) ? "离线" : bot.status;
-const platformShort = (p) => p === "generic_webhook" ? "Webhook" : "QQ";
+const platformShort = (p) => p === "generic_webhook" ? "Webhook" : "事件流";
 
 function renderRoles() {
   const session = getActiveSession();
@@ -256,7 +256,7 @@ function initPlatformBar(s) {
   const isWebhook = s.bot.platform === "generic_webhook";
   $("monitorNapToggle").title = "";
   $("monitorNapToggle").querySelector(".track-check").textContent = "待检查";
-  $("platformLabel").textContent = isWebhook ? "Webhook 通道" : "NapCat";
+  $("platformLabel").textContent = isWebhook ? "Webhook 通道" : "事件流网关";
   $("webForm").hidden = isWebhook;
   $("restartNap").hidden = isWebhook;
   $("webhookEndpointHint").hidden = !isWebhook;
@@ -310,21 +310,21 @@ function initPlatformBar(s) {
 
 async function restartNap(s) {
   if (!current(s) || s.napBusy) return;
-  if (!await confirmAction(`重启「${s.bot.name}」的本地 NapCat 进程？\n仅影响当前角色，重启后约需 5～15 秒自动重连上线。`, {
-    title: "重启 NapCat", confirmLabel: "确认重启", signal: s.controller.signal,
+  if (!await confirmAction(`重启「${s.bot.name}」的本地网关进程？\n仅影响当前角色，重启后约需 5～15 秒自动重连上线。`, {
+    title: "重启网关", confirmLabel: "确认重启", signal: s.controller.signal,
   }) || !current(s) || s.napBusy) return;
   clearTimeout(s.napTimer);
   const ticket = ++s.napSeq;
   const valid = () => current(s) && ticket === s.napSeq;
   s.napBusy = $("restartNap").disabled = true;
-  badge("napState", "正在重启 NapCat…", "warn");
+  badge("napState", "正在重启网关…", "warn");
   $("napState").prepend(dot("warn"));
   feedback("napError");
   try {
     const res = await botApi(s, "/napcat/restart", {});
     if (!valid()) return;
     const killed = (res.killed_pids || []).length;
-    toast(`已重启 NapCat（清理 ${killed} 个旧进程，新 PID ${res.started_pid}），等待重连…`);
+    toast(`已重启网关（清理 ${killed} 个旧进程，新 PID ${res.started_pid}），等待重连…`);
     overview();
   } catch (e) {
     if (valid()) {
@@ -347,10 +347,10 @@ function showNap(s, data) {
     unconfigured: isWebhook ? "未设置签名密钥" : "未配置登录检测",
     unreachable: "暂时无法连接",
     waiting_qr: "等待扫码",
-    offline: isWebhook ? "通道已暂停" : "QQ 离线",
+    offline: isWebhook ? "通道已暂停" : "通道离线",
   };
   const label = online
-    ? (isWebhook ? "Webhook 就绪" : "QQ 在线") + (identity ? " · " + identity : "")
+    ? (isWebhook ? "Webhook 就绪" : "已连接") + (identity ? " · " + identity : "")
     : names[data.state] || "检查中";
   const kind = online ? "good" : data.configured ? "warn" : "";
   badge("napState", label, kind);
@@ -367,8 +367,8 @@ function showNap(s, data) {
   img.hidden = login.hidden || !/^data:image\/(?:svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(uri);
   if (img.hidden) img.removeAttribute("src");
   else if (img.getAttribute("src") !== uri) img.src = uri;
-  $("qrTitle").textContent = img.hidden ? "暂未获取到二维码" : "扫码登录 QQ";
-  $("qrHint").textContent = img.hidden ? "请刷新二维码或检查下方 WebUI 设置。" : "请用手机 QQ 扫码并确认，请勿转发二维码。";
+  $("qrTitle").textContent = img.hidden ? "暂未获取到二维码" : "扫码登录";
+  $("qrHint").textContent = img.hidden ? "请刷新二维码或检查下方 WebUI 设置。" : "请使用客户端扫码并确认，请勿转发二维码。";
   feedback("napError", [data.login_error, ...(data.errors || [])].filter(Boolean).join(" · "), "err");
   const accounts = login.hidden ? [] : data.quick_accounts || [];
   if (JSON.stringify(accounts) !== s.quickKey) {
