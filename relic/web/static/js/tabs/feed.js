@@ -12,9 +12,9 @@ const stages = {
   queued: "排队中", preparing: "准备语料", vision: "识图中", selecting: "推理中",
   verifying: "核对原话", sending: "发送中",
 };
-function row(kind, room, label, summary, stamp, during) {
-  const el = node("button", null, "track-row");
-  el.type = "button";
+function row(kind, room, label, summary, stamp, during, tag = "button") {
+  const el = node(tag, null, "track-row");
+  if (tag === "button") el.type = "button";
   el.dataset.kind = kind;
   const mark = node("span", null, "track-icon");
   mark.append(icon(icons[kind] || "talk"));
@@ -59,18 +59,24 @@ function messageGroup(s, messages, open) {
   const first = messages[0], room = first.chat_name || first.chat_key;
   const group = node("section", null, "message-group");
   const time = timeShort(first.created_at);
-  const toggle = row("received", room, "收到消息", first.summary, time);
-  const preview = toggle.querySelector(".track-summary");
-  const stamp = toggle.querySelector("time");
+  const head = row("received", room, "收到消息", first.summary, time, false, "div");
+  head.classList.add("message-head");
+  const latest = button(null, () => choose(s, { event: first }), "message-latest");
+  latest.setAttribute("aria-label", room + "，查看最新消息，" + time + "，" + first.summary);
+  latest.setAttribute("aria-controls", "monitorDetail");
+  head.prepend(latest);
+  const toggle = button(null, null, "message-toggle");
+  const preview = head.querySelector(".track-summary");
+  const stamp = head.querySelector("time");
   const list = node("div", null, "message-list");
   const count = messages.length + " 条";
   const caret = node("span", null, "message-chevron");
   caret.setAttribute("aria-hidden", "true");
-  stamp.before(node("span", count, "message-count"), caret);
+  toggle.append(caret);
+  stamp.before(node("span", count, "message-count"), toggle);
   group.dataset.first = first.id;
   group.dataset.last = messages.at(-1).id;
   list.id = "messages-" + first.id;
-  toggle.classList.add("message-head");
   toggle.setAttribute("aria-controls", list.id);
   function expand(value) {
     group.classList.toggle("is-open", value);
@@ -83,7 +89,7 @@ function messageGroup(s, messages, open) {
     if (value && !list.childElementCount) list.append(...messages.map(ev => messageItem(s, ev)));
   }
   toggle.onclick = () => expand(list.hidden);
-  group.append(toggle, list);
+  group.append(head, list);
   expand(open);
   return group;
 }
@@ -131,7 +137,7 @@ function openMessage(s, chat, messageId) {
     e.kind === "received" && e.chat_key === chat && e.message_id === messageId);
   if (!event) return toast("当前列表中没有这条消息，请检查筛选条件或加载更早的事件");
   const group = s.messageGroups?.get(event.id);
-  if (group && !group.classList.contains("is-open")) group.querySelector(".message-head").click();
+  if (group && !group.classList.contains("is-open")) group.querySelector(".message-toggle").click();
   choose(s, { event });
   const list = $("eventList");
   const row = list.querySelector('[data-event-id="' + event.id + '"]');
