@@ -17,8 +17,8 @@ from relic.providers.media import IMAGE_ASK
 from relic.storage.migrations import Migration, current_schema_version, exec_ddl_statements, run_migrations
 
 TZ = ZoneInfo("Asia/Shanghai")
-CONTEXT_LIMIT = 36
-ACTIVE_CONTEXT_MIN = 12
+CONTEXT_LIMIT = 14
+ACTIVE_CONTEXT_MIN = 8
 ACTIVE_CONTEXT_GAP = 7200
 
 LINK_RE = re.compile(
@@ -677,6 +677,71 @@ class ChatStateRepo:
             combined = combined[start_idx:]
 
         return [(mid, speaker, text) for mid, speaker, text, _ in combined]
+
+    def context_around(
+        self,
+        chat: str,
+        anchor_mid: str,
+        *,
+        before: int = 4,
+        after: int = 2,
+        group: bool = False,
+    ) -> list[tuple[str, str, str]]:
+        """Fetch a small window centered on a distant quoted message so @-reply context stays intact."""
+        if not anchor_mid:
+            return []
+        with self._lock:
+            hit = self.db.execute(
+                "SELECT mid, speaker, text, ts, rowid FROM messages WHERE chat=? AND mid=? AND reaction_to IS NULL",
+                (str(chat), str(anchor_mid)),
+            ).fetchone()
+            if not hit:
+                return []
+            a_mid, a_speaker, a_text, a_ts, a_rowid = hit
+            t_ts = int(a_ts or 0)
+            if t_ts > 0:
+                prev_rows = self.db.execute(
+                    """SELECT mid, speaker, text FROM messages
+                       WHERE chat=? AND reaction_to IS NULL AND is_backfilled=0 AND mid != ?
+                         AND (ts < ? OR (ts = ? AND rowid < ?))
+                       ORDER BY ts DESC, rowid DESC LIMIT ?""",
+                    (str(chat), str(a_mid), t_ts, t_ts, a_rowid, max(0, int(before))),
+                ).fetchall()[::-1]
+                next_rows = self.db.execute(
+                    """SELECT mid, speaker, text FROM messages
+                       WHERE chat=? AND reaction_to IS NULL AND is_backfilled=0 AND mid != ?
+                         AND (ts > ? OR (ts = ? AND rowid > ?))
+                       ORDER BY ts ASC, rowid ASC LIMIT ?""",
+                    (str(chat), str(a_mid), t_ts, t_ts, a_rowid, max(0, int(after))),
+                ).fetchall()
+            else:
+                prev_rows = self.db.execute(
+                    """SELECT mid, speaker, text FROM messages
+                       WHERE chat=? AND reaction_to IS NULL AND is_backfilled=0 AND mid != ? AND rowid < ?
+                       ORDER BY rowid DESC LIMIT ?""",
+                    (str(chat), str(a_mid), a_rowid, max(0, int(before))),
+                ).fetchall()[::-1]
+                next_rows = self.db.execute(
+                    """SELECT mid, speaker, text FROM messages
+                       WHERE chat=? AND reaction_to IS NULL AND is_backfilled=0 AND mid != ? AND rowid > ?
+                       ORDER BY rowid ASC LIMIT ?""",
+                    (str(chat), str(a_mid), a_rowid, max(0, int(after))),
+                ).fetchall()
+
+        if group:
+            prev_rows = [
+                r for r in prev_rows
+                if not LINK_RE.search(r[2]) and not (r[1] == BOT_SPEAKER and LINK_TOPIC_RE.search(r[2]))
+            ]
+            next_rows = [
+                r for r in next_rows
+                if not LINK_RE.search(r[2]) and not (r[1] == BOT_SPEAKER and LINK_TOPIC_RE.search(r[2]))
+            ]
+        return [
+            *[(str(m), str(s), str(t)) for m, s, t in prev_rows],
+            (str(a_mid), str(a_speaker), str(a_text)),
+            *[(str(m), str(s), str(t)) for m, s, t in next_rows],
+        ]
 
     def timing(
         self, chat: str, rows: list[tuple[str, str, str]]

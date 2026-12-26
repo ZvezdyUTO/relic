@@ -1101,3 +1101,192 @@ sys.exit(1)
 
             from relic.storage.registry_repo import validate_http_url
             self.assertFalse(validate_http_url("http://127.0.0.1:notaport/v1"))
+
+    async def test_cli_inline_images_proactive_gate_and_slim_prompt_invariants(self) -> None:
+        """Verify inline CLI images reuse session safely, proactive gate short-circuits, and system prompt stays cache-stable."""
+        import stat
+        import sys
+        from relic.pipeline.decision.catalog import build_corpus_catalog, build_sticker_catalog
+        from relic.pipeline.decision.prompting import (
+            MAX_AVOID_PROMPT_LINES,
+            build_full_corpus_messages,
+            build_system_prompt,
+            format_conversation_block,
+        )
+        from relic.providers.cli_harness import (
+            CliHarnessClient,
+            DEFAULT_HARNESS_PRESETS,
+            HarnessToolCallError,
+            format_followup_for_cli,
+        )
+
+        # 1. System prompt is invariant across private/group and bubble_range for Prefix Cache reuse.
+        cat = build_corpus_catalog(["今天不想上班", "那你摸鱼吧"])
+        stk = build_sticker_catalog({})
+        ctx_group = TurnContext(
+            bot_id="b1", bot_name="小蓝", chat_key="g1",
+            rows=[("m10", "小明", "好累")], direct=True, private=False,
+            min_bubbles=2, max_bubbles=5,
+        )
+        ctx_private = TurnContext(
+            bot_id="b1", bot_name="小蓝", chat_key="p1",
+            rows=[("m10", "小明", "好累")], direct=True, private=True,
+            min_bubbles=1, max_bubbles=1,
+        )
+        self.assertEqual(
+            build_system_prompt(ctx_group, cat, stk),
+            build_system_prompt(ctx_private, cat, stk),
+        )
+        self.assertEqual(MAX_AVOID_PROMPT_LINES, 40)
+
+        # 2. Distant quoted anchor context + inline image cue render cleanly in conversation block.
+        ctx_quote = TurnContext(
+            bot_id="b1", bot_name="小蓝", chat_key="g1",
+            rows=[("m20", "小红", "@小蓝 你看这张图")],
+            direct=True,
+            quoted_message=("小明", "早上说的那个事"),
+            quoted_context=[("m1", "老王", "前情提要"), ("m2", "小明", "早上说的那个事"), ("m3", "小李", "后续补充")],
+            inline_image_names=("turn_image_1.jpg",),
+        )
+        conv_block = format_conversation_block(ctx_quote)
+        self.assertIn("【被引用消息当时的上下文】", conv_block)
+        self.assertIn("[被引用原消息]", conv_block)
+        self.assertIn("turn_image_1.jpg", conv_block)
+
+        # 3. Persistent followup trims previously sent avoid lines to delta only.
+        msgs_t1 = build_full_corpus_messages(ctx_group, cat, stk, avoid_lines=["1: 今天不想上班"])
+        msgs_t2 = build_full_corpus_messages(ctx_group, cat, stk, avoid_lines=["1: 今天不想上班", "2: 那你摸鱼吧"])
+        followup_same, new_same = format_followup_for_cli(msgs_t1, sent_avoid={"1: 今天不想上班"})
+        self.assertIn("无新增", followup_same)
+        self.assertEqual(new_same, set())
+        followup_delta, new_delta = format_followup_for_cli(msgs_t2, sent_avoid={"1: 今天不想上班"})
+        self.assertNotIn("1: 今天不想上班", followup_delta)
+        self.assertIn("2: 那你摸鱼吧", followup_delta)
+        self.assertEqual(new_delta, {"2: 那你摸鱼吧"})
+
+        # 4. Inline images inside persistent CLI session allow reading ONLY the turn image and clean up after turn.
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            inline_bin = td_path / "inline-img-cli"
+            inline_bin.write_text(
+                f"""#!{sys.executable}
+import json, os, sys
+print(json.dumps({{"event": "init", "conversation_id": "conv-img"}}), flush=True)
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    content = (msg.get("message") or {{}}).get("content", "")
+    img = os.path.join(os.getcwd(), "turn_image_1.jpg")
+    if "turn_image_1.jpg" in content:
+        assert os.path.isfile(img), "inline image missing in session cwd"
+        print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "tool", "tool_name": "read_file", "tool_info": {{"name": "read_file", "parameters": {{"Path": img}}}}}}}}), flush=True)
+        resp = "1: 今天不想上班"
+    elif "TRY_ESCAPE" in content:
+        print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "tool", "tool_name": "read_file", "tool_info": {{"name": "read_file", "parameters": {{"Path": "/etc/passwd"}}}}}}}}), flush=True)
+        resp = "leaked"
+    else:
+        assert not os.path.exists(img), "previous turn image was not cleaned up"
+        resp = "2: 那你摸鱼吧"
+    print(json.dumps({{"event": "result", "result": {{"conversation_id": "conv-img", "status": "SUCCESS", "response": resp}}}}, ensure_ascii=False), flush=True)
+""",
+                encoding="utf-8",
+            )
+            inline_bin.chmod(inline_bin.stat().st_mode | stat.S_IXUSR)
+
+            cli = CliHarnessClient(
+                preset=DEFAULT_HARNESS_PRESETS["stream_json"],
+                binary=str(inline_bin),
+                session_mode="persistent",
+                session_max_turns=10,
+            )
+            r1 = await cli.complete(
+                messages=[{"role": "system", "content": "SYS"}, {"role": "user", "content": "看 turn_image_1.jpg"}],
+                model="m1",
+                timeout=10.0,
+                session_key="b1:g1",
+                turn_images=[("turn_image_1.jpg", b"\xff\xd8\xff\xd9")],
+            )
+            self.assertEqual(r1, "1: 今天不想上班")
+            r2 = await cli.complete(
+                messages=[{"role": "system", "content": "SYS"}, {"role": "user", "content": "下一轮无图"}],
+                model="m1",
+                timeout=10.0,
+                session_key="b1:g1",
+            )
+            self.assertEqual(r2, "2: 那你摸鱼吧")
+            with self.assertRaises(HarnessToolCallError):
+                await cli.complete(
+                    messages=[{"role": "system", "content": "SYS"}, {"role": "user", "content": "TRY_ESCAPE"}],
+                    model="m1",
+                    timeout=10.0,
+                    session_key="b1:g1",
+                    turn_images=[("turn_image_1.jpg", b"\xff\xd8\xff\xd9")],
+                )
+            await cli.close()
+
+            # 5. Proactive gate short-circuits proactive turns when cheap model says 否, passes on 是, skipped on direct.
+            gate_log = td_path / "gate_calls.log"
+            gate_bin = td_path / "gate-cli"
+            gate_bin.write_text(
+                f"""#!{sys.executable}
+import json, sys
+args = sys.argv[1:]
+model = args[args.index("--model") + 1] if "--model" in args else ""
+prompt = sys.stdin.read()
+with open({str(gate_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(model + "\\n")
+if model == "cheap-gate":
+    ans = "是" if "值得接话" in prompt else "否"
+else:
+    ans = "1: 今天不想上班\\n2: 那你摸鱼吧"
+print(json.dumps({{"event": "result", "result": {{"conversation_id": "g", "status": "SUCCESS", "response": ans}}}}, ensure_ascii=False), flush=True)
+""",
+                encoding="utf-8",
+            )
+            gate_bin.chmod(gate_bin.stat().st_mode | stat.S_IXUSR)
+
+            eng = CharacterEngine(
+                "小蓝",
+                lambda: {
+                    "rev": 1,
+                    "harness": {
+                        "source": "panel",
+                        "enabled": True,
+                        "preset": "stream_json",
+                        "binary": str(gate_bin),
+                        "primary_model": "strong-main",
+                        "proactive_model": "cheap-gate",
+                        "session_mode": "oneshot",
+                        "session_max_turns": 10,
+                    },
+                },
+            )
+            self.assertTrue(eng.inline_vision_enabled)
+            self.assertEqual(eng.vision, "")
+
+            # Proactive reject -> only cheap-gate called, strong-main NOT called!
+            act_rej, draft_rej, _ = await eng.decide_full_corpus(
+                [("m1", "小明", "随便聊聊")], False, corpus=cat, options={"reply"},
+            )
+            self.assertEqual(act_rej["action"], "silent")
+            self.assertEqual(draft_rej.tier, "proactive_gate")
+
+            # Proactive pass -> cheap-gate then strong-main!
+            act_pass, draft_pass, _ = await eng.decide_full_corpus(
+                [("m2", "小明", "这句话非常值得接话")], False, corpus=cat, options={"reply"},
+            )
+            self.assertEqual(act_pass["action"], "reply")
+            self.assertEqual(draft_pass.tier, "primary")
+
+            # Direct @ -> skips cheap-gate, calls strong-main directly!
+            act_dir, draft_dir, _ = await eng.decide_full_corpus(
+                [("m3", "小明", "@小蓝 随便聊聊")], True, corpus=cat,
+            )
+            self.assertEqual(act_dir["action"], "reply")
+            self.assertEqual(draft_dir.tier, "primary")
+
+            calls = gate_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(calls, ["cheap-gate", "cheap-gate", "strong-main", "strong-main"])
+            await eng.close()

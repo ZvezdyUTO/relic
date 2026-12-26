@@ -19,6 +19,7 @@ from relic.providers.cli_harness import (
     CliHarnessClient,
     harness_config_signature,
     load_cli_harness_specs_from_env,
+    load_cli_proactive_gate_spec,
 )
 from relic.providers.media import VISION_PROMPT, parse_vision_labels
 
@@ -497,6 +498,17 @@ class OpenAICompatGateway:
         return specs[0]
 
     @property
+    def inline_vision_enabled(self) -> bool:
+        """True when CLI harness leads without a separate OpenAI vision_model, so images go inline in the same CLI turn."""
+        if not self.allow_models:
+            return False
+        cfg, client = self.refresh()
+        explicit = str(cfg.get("vision_model") or "") if client else ""
+        if explicit:
+            return False
+        return bool(self._harness_specs(cfg.get("harness")))
+
+    @property
     def vision_model(self) -> str:
         if not self.allow_models:
             return ""
@@ -504,10 +516,126 @@ class OpenAICompatGateway:
         explicit = str(cfg.get("vision_model") or "") if client else ""
         if explicit:
             return explicit
-        hspec = self._harness_vision_spec(cfg.get("harness"))
-        if not hspec:
-            return ""
-        return str(hspec["model"] or hspec["client"].preset.preset_id)
+        # When CLI harness leads, images are passed inline in the main CLI turn rather than spawning a separate vision process.
+        return ""
+
+    def proactive_gate_spec(self, cfg: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """Return optional lightweight model spec used to gate group proactive interjections before calling primary."""
+        if not self.allow_models:
+            return None
+        eff_cfg, client = self.refresh(cfg)
+        harness_specs = self._harness_specs(eff_cfg.get("harness"))
+        if harness_specs:
+            gate = load_cli_proactive_gate_spec(
+                env_float=_env_float,
+                client=harness_specs[0]["client"],
+                harness_cfg=eff_cfg.get("harness"),
+            )
+            if gate is not None:
+                pool = str(gate["pool"])
+                return {**gate, "pool_gen": self.quota_breaker.generation(pool)}
+        env_gate = (os.getenv("RELIC_PROACTIVE_GATE_MODEL") or "").strip()
+        if env_gate and client:
+            return {
+                "tier": "proactive_gate",
+                "pool": "proactive_gate",
+                "pool_gen": self.quota_breaker.generation("proactive_gate"),
+                "kind": "openai",
+                "client": client,
+                "model": env_gate,
+                "timeout": _env_float("RELIC_PROACTIVE_GATE_TIMEOUT", 20.0),
+            }
+        return None
+
+    async def check_proactive_worthwhile(
+        self,
+        *,
+        conversation_block: str,
+        bot_name: str,
+        cfg: dict[str, Any] | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Run a cheap no-corpus yes/no gate for proactive turns; returns (should_reply, telemetry)."""
+        spec = self.proactive_gate_spec(cfg)
+        if spec is None:
+            return True, {"enabled": False}
+        pool = str(spec["pool"])
+        pool_gen = int(spec.get("pool_gen", 0))
+        model = str(spec["model"])
+        timeout = float(spec["timeout"])
+        kind = str(spec["kind"])
+        is_open, rem_sec, reason = self.quota_breaker.is_open(pool)
+        if is_open:
+            return False, {
+                "enabled": True,
+                "model": model,
+                "status": "quota_skipped",
+                "remaining_sec": rem_sec,
+                "reason": reason,
+            }
+
+        gate_messages = [
+            {
+                "role": "system",
+                "content": (
+                    f"你是群聊里的「{bot_name}」。现在有一次主动插话机会。"
+                    "请只看下方最近对话，判断此刻插嘴接话是否自然、有梗或值得回应。"
+                    "如果话题与你无关、已经冷场/结束、或插话会很生硬，就不要插话。"
+                    "不要调用任何工具，不要解释，只回复一个字：是 或 否。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": "【最近群聊对话】\n" + conversation_block,
+            },
+        ]
+        t0 = time.monotonic()
+        try:
+            if kind == "cli_harness":
+                raw = await spec["client"].complete(
+                    messages=gate_messages,
+                    model=model,
+                    timeout=timeout,
+                    session_key="",
+                )
+            else:
+                resp = await self.create_text_completion(
+                    messages=gate_messages,
+                    max_tokens=16,
+                    model=model,
+                    timeout=timeout,
+                    client_override=spec["client"],
+                )
+                msg = resp.choices[0].message if getattr(resp, "choices", None) else None
+                raw = getattr(msg, "content", None) if msg is not None else ""
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            ms = int((time.monotonic() - t0) * 1000)
+            is_quota, skip_sec = detect_quota_exhausted(exc)
+            if is_quota:
+                self.quota_breaker.trip(pool, skip_sec, reason=type(exc).__name__, expected_gen=pool_gen)
+            return False, {
+                "enabled": True,
+                "model": model,
+                "status": "quota_exhausted" if is_quota else "error",
+                "error": type(exc).__name__,
+                "elapsed_ms": ms,
+            }
+
+        ms = int((time.monotonic() - t0) * 1000)
+        cleaned = re.sub(r"<think>.*?</think>", "", str(raw or ""), flags=re.DOTALL | re.IGNORECASE).strip()
+        lower = cleaned.casefold()
+        positive = bool(
+            re.match(r"^(?:是|可以|值得|插话|接话|回复|yes|true|y)\b", lower)
+            or ("是" in cleaned and "否" not in cleaned and "不" not in cleaned and "沉默" not in cleaned)
+        )
+        return positive, {
+            "enabled": True,
+            "model": model,
+            "status": "pass" if positive else "reject",
+            "reply": cleaned[:40],
+            "elapsed_ms": ms,
+        }
 
     def embedding_provider(self) -> tuple[Any, str]:
         cfg, client = self.refresh()

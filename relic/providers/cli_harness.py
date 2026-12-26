@@ -253,11 +253,69 @@ def system_prompt_digest(messages: Sequence[dict[str, Any]]) -> str:
     return hashlib.sha256(sys_text.encode("utf-8")).hexdigest()[:16]
 
 
-def format_messages_for_cli(messages: Sequence[dict[str, Any]]) -> str:
+_AVOID_SECTION_HEADER = "【本次要避开的话（请勿选用）】"
+
+
+def _extract_avoid_lines(user_text: str) -> set[str]:
+    marker = f"\n\n{_AVOID_SECTION_HEADER}\n"
+    idx = user_text.find(marker)
+    if idx < 0:
+        if user_text.startswith(f"{_AVOID_SECTION_HEADER}\n"):
+            start = len(_AVOID_SECTION_HEADER) + 1
+        else:
+            return set()
+    else:
+        start = idx + len(marker)
+    end = user_text.find("\n\n", start)
+    block = user_text[start:] if end < 0 else user_text[start:end]
+    return {ln.strip() for ln in block.splitlines() if ln.strip()}
+
+
+def _strip_known_avoid_lines(user_text: str, sent_avoid: set[str]) -> tuple[str, set[str]]:
+    """Trim avoid lines already sent earlier in this persistent session, returning (trimmed_text, new_lines)."""
+    if not user_text:
+        return user_text, set()
+    marker = f"\n\n{_AVOID_SECTION_HEADER}\n"
+    idx = user_text.find(marker)
+    if idx >= 0:
+        prefix = user_text[:idx]
+        start = idx + len(marker)
+        leading_sep = "\n\n"
+    elif user_text.startswith(f"{_AVOID_SECTION_HEADER}\n"):
+        prefix = ""
+        start = len(_AVOID_SECTION_HEADER) + 1
+        leading_sep = ""
+    else:
+        return user_text, set()
+
+    end = user_text.find("\n\n", start)
+    block = user_text[start:] if end < 0 else user_text[start:end]
+    suffix = "" if end < 0 else user_text[end:]
+    lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+    new_lines = [ln for ln in lines if ln not in sent_avoid]
+    if not sent_avoid:
+        return user_text, set(lines)
+    if not new_lines:
+        replacement = f"{leading_sep}【本次新增避重】无新增（继续避开前文已列出的话）"
+    else:
+        replacement = f"{leading_sep}【本次新增避重（连同前文避重一起避开）】\n" + "\n".join(new_lines)
+    return prefix + replacement + suffix, set(new_lines)
+
+
+def format_messages_for_cli(
+    messages: Sequence[dict[str, Any]],
+    *,
+    has_inline_images: bool = False,
+) -> str:
     """Flatten OpenAI-style system/user messages into a single safe plain-text prompt."""
     sys_text, user_text = _split_messages(messages)
     # Always keep the first line fixed and non-slash so CLI harnesses never interpret it as a slash command.
-    sections: list[str] = ["以下是需要你接话的任务与语料（请勿调用任何工具，直接按要求输出候选回复）："]
+    tool_hint = (
+        "仅允许读取本轮提示的当前目录图片文件，绝不调用其他工具，直接按要求输出回复"
+        if has_inline_images
+        else "请勿调用任何工具，直接按要求输出回复"
+    )
+    sections: list[str] = [f"以下是需要你接话的任务与语料（{tool_hint}）："]
     split = _large_catalog_section(sys_text)
     if split >= 0 and user_text:
         catalog = re.sub(r"(?m)^([0-9]+:) ", r"\1", sys_text[split:].strip())
@@ -270,15 +328,30 @@ def format_messages_for_cli(messages: Sequence[dict[str, Any]]) -> str:
     return "\n\n".join(sections) + "\n"
 
 
-def format_followup_for_cli(messages: Sequence[dict[str, Any]]) -> str:
+def format_followup_for_cli(
+    messages: Sequence[dict[str, Any]],
+    *,
+    sent_avoid: set[str] | None = None,
+    has_inline_images: bool = False,
+) -> tuple[str, set[str]]:
     """Format a compact follow-up user turn for an active persistent session whose system/corpus is already loaded."""
     _, user_text = _split_messages(messages)
+    new_avoid: set[str] = set()
+    if sent_avoid is not None:
+        user_text, new_avoid = _strip_known_avoid_lines(user_text, sent_avoid)
+    else:
+        new_avoid = _extract_avoid_lines(user_text)
+    tool_hint = (
+        "仅允许读取本轮提示的当前目录图片文件，绝不调用其他工具"
+        if has_inline_images
+        else "请勿调用任何工具"
+    )
     sections: list[str] = [
-        "以下是本群最新一轮对话（沿用前文已给出的全量原话库、表情包白名单、接话规则与输出格式，请勿调用任何工具，直接输出 3 个候选回复）："
+        f"以下是本群最新一轮对话（沿用前文已给出的全量原话库、表情包白名单、接话规则与输出格式，{tool_hint}，直接按格式输出最佳回复）："
     ]
     if user_text:
         sections.append(user_text)
-    return "\n\n".join(sections) + "\n"
+    return "\n\n".join(sections) + "\n", new_avoid
 
 
 def _encode_stream_user_event(prompt_text: str, *, protocol: str) -> bytes:
@@ -289,12 +362,54 @@ def _encode_stream_user_event(prompt_text: str, *, protocol: str) -> bytes:
     return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+_SAFE_IMAGE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}\.(?:jpg|jpeg|png|webp)$")
+
+
+def _write_turn_images(
+    workdir: str | Path,
+    turn_images: Sequence[tuple[str, bytes]] | None,
+) -> list[Path]:
+    if not turn_images:
+        return []
+    base = Path(workdir).resolve()
+    written: list[Path] = []
+    for raw_name, blob in turn_images:
+        name = Path(str(raw_name)).name
+        if not blob or not _SAFE_IMAGE_NAME_RE.match(name):
+            continue
+        target = (base / name).resolve()
+        if target.parent != base:
+            continue
+        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, blob)
+        finally:
+            os.close(fd)
+        written.append(target)
+    return written
+
+
+def _cleanup_turn_images(paths: Sequence[Path]) -> None:
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
 def _is_allowed_vision_read(
     tool_name: str,
     params: Any,
-    allowed_read_path: Path | None,
+    allowed_read_path: Path | None = None,
+    *,
+    allowed_read_paths: Sequence[Path] | None = None,
 ) -> bool:
-    if allowed_read_path is None:
+    candidates: list[Path] = []
+    if allowed_read_path is not None:
+        candidates.append(allowed_read_path)
+    if allowed_read_paths:
+        candidates.extend(allowed_read_paths)
+    if not candidates:
         return False
     if (tool_name or "").strip().lower() not in _ALLOWED_VISION_READ_TOOLS:
         return False
@@ -308,23 +423,27 @@ def _is_allowed_vision_read(
             break
     if not raw_path:
         return False
-    try:
-        if allowed_read_path.is_symlink():
-            return False
-        cand = Path(raw_path)
-        if not cand.is_absolute():
-            cand = allowed_read_path.parent / cand
-        if cand.is_symlink():
-            return False
-        return cand.resolve() == allowed_read_path.resolve()
-    except Exception:
-        return False
+    for allowed in candidates:
+        try:
+            if allowed.is_symlink():
+                continue
+            cand = Path(raw_path)
+            if not cand.is_absolute():
+                cand = allowed.parent / cand
+            if cand.is_symlink():
+                continue
+            if cand.resolve() == allowed.resolve():
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _event_requests_tool(
     obj: dict[str, Any],
     *,
     allowed_read_path: Path | None = None,
+    allowed_read_paths: Sequence[Path] | None = None,
 ) -> bool:
     ev_type = str(obj.get("event") or obj.get("type") or "").strip().lower()
     if ev_type in _TOOL_EVENT_TYPES or "permission" in ev_type or "tool" in ev_type:
@@ -338,7 +457,12 @@ def _event_requests_tool(
                     tinfo = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
                     tname = str(su.get("tool_name") or tinfo.get("name") or "")
                     tparams = tinfo.get("parameters") or tinfo.get("arguments") or su.get("parameters")
-                    if _is_allowed_vision_read(tname, tparams, allowed_read_path):
+                    if _is_allowed_vision_read(
+                        tname,
+                        tparams,
+                        allowed_read_path,
+                        allowed_read_paths=allowed_read_paths,
+                    ):
                         return False
                 return True
     if ev_type == "assistant":
@@ -348,7 +472,12 @@ def _event_requests_tool(
                 if isinstance(block, dict) and str(block.get("type") or "").lower() in _TOOL_EVENT_TYPES:
                     tname = str(block.get("name") or "")
                     tparams = block.get("input") or block.get("arguments")
-                    if _is_allowed_vision_read(tname, tparams, allowed_read_path):
+                    if _is_allowed_vision_read(
+                        tname,
+                        tparams,
+                        allowed_read_path,
+                        allowed_read_paths=allowed_read_paths,
+                    ):
                         continue
                     return True
     return False
@@ -542,6 +671,7 @@ class _PersistentHarnessSession:
     resumed: bool = False
     last_used: float = field(default_factory=time.monotonic)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    sent_avoid_lines: set[str] = field(default_factory=set)
     stderr_tail: collections.deque[str] = field(default_factory=lambda: collections.deque(maxlen=32))
     stderr_task: asyncio.Task[None] | None = None
     closed: bool = False
@@ -579,6 +709,7 @@ class _PersistentHarnessSession:
         prompt_text: str,
         *,
         timeout: float,
+        turn_images: Sequence[tuple[str, bytes]] = (),
         on_progress: Callable[[str], None] | None = None,
     ) -> str:
         if not self.alive() or self.proc.stdin is None or self.proc.stdout is None:
@@ -591,98 +722,102 @@ class _PersistentHarnessSession:
                 except Exception:
                     pass
 
-        deadline = time.monotonic() + max(0.5, float(timeout))
-        payload = _encode_stream_user_event(prompt_text, protocol=self.protocol)
-        self.proc.stdin.write(payload)
-        rem_write = deadline - time.monotonic()
-        if rem_write <= 0:
-            raise TimeoutError("persistent_session_write_timeout")
-        await asyncio.wait_for(self.proc.stdin.drain(), timeout=rem_write)
+        written_images = _write_turn_images(self.tmpdir.name, turn_images)
+        try:
+            deadline = time.monotonic() + max(0.5, float(timeout))
+            payload = _encode_stream_user_event(prompt_text, protocol=self.protocol)
+            self.proc.stdin.write(payload)
+            rem_write = deadline - time.monotonic()
+            if rem_write <= 0:
+                raise TimeoutError("persistent_session_write_timeout")
+            await asyncio.wait_for(self.proc.stdin.drain(), timeout=rem_write)
 
-        events: list[dict[str, Any]] = []
-        gen_chars = 0
-        last_prog_ts = 0.0
-        saw_thinking = False
+            events: list[dict[str, Any]] = []
+            gen_chars = 0
+            last_prog_ts = 0.0
+            saw_thinking = False
 
-        async def _read_until_result() -> None:
-            nonlocal gen_chars, last_prog_ts, saw_thinking
-            assert self.proc.stdout is not None
-            while True:
-                raw_line = await self.proc.stdout.readline()
-                if not raw_line:
-                    stderr_hint = self.recent_stderr()
-                    if stderr_hint and _QUOTA_TEXT_RE.search(stderr_hint):
-                        raise HarnessQuotaError(stderr_hint[:240])
-                    raise RuntimeError(stderr_hint[:240] or "persistent_session_eof")
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                if not self.conv_id and isinstance(obj.get("conversation_id"), str):
-                    self.conv_id = obj["conversation_id"]
-                if not self.conv_id and isinstance(obj.get("session_id"), str):
-                    self.conv_id = obj["session_id"]
-                if _event_requests_tool(obj):
-                    raise HarnessToolCallError("cli_harness_tool_call_rejected")
-                events.append(obj)
-                ev = str(obj.get("event") or obj.get("type") or "").strip().lower()
-                if ev == "step_update":
-                    su = obj.get("step_update")
-                    if isinstance(su, dict):
-                        st = str(su.get("step_type") or "").strip().lower()
-                        if st in ("thinking", "reasoning") and not saw_thinking:
-                            saw_thinking = True
-                            _notify("模型深度思考中…")
-                        elif st == "agent_response":
-                            td = su.get("text_delta")
-                            if isinstance(td, str) and td:
-                                gen_chars += len(td)
+            async def _read_until_result() -> None:
+                nonlocal gen_chars, last_prog_ts, saw_thinking
+                assert self.proc.stdout is not None
+                while True:
+                    raw_line = await self.proc.stdout.readline()
+                    if not raw_line:
+                        stderr_hint = self.recent_stderr()
+                        if stderr_hint and _QUOTA_TEXT_RE.search(stderr_hint):
+                            raise HarnessQuotaError(stderr_hint[:240])
+                        raise RuntimeError(stderr_hint[:240] or "persistent_session_eof")
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    if not self.conv_id and isinstance(obj.get("conversation_id"), str):
+                        self.conv_id = obj["conversation_id"]
+                    if not self.conv_id and isinstance(obj.get("session_id"), str):
+                        self.conv_id = obj["session_id"]
+                    if _event_requests_tool(obj, allowed_read_paths=written_images):
+                        raise HarnessToolCallError("cli_harness_tool_call_rejected")
+                    events.append(obj)
+                    ev = str(obj.get("event") or obj.get("type") or "").strip().lower()
+                    if ev == "step_update":
+                        su = obj.get("step_update")
+                        if isinstance(su, dict):
+                            st = str(su.get("step_type") or "").strip().lower()
+                            if st in ("thinking", "reasoning") and not saw_thinking:
+                                saw_thinking = True
+                                _notify("模型深度思考中…")
+                            elif st == "agent_response":
+                                td = su.get("text_delta")
+                                if isinstance(td, str) and td:
+                                    gen_chars += len(td)
+                                    now_m = time.monotonic()
+                                    if now_m - last_prog_ts >= 0.4:
+                                        last_prog_ts = now_m
+                                        _notify(f"正在生成回复（已输出 {gen_chars} 字）…")
+                    elif ev == "assistant":
+                        msg = obj.get("message")
+                        if isinstance(msg, dict) and isinstance(msg.get("content"), list):
+                            delta_len = sum(
+                                len(str(b.get("text") or ""))
+                                for b in msg["content"]
+                                if isinstance(b, dict) and b.get("type") == "text"
+                            )
+                            if delta_len:
+                                gen_chars += delta_len
                                 now_m = time.monotonic()
                                 if now_m - last_prog_ts >= 0.4:
                                     last_prog_ts = now_m
-                                    _notify(f"正在生成候选（已输出 {gen_chars} 字）…")
-                elif ev == "assistant":
-                    msg = obj.get("message")
-                    if isinstance(msg, dict) and isinstance(msg.get("content"), list):
-                        delta_len = sum(
-                            len(str(b.get("text") or ""))
-                            for b in msg["content"]
-                            if isinstance(b, dict) and b.get("type") == "text"
-                        )
-                        if delta_len:
-                            gen_chars += delta_len
-                            now_m = time.monotonic()
-                            if now_m - last_prog_ts >= 0.4:
-                                last_prog_ts = now_m
-                                _notify(f"正在生成候选（已输出 {gen_chars} 字）…")
-                if ev == "result":
-                    break
+                                    _notify(f"正在生成回复（已输出 {gen_chars} 字）…")
+                    if ev == "result":
+                        break
 
-        rem_read = deadline - time.monotonic()
-        if rem_read <= 0:
-            raise TimeoutError("persistent_session_read_timeout")
-        await asyncio.wait_for(_read_until_result(), timeout=rem_read)
+            rem_read = deadline - time.monotonic()
+            if rem_read <= 0:
+                raise TimeoutError("persistent_session_read_timeout")
+            await asyncio.wait_for(_read_until_result(), timeout=rem_read)
 
-        text, parsed_conv, err_text = _extract_stream_response(
-            events, protocol=self.protocol
-        )
-        if parsed_conv:
-            self.conv_id = parsed_conv
-        if err_text:
-            combined_err = " ".join(filter(None, (err_text, self.recent_stderr())))
-            if _QUOTA_TEXT_RE.search(combined_err):
-                raise HarnessQuotaError(combined_err[:240])
-            raise RuntimeError(err_text[:240])
-        if text and _QUOTA_TEXT_RE.search(text) and len(text) < 200 and "回复1" not in text:
-            raise HarnessQuotaError(text[:240])
-        self.turns += 1
-        self.last_used = time.monotonic()
-        return text
+            text, parsed_conv, err_text = _extract_stream_response(
+                events, protocol=self.protocol
+            )
+            if parsed_conv:
+                self.conv_id = parsed_conv
+            if err_text:
+                combined_err = " ".join(filter(None, (err_text, self.recent_stderr())))
+                if _QUOTA_TEXT_RE.search(combined_err):
+                    raise HarnessQuotaError(combined_err[:240])
+                raise RuntimeError(err_text[:240])
+            if text and _QUOTA_TEXT_RE.search(text) and len(text) < 200 and "回复1" not in text:
+                raise HarnessQuotaError(text[:240])
+            self.turns += 1
+            self.last_used = time.monotonic()
+            return text
+        finally:
+            _cleanup_turn_images(written_images)
 
     async def close(self) -> None:
         if self.closed:
@@ -887,6 +1022,7 @@ class CliHarnessClient:
         timeout: float,
         session_key: str,
         session_store_path: Path | None,
+        turn_images: Sequence[tuple[str, bytes]] = (),
         on_progress: Callable[[str], None] | None = None,
     ) -> str:
         def _notify(msg: str) -> None:
@@ -928,7 +1064,11 @@ class CliHarnessClient:
                     if rem_oneshot <= 0.5:
                         raise TimeoutError("persistent_capacity_timeout")
                     return await self._complete_oneshot(
-                        messages=messages, model=model, timeout=rem_oneshot, on_progress=on_progress
+                        messages=messages,
+                        model=model,
+                        timeout=rem_oneshot,
+                        turn_images=turn_images,
+                        on_progress=on_progress,
                     )
                 try:
                     # Try to resume persisted per-chat conversation across server restarts if corpus & model match.
@@ -967,11 +1107,17 @@ class CliHarnessClient:
 
             # Turn 1 (fresh session) sends full system+corpus+user; Turn 2+ / resumed sends compact user delta.
             is_followup = sess.turns > 0
-            prompt_text = (
-                format_followup_for_cli(messages)
-                if is_followup
-                else format_messages_for_cli(messages)
-            )
+            has_imgs = bool(turn_images)
+            if is_followup:
+                prompt_text, new_avoid = format_followup_for_cli(
+                    messages,
+                    sent_avoid=sess.sent_avoid_lines,
+                    has_inline_images=has_imgs,
+                )
+            else:
+                _, raw_user = _split_messages(messages)
+                new_avoid = _extract_avoid_lines(raw_user)
+                prompt_text = format_messages_for_cli(messages, has_inline_images=has_imgs)
             _notify(
                 f"常驻会话第 {sess.turns + 1} 轮 · 发送增量上下文…"
                 if is_followup
@@ -982,7 +1128,14 @@ class CliHarnessClient:
                 if rem <= 0.5:
                     raise TimeoutError("persistent_session_timeout")
                 async with sess.lock:
-                    text = await sess.send_turn(prompt_text, timeout=rem, on_progress=on_progress)
+                    text = await sess.send_turn(
+                        prompt_text,
+                        timeout=rem,
+                        turn_images=turn_images,
+                        on_progress=on_progress,
+                    )
+                if new_avoid:
+                    sess.sent_avoid_lines.update(new_avoid)
                 if sess.conv_id and session_store_path is not None:
                     _save_session_store_entry(
                         session_store_path,
@@ -1021,7 +1174,9 @@ class CliHarnessClient:
                 if (not was_warm) or rem_retry < 2.0:
                     raise
                 if not await self._reserve_capacity_for_spawn():
-                    return await self._complete_oneshot(messages=messages, model=model, timeout=rem_retry)
+                    return await self._complete_oneshot(
+                        messages=messages, model=model, timeout=rem_retry, turn_images=turn_images
+                    )
                 try:
                     fresh = await self._spawn_persistent_session(
                         session_key=session_key,
@@ -1044,12 +1199,17 @@ class CliHarnessClient:
                     if rem_after_spawn <= 0.5:
                         raise TimeoutError("persistent_retry_timeout")
                     _notify("重建常驻会话 · 灌入全量语料…")
+                    _, raw_user_retry = _split_messages(messages)
+                    retry_avoid = _extract_avoid_lines(raw_user_retry)
                     async with fresh.lock:
                         text = await fresh.send_turn(
-                            format_messages_for_cli(messages),
+                            format_messages_for_cli(messages, has_inline_images=bool(turn_images)),
                             timeout=rem_after_spawn,
+                            turn_images=turn_images,
                             on_progress=on_progress,
                         )
+                    if retry_avoid:
+                        fresh.sent_avoid_lines.update(retry_avoid)
                     if fresh.conv_id and session_store_path is not None:
                         _save_session_store_entry(
                             session_store_path,
@@ -1198,6 +1358,7 @@ class CliHarnessClient:
         timeout: float = 120.0,
         session_key: str = "",
         session_store_path: Path | None = None,
+        turn_images: Sequence[tuple[str, bytes]] = (),
         on_progress: Callable[[str], None] | None = None,
     ) -> str:
         if self._closed:
@@ -1209,10 +1370,15 @@ class CliHarnessClient:
                 timeout=timeout,
                 session_key=session_key,
                 session_store_path=session_store_path,
+                turn_images=turn_images,
                 on_progress=on_progress,
             )
         return await self._complete_oneshot(
-            messages=messages, model=model, timeout=timeout, on_progress=on_progress
+            messages=messages,
+            model=model,
+            timeout=timeout,
+            turn_images=turn_images,
+            on_progress=on_progress,
         )
 
     async def _complete_oneshot(
@@ -1221,6 +1387,7 @@ class CliHarnessClient:
         messages: Sequence[dict[str, Any]],
         model: str,
         timeout: float = 120.0,
+        turn_images: Sequence[tuple[str, bytes]] = (),
         on_progress: Callable[[str], None] | None = None,
     ) -> str:
         if self._closed:
@@ -1231,13 +1398,14 @@ class CliHarnessClient:
             except Exception:
                 pass
 
-        prompt_text = format_messages_for_cli(messages)
+        prompt_text = format_messages_for_cli(messages, has_inline_images=bool(turn_images))
         prompt_bytes = prompt_text.encode("utf-8")
         argv = self.preset.build_argv(self.binary, model, timeout, self.extra_args)
         conv_id = ""
         deadline = time.monotonic() + max(1.0, float(timeout))
 
         with tempfile.TemporaryDirectory(prefix="relic-harness-") as empty_cwd:
+            written_images = _write_turn_images(empty_cwd, turn_images)
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=empty_cwd,
@@ -1281,7 +1449,7 @@ class CliHarnessClient:
                                 continue
                             if not conv_id and isinstance(obj.get("conversation_id"), str):
                                 conv_id = obj["conversation_id"]
-                            if _event_requests_tool(obj):
+                            if _event_requests_tool(obj, allowed_read_paths=written_images):
                                 await _terminate_process(proc)
                                 raise HarnessToolCallError("cli_harness_tool_call_rejected")
                             events.append(obj)
@@ -1507,6 +1675,29 @@ def load_cli_harness_specs_from_env(
             }
         )
     return specs
+
+
+def load_cli_proactive_gate_spec(
+    *,
+    env_float: Callable[[str, float], float],
+    client: CliHarnessClient | None,
+    harness_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Return an optional lightweight CLI model spec for proactive-turn gating (no corpus, oneshot)."""
+    cfg = _effective_harness(harness_cfg)
+    if not cfg.get("enabled") or client is None:
+        return None
+    proactive_model = str(cfg.get("proactive_model") or "").strip()
+    if not proactive_model:
+        return None
+    return {
+        "tier": "proactive_gate",
+        "pool": "harness_proactive",
+        "kind": "cli_harness",
+        "client": client,
+        "model": proactive_model,
+        "timeout": env_float("RELIC_PROACTIVE_GATE_TIMEOUT", 20.0),
+    }
 
 
 async def probe_cli_harness(harness_cfg: dict[str, Any] | None = None) -> dict[str, Any]:

@@ -189,3 +189,38 @@ class VisionRecognizer:
                 if len(self._key_locks) > 256:
                     self._key_locks = {k: lk for k, lk in self._key_locks.items() if lk.locked()}
                 return value
+
+    async def fetch_images(
+        self,
+        chat: str,
+        mid: str,
+        files: list[tuple[str, str]],
+        current: Callable[[], bool],
+        *,
+        limit: int = 2,
+    ) -> list[bytes]:
+        """Download and normalize bounded JPEG thumbnails without invoking a separate vision model."""
+        async with asyncio.timeout(20):
+            resolved_files = list(files or [])
+            if not resolved_files and self.lookup:
+                try:
+                    resolved_files = await self.lookup(chat, mid)
+                except Exception as exc:
+                    log.warning("inline image lookup unavailable: %s", type(exc).__name__)
+                    return []
+            images: list[bytes] = []
+            for kind, resource in resolved_files[: max(1, int(limit))]:
+                if not current():
+                    return []
+                try:
+                    blob = await self.download(mid, kind, resource)
+                    if not blob:
+                        continue
+                    jpeg = await asyncio.to_thread(poster, blob)
+                    if not current():
+                        return []
+                    if jpeg:
+                        images.append(jpeg)
+                except Exception as exc:
+                    log.warning("inline image fetch unavailable: %s", type(exc).__name__)
+            return images

@@ -145,6 +145,10 @@ class CharacterEngine:
     def vision(self) -> str:
         return self.gateway.vision_model
 
+    @property
+    def inline_vision_enabled(self) -> bool:
+        return self.gateway.inline_vision_enabled
+
     def embedding_snapshot(self) -> tuple[Any, str, str]:
         """Return an atomic (client, embedding_model, base_url) tuple from a single gateway refresh."""
         cfg, client = self.gateway.refresh()
@@ -186,7 +190,9 @@ class CharacterEngine:
             direct=direct,
             private=private,
             quoted_message=quoted_message,
+            quoted_context=quoted_context,
             visual_tags=visual,
+            inline_image_names=tuple(name for name, _ in (turn_images or ())),
             timing=timing,
             persona=str(config.get("persona") or ""),
             persona_memory=str(config.get("persona_memory") or ""),
@@ -213,7 +219,9 @@ class CharacterEngine:
         options: set[str] | None = None,
         timing: tuple[dict[str, int], int | None] | None = None,
         quoted_message: tuple[str, str] | None = None,
+        quoted_context: list[tuple[str, str, str]] | tuple[tuple[str, str, str], ...] = (),
         visual: str | None = None,
+        turn_images: list[tuple[str, bytes]] | tuple[tuple[str, bytes], ...] = (),
         avoid_lines: list[str] | None = None,
         avoid_text_hashes: set[str] | None = None,
         avoid_sticker_ids: set[str] | None = None,
@@ -248,7 +256,9 @@ class CharacterEngine:
             direct=direct,
             private=private,
             quoted_message=quoted_message,
+            quoted_context=quoted_context,
             visual_tags=visual,
+            inline_image_names=tuple(name for name, _ in (turn_images or ())),
             timing=timing,
             persona=str(eff_cfg.get("persona") or ""),
             persona_memory=str(eff_cfg.get("persona_memory") or ""),
@@ -276,6 +286,7 @@ class CharacterEngine:
                 stk_catalog,
                 panel=panel,
                 prompt_corpus=prompt_corpus,
+                turn_images=turn_images,
                 on_progress=on_progress,
             )
             corpus_map = {str(cid): {"id": cid, "reply": rep} for cid, rep in corpus.entries}
@@ -575,7 +586,9 @@ class DecisionCoordinator:
         options: set[str] | None = None,
         timing: tuple[dict[str, int], int | None] | None = None,
         quoted_message: tuple[str, str] | None = None,
+        quoted_context: list[tuple[str, str, str]] | tuple[tuple[str, str, str], ...] = (),
         visual: str | None = None,
+        turn_images: list[tuple[str, bytes]] | tuple[tuple[str, bytes], ...] = (),
         tracer: TurnTraceBuilder | None = None,
     ) -> tuple[dict[str, Any], DraftDecision, CriticReport]:
         eff_cfg = dict(config or {})
@@ -597,7 +610,9 @@ class DecisionCoordinator:
                 options=options,
                 timing=timing,
                 quoted_message=quoted_message,
+                quoted_context=quoted_context,
                 visual=visual,
+                turn_images=turn_images,
                 avoid_lines=prepared.avoid_lines,
                 avoid_text_hashes=prepared.avoid_text_hashes,
                 avoid_sticker_ids=prepared.avoid_sticker_ids,

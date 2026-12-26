@@ -42,8 +42,12 @@ class TestRuntimeConcurrency(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(old_parent[2], "三十天前的伏笔")
 
             rows = store.recent("g1")
-            self.assertEqual(len(rows), 20)
-            self.assertEqual(rows[0][0], "m0")
+            self.assertEqual(len(rows), 14)
+            self.assertEqual(rows[0][0], "m6")
+
+            # Distant quoted anchor context pulls messages around the quoted mid even outside the recent window.
+            around = store.context_around("g1", "m2", before=4, after=2, group=True)
+            self.assertEqual([m for m, _, _ in around], ["old1", "m0", "m1", "m2", "m3", "m4"])
 
             for j in range(40):
                 store.add(f"newer_{j}", "g1", "群友", f"新消息 {j}", ts=now + 100 + j, uid="301")

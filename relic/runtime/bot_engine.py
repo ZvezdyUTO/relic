@@ -1476,6 +1476,18 @@ class BotEngine:
             if not rows or (target and rows[-1][0] != str(target)):
                 return
             quoted_message = (quote[1][1], quote[1][2]) if quote else None
+            quoted_context: list[tuple[str, str, str]] = []
+            if quote and quote[1][0] and hasattr(self.store, "context_around"):
+                recent_mids = {m for m, _, _ in rows}
+                if str(quote[1][0]) not in recent_mids:
+                    quoted_context = await asyncio.to_thread(
+                        self.store.context_around,
+                        chat,
+                        str(quote[1][0]),
+                        before=4,
+                        after=2,
+                        group=not private,
+                    )
             timing = await asyncio.to_thread(self.store.timing, chat, rows)
             trig_uid = (
                 await asyncio.to_thread(self.store.message_uid, chat, rows[-1][0])
@@ -1511,8 +1523,16 @@ class BotEngine:
                     )
                 )
                 visual: str | None = None
+                turn_images: list[tuple[str, bytes]] = []
                 vision_ms = 0
-                if self.vision and getattr(self.engine, "vision", "") and not link_request:
+                use_separate_vision = bool(self.vision and getattr(self.engine, "vision", ""))
+                use_inline_vision = bool(
+                    self.vision
+                    and not use_separate_vision
+                    and getattr(self.engine, "inline_vision_enabled", False)
+                    and hasattr(self.vision, "fetch_images")
+                )
+                if (use_separate_vision or use_inline_vision) and not link_request:
                     quote_id = quote[1][0] if quote else unknown_parent
                     ref = await asyncio.to_thread(
                         self.store.media_for, chat, target, quote_id, rows[-1][2]
@@ -1522,28 +1542,47 @@ class BotEngine:
                     ):
                         ref = (unknown_parent, [])
                     if ref:
-                        tracer.mark_stage("vision", model=getattr(self.engine, "vision", ""))
                         image_mid, files = ref
                         t_vis = time.monotonic()
-                        try:
-                            visual = await self.vision.describe(
-                                chat, image_mid, files, lambda: _sync_ok(time.time())
-                            )
-                        except TimeoutError:
-                            log.warning("vision timeout")
-                        vision_ms = int((time.monotonic() - t_vis) * 1000)
-                        if await ready(time.time()) is None:
-                            _close_trace("preempted", reason="preempted_after_vision")
-                            return
-                        if not visual and not direct and image_mid == target:
-                            _close_trace("skipped", reason="media_unavailable")
-                            return
+                        if use_separate_vision:
+                            tracer.mark_stage("vision", model=getattr(self.engine, "vision", ""))
+                            try:
+                                visual = await self.vision.describe(
+                                    chat, image_mid, files, lambda: _sync_ok(time.time())
+                                )
+                            except TimeoutError:
+                                log.warning("vision timeout")
+                            vision_ms = int((time.monotonic() - t_vis) * 1000)
+                            if await ready(time.time()) is None:
+                                _close_trace("preempted", reason="preempted_after_vision")
+                                return
+                            if not visual and not direct and image_mid == target:
+                                _close_trace("skipped", reason="media_unavailable")
+                                return
+                        else:
+                            try:
+                                blobs = await self.vision.fetch_images(
+                                    chat, image_mid, files, lambda: _sync_ok(time.time()), limit=2
+                                )
+                                turn_images = [
+                                    (f"turn_image_{idx}.jpg", blob)
+                                    for idx, blob in enumerate(blobs, 1)
+                                ]
+                            except TimeoutError:
+                                log.warning("inline image fetch timeout")
+                            vision_ms = int((time.monotonic() - t_vis) * 1000)
+                            if await ready(time.time()) is None:
+                                _close_trace("preempted", reason="preempted_after_vision")
+                                return
+                            if not turn_images and not direct and image_mid == target:
+                                _close_trace("skipped", reason="media_unavailable")
+                                return
 
                 tracer.record_context(
                     window_count=len(rows),
                     quoted_message=quoted_message,
                     backfilled_quote=backfilled_quote,
-                    visual_tags=visual,
+                    visual_tags=visual or (f"[inline:{len(turn_images)}]" if turn_images else None),
                     vision_ms=vision_ms,
                 )
 
@@ -1580,7 +1619,9 @@ class BotEngine:
                     options=options,
                     timing=timing,
                     quoted_message=quoted_message,
+                    quoted_context=quoted_context,
                     visual=visual,
+                    turn_images=turn_images,
                     tracer=tracer,
                 )
 

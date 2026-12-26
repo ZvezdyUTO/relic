@@ -101,7 +101,9 @@ class TurnContext:
     direct: bool
     private: bool = False
     quoted_message: tuple[str, str] | None = None
+    quoted_context: Sequence[tuple[str, str, str]] = ()
     visual_tags: str | None = None
+    inline_image_names: Sequence[str] = ()
     timing: tuple[Mapping[str, int], int | None] | None = None
     persona_memory: str = ""
     persona: str = ""
@@ -134,6 +136,16 @@ class TurnContext:
                 "quoted_message",
                 (str(self.quoted_message[0]), str(self.quoted_message[1])),
             )
+        object.__setattr__(
+            self,
+            "quoted_context",
+            tuple((str(m), str(s), str(t)) for m, s, t in (self.quoted_context or ())),
+        )
+        object.__setattr__(
+            self,
+            "inline_image_names",
+            tuple(str(n) for n in (self.inline_image_names or ()) if str(n).strip()),
+        )
         if self.timing is not None:
             ages, gap = self.timing
             object.__setattr__(self, "timing", (MappingProxyType(dict(ages)), gap))

@@ -9,7 +9,7 @@ from typing import Any
 HARNESS_PRESETS = ("stream_json", "claude", "codex", "gemini", "generic")
 _STRING_LIMITS = {
     "binary": 1024,
-    "primary_model": 160, "fast_model": 160, "backup_model": 160,
+    "primary_model": 160, "fast_model": 160, "backup_model": 160, "proactive_model": 160,
     "primary_pool": 80, "fast_pool": 80, "backup_pool": 80,
     "extra_args": 4096, "cleanup_args": 4096,
 }

@@ -20,7 +20,11 @@ from relic.pipeline.decision.catalog import (
     fit_catalog_to_budget,
     max_corpus_chars_budget,
 )
-from relic.pipeline.decision.prompting import MAX_AVOID_PROMPT_LINES, build_full_corpus_messages
+from relic.pipeline.decision.prompting import (
+    MAX_AVOID_PROMPT_LINES,
+    build_full_corpus_messages,
+    format_conversation_block,
+)
 from relic.pipeline.decision.sampler import filter_and_draw_candidate
 from relic.pipeline.decision.verifier import parse_and_verify_candidates
 from relic.pipeline.ingestion.text_utils import retrieve_corpus_bm25, strip_leading_bot_mention
@@ -355,6 +359,7 @@ class FullCorpusSelector:
         panel: Any = None,
         prompt_corpus: CorpusCatalog | None = None,
         local_fallback_hits: Sequence[dict[str, Any]] | None = None,
+        turn_images: Sequence[tuple[str, bytes]] = (),
         on_progress: Callable[[str, str], None] | None = None,
     ) -> DraftDecision:
         t0 = time.monotonic()
@@ -392,6 +397,24 @@ class FullCorpusSelector:
         last_candidates: list[dict[str, Any]] = []
         all_avoided_by_model = False
         attempted_model = False
+
+        if not ctx.direct and has_model and hasattr(self.gateway, "check_proactive_worthwhile"):
+            worthwhile, gate_info = await self.gateway.check_proactive_worthwhile(
+                conversation_block=format_conversation_block(ctx),
+                bot_name=ctx.bot_name,
+            )
+            if gate_info.get("enabled"):
+                attempts.append({"tier": "proactive_gate", **gate_info})
+                if not worthwhile:
+                    return DraftDecision(
+                        action="silent",
+                        via="model",
+                        tier="proactive_gate",
+                        tool_name="full_corpus:proactive_gate",
+                        attempts=attempts,
+                        model=str(gate_info.get("model") or ""),
+                        elapsed_ms=int((time.monotonic() - t0) * 1000),
+                    )
 
         if (corpus.unique_count > 0 or stickers.count > 0) and tier_specs:
             if prompt_corpus is not None:
@@ -476,6 +499,7 @@ class FullCorpusSelector:
                                 timeout=timeout,
                                 session_key=sess_key,
                                 session_store_path=store_path,
+                                turn_images=turn_images,
                                 on_progress=tier_prog,
                             )
                             raw_msg = None
