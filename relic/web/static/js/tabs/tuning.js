@@ -110,13 +110,13 @@ export function initTuning(s, { changed, savePolicy }) {
         else delete next[key];
       }
       if (!backend) return changeGroup(next, "本群已继承全局路由");
-      undo = { room, rev: s.rev, previous: own() };
+      undo = { room, previous: own() };
       putGroup(s.state, room, next);
       changed();
       revert.hidden = false;
       refreshStatus();
     });
-    revert.hidden = !undo || undo.room !== room || undo.rev !== s.rev;
+    revert.hidden = !undo || undo.room !== room;
     refreshStatus(message, invalid);
   }
 
@@ -131,14 +131,14 @@ export function initTuning(s, { changed, savePolicy }) {
   }
 
   function changeGroup(next, message) {
-    undo = { room, rev: s.rev, previous: own() };
+    undo = { room, previous: own() };
     putGroup(s.state, room, next);
     changed();
     paint(room, message);
   }
 
   async function undoChange() {
-    if (!undo || undo.room !== room || undo.rev !== s.rev) return;
+    if (!undo || undo.room !== room) return;
     const last = undo;
     if (room) {
       putGroup(s.state, room, last.previous);
@@ -161,7 +161,7 @@ export function initTuning(s, { changed, savePolicy }) {
       const apply = globalEdit(s.state, key, value);
       dialog.close();
       if (!await savePolicy(state => apply(state)) || s.controller.signal.aborted) return;
-      undo = { room: "", rev: s.rev, apply };
+      undo = { room: "", apply };
       paint(room, labels.get(key) + "已同步到全部群聊");
     }, "primary");
     actions.append(cancel, confirm);

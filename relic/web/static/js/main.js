@@ -34,8 +34,10 @@ $("menu").onclick = () => menu(true);
 $("closeMenu").onclick = $("shade").onclick = () => menu(false);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") menu(false); });
 
-function canLeave() {
+async function canLeave() {
   const session = getActiveSession();
+  if (session?.groupSaving && !await session.groupSaving) return false;
+  if (session !== getActiveSession()) return false;
   if (session?.saving || session?.harnessBusy || apiBusy || creating) { toast("请等待保存完成"); return false; }
   return !(session?.dirty || session?.connectionDirty || session?.webDirty || session?.harnessDirty || apiDirty) ||
     confirm("有未保存的更改。放弃这些更改并离开吗？");
@@ -43,7 +45,7 @@ function canLeave() {
 
 window.addEventListener("beforeunload", (e) => {
   const session = getActiveSession();
-  if (session?.dirty || session?.saving || session?.connectionDirty || session?.webDirty || session?.harnessDirty || apiDirty || creating) {
+  if (session?.dirty || session?.groupSaving || session?.saving || session?.connectionDirty || session?.webDirty || session?.harnessDirty || apiDirty || creating) {
     e.preventDefault();
     e.returnValue = "";
   }
@@ -437,7 +439,7 @@ function showTab(s, tab) {
 async function selectRole(id, force = false) {
   const cur = getActiveSession();
   if (!force && id === cur?.id && cur?.bot) return menu(false);
-  if (!force && !canLeave()) return;
+  if (!force && !await canLeave()) return;
   const s = navigate("role", id);
   try {
     const data = await botApi(s, "/state");
@@ -491,9 +493,9 @@ function paintConfig(api) {
   badge("apiBadge", ready.length ? ready.join(" · ") + " 已配置" : "尚未配置", ready.length ? "good" : "");
 }
 
-$("navApi").onclick = () => {
+$("navApi").onclick = async () => {
   if (getActiveSession()?.view === "api") return menu(false);
-  if (!canLeave()) return;
+  if (!await canLeave()) return;
   const s = navigate("api");
   rememberApi();
   initModels(s, (api) => {
@@ -581,7 +583,7 @@ $("create").oncancel = (e) => { if (creating) e.preventDefault(); };
 $("create").onclose = () => { $("newForm").reset(); syncPlatformFieldGroups($("newForm")); };
 
 onSubmit("newForm", async () => {
-  if (creating || !canLeave()) return;
+  if (creating || !await canLeave()) return;
   creating = true;
   $("newForm").inert = true;
   try {

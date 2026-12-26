@@ -1,7 +1,7 @@
 import { botApi, current, request, run } from "../api.js";
 import { $, button, feedback, first, formData, onSubmit, toast, validRoomId, validUserId } from "../dom.js";
 import { lastRoom, panelId, rememberRoom } from "../navigation.js";
-import { copyPage, crossPolicy, dirtyPages } from "./settings-draft.js";
+import { copyPage, crossPolicy, dirtyPages, saveGroupChanges } from "./settings-draft.js";
 import { initRoomRail } from "./room-rail.js";
 import { initTuning, MAX_INTERVAL } from "./tuning.js";
 
@@ -222,8 +222,10 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     }
   }
 
-  $("replySafety").onclick = () => {
+  $("replySafety").onclick = async () => {
     if (s.saved.live_reply) return setSafety(true);
+    if (s.groupSaving && !await s.groupSaving) return;
+    if (!current(s) || s.safetyStale || $("releaseSafety").open) return;
     const privateScope = s.saved.private_chat.enabled ? "私聊将按已保存的权限回复。"
       : s.bot.owner ? "仍允许管理员私聊。" : "私聊未开启。";
     $("releaseInfo").textContent = "「" + s.bot.name + "」将允许在已启用的 " + s.saved.enabled_groups.length
@@ -271,6 +273,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
 
   function updateDraft() {
     const dirty = dirtyPages(s.saved, s.state);
+    dirty.delete("rules");
     s.dirty = dirty.size > 0 || s.nameDirty;
     for (const button of s.tabs || []) {
       const page = panelId(button);
@@ -281,8 +284,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       error = crossPolicyError();
       feedback("policyMsg", error, error ? "err" : "");
       error ||= botPeersError();
-    } else if (s.tab === "rules") error = groupPolicyError();
-    else if (s.tab === "privateRules") error = privateChatError();
+    } else if (s.tab === "privateRules") error = privateChatError();
     else if (s.tab === "corpus") error = targetError();
     $("savebar").hidden = !dirty.has(s.tab);
     $("save").disabled = !!error || !!s.saving || !!s.uploading;
@@ -402,7 +404,8 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     if (enable) selected.add(id);
     else selected.delete(id);
     s.state.enabled_groups = [...selected];
-    updateDraft();
+    tuning.refreshStatus();
+    groupChanged();
     return true;
   }
 
@@ -427,19 +430,44 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     }
   }
 
-  const tuning = initTuning(s, {
-    changed() {
-      updateDraft();
-      rail.refreshMarkers();
-    },
-    savePolicy(edit) {
-      if (JSON.stringify(s.state.group_policies) !== JSON.stringify(s.saved.group_policies)) {
-        toast("请先保存或放弃单群参数修改，再应用全局设置");
-        return false;
-      }
-      return persist(edit);
-    },
-  });
+  function writeSettings(draft, rev) {
+    const payload = { ...draft };
+    if (!supportsPolicy) {
+      delete payload.reply_policy;
+      delete payload.group_policies;
+    }
+    return botApi(s, "/save", { rev, state: payload });
+  }
+
+  function groupChanged() {
+    updateDraft();
+    rail.refreshMarkers();
+    if (s.groupSaving) return;
+    s.groupSaving = saveGroupChanges(s, (draft, rev) => {
+      const error = groupPolicyError();
+      if (error) throw Error(error);
+      return writeSettings(draft, rev);
+    }).then(() => true, error => {
+      if (!current(s)) return false;
+      const message = "群聊自动保存失败，已恢复上次保存的设置。" + error.message;
+      s.rooms = new Map(Object.entries(s.groups));
+      rail.resetOrder();
+      tuning.resetUndo();
+      paintRules("rules");
+      tuning.refreshStatus(message, true);
+      if ($("roomPicker").open) {
+        rail.paintGroups();
+        feedback("groupMsg", message, "err");
+      } else toast(message);
+      return false;
+    }).finally(() => {
+      s.groupSaving = null;
+      const count = s.saved.enabled_groups.length;
+      if (current(s) && s.bot.enabled_group_count !== count) patchRole(s, { enabled_group_count: count });
+    });
+  }
+
+  const tuning = initTuning(s, { changed: groupChanged, savePolicy: persist });
   const rail = initRoomRail(s, {
     initialRoom: lastRoom(s.id),
     rememberRoom: id => rememberRoom(s.id, id),
@@ -675,23 +703,16 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     rail.paint();
     rail.selectRoom(id);
     $("roomPicker").close();
-    toast("已添加会话 " + id + "，保存后生效");
   });
 
   $("discard").onclick = () => {
     copyPage(s.state, s.saved, s.tab);
-    if (s.tab === "rules") {
-      s.rooms = new Map(Object.entries(s.groups));
-      feedback("groupMsg");
-      rail.resetOrder();
-      tuning.resetUndo();
-    }
     paintRules(s.tab);
     toast(s.tab === "memory" ? "已放弃补充人设的更改" : "已放弃当前栏目的更改");
   };
 
   $("save").onclick = () => {
-    if (s.dirty && !$("save").disabled) persist();
+    if (!$("savebar").hidden && !$("save").disabled) persist();
   };
 
   // 即时操作只提交已保存的状态和本次改动，不能顺带发布其他页的草稿。
@@ -706,25 +727,18 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     $("save").textContent = "保存中…";
     $("savebar").inert = $("roleActions").inert = true;
     await run(s, $("botView"), null, async () => {
+      if (s.groupSaving && !await s.groupSaving && !safetyOnly) return;
       const draft = structuredClone(s.saved);
       if (edit) edit(draft);
       else {
         copyPage(draft, s.state, page);
         if (page === "memory") draft.persona = draft.persona.trim();
       }
-      const payload = { ...draft };
-      if (!supportsPolicy) {
-        delete payload.reply_policy;
-        delete payload.group_policies;
-      }
-      const result = await botApi(s, "/save", { rev: s.rev, state: payload });
+      const result = await writeSettings(draft, s.rev);
       s.rev = result.rev;
       s.groups = result.groups;
       if (edit) edit(s.state);
-      else {
-        if (page === "rules") s.rooms = new Map(Object.entries(result.groups));
-        copyPage(s.state, draft, page);
-      }
+      else copyPage(s.state, draft, page);
       s.saved = draft;
       patchRole(s, {
         enabled_group_count: draft.enabled_groups.length,
@@ -739,7 +753,6 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
         rail.refreshMarkers();
         paintSuppression();
       } else {
-        if (page === "rules") feedback("groupMsg");
         paintRules(page);
         toast("设置已保存");
       }

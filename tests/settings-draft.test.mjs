@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { copyPage, dirtyPages } from "../relic/web/static/js/tabs/settings-draft.js";
+import { copyPage, dirtyPages, saveGroupChanges } from "../relic/web/static/js/tabs/settings-draft.js";
 
 const saved = {
   live_reply: false, persona: "a", enabled_groups: ["x"], group_policies: { x: { direct_reply_prob: 1 } },
@@ -42,4 +42,67 @@ test("discarding and saving keep updated global values, independent lists and mo
   assert.deepEqual(dirtyPages(latest, draft), new Set());
   draft.enabled_groups.push("new");
   assert.deepEqual(latest.enabled_groups, ["x"]);
+});
+
+test("group autosave coalesces edits across rooms without publishing other drafts", async () => {
+  const s = { rev: 7, state: structuredClone(saved), saved: structuredClone(saved) };
+  s.state.bot_peers.hourly_limit = NaN;
+  s.state.private_chat.enabled = true;
+  s.state.persona = "pending";
+  s.state.group_policies.x.direct_reply_prob = 0.5;
+  const writes = [];
+  let release;
+  const first = new Promise(resolve => { release = resolve; });
+  const done = saveGroupChanges(s, async (draft, rev) => {
+    writes.push({ draft, rev });
+    if (rev === 7) await first;
+    return { rev: rev + 1, groups: { x: "A", y: "B" } };
+  });
+  s.state.group_policies.x.direct_reply_prob = 0.8;
+  s.state.enabled_groups.push("y");
+  s.state.group_policies.y = { model_backend: "openai", model_id: "demo" };
+  assert.equal(writes.length, 1);
+  release();
+  await done;
+  assert.deepEqual(writes.map(w => w.rev), [7, 8]);
+  assert.deepEqual(writes[0].draft.group_policies, { x: { direct_reply_prob: 0.5 } });
+  assert.deepEqual(writes[0].draft.enabled_groups, ["x"]);
+  assert.deepEqual(s.saved, { ...saved, enabled_groups: ["x", "y"], group_policies: s.state.group_policies });
+  assert.deepEqual(dirtyPages(s.saved, s.state), new Set(["crossRules", "memory", "privateRules"]));
+  assert.equal(s.rev, 9);
+  assert.deepEqual(s.groups, { x: "A", y: "B" });
+});
+
+test("reverting a switch during an outstanding write restores the original server value", async () => {
+  const s = { rev: 1, state: structuredClone(saved), saved: structuredClone(saved) };
+  const writes = [];
+  const write = async (draft, rev) => {
+    writes.push(draft.enabled_groups);
+    return { rev: rev + 1, groups: {} };
+  };
+  s.state.enabled_groups = [];
+  const done = saveGroupChanges(s, write);
+  s.state.enabled_groups = ["x"];
+  await done;
+  await saveGroupChanges(s, write);
+  assert.deepEqual(writes, [[], ["x"]]);
+  assert.deepEqual(s.saved, saved);
+});
+
+test("a conflict rolls back only unconfirmed group edits and never retries authorization", async () => {
+  const s = { rev: 5, state: structuredClone(saved), saved: structuredClone(saved) };
+  s.state.persona = "unsaved";
+  s.state.group_policies.x = { hourly_direct_exempt: true };
+  const done = saveGroupChanges(s, async (_, rev) => {
+    if (rev === 5) return { rev: 6, groups: { x: "A" } };
+    throw Error("conflict");
+  });
+  s.state.enabled_groups.push("y");
+  await assert.rejects(done, /conflict/);
+  assert.equal(s.rev, 6);
+  assert.deepEqual(s.state.enabled_groups, ["x"]);
+  assert.equal(s.state.group_policies.x.hourly_direct_exempt, true);
+  assert.equal(s.state.persona, "unsaved");
+  assert.equal(s.saved.persona, "a");
+  await saveGroupChanges(s, () => assert.fail("unexpected retry"));
 });

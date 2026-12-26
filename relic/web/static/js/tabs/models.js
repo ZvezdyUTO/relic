@@ -220,7 +220,13 @@ function modelPicker(s, slot, changed, room = false) {
     if (api) {
       Object.assign(model, { value: slot.model, maxLength: 160, placeholder: "默认对话模型" });
       model.setAttribute("list", "apiModels");
-      model.oninput = () => { slot.model = model.value.trim(); changed(slot); };
+      const update = () => { slot.model = model.value.trim(); changed(slot); };
+      if (room) {
+        model.onchange = update;
+        model.onkeydown = event => {
+          if (event.key === "Enter" && !event.isComposing) model.blur();
+        };
+      } else model.oninput = update;
     } else {
       model.disabled = !slot.backend;
       model.onchange = () => {
