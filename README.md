@@ -62,6 +62,36 @@
 
 ---
 
+## 快速启动与常用命令
+
+人类快速启动：把 github 链接丢给你的 agent 让它帮你一键部署和导入语料。
+
+古法启动：
+
+需要 Linux 或 macOS、Python 3.11+（`./start` 会自动初始化 `.venv` 并安装依赖）：
+
+```bash
+# 启动 Web 控制台与所有启用角色（默认监听 http://127.0.0.1:18785）
+./start
+
+# 无头/远程服务器启动
+./start --no-open
+
+# 运行全量模块化单元测试与并发/安全回归套件
+./start test
+
+# 显式执行本地 SQLite Schema 与配置版本迁移检查
+./start migrate
+
+# 命令行全量导入大体积聊天记录
+./start import <bot_id> /path/to/chat.jsonl --speaker "user:12345678"
+
+# 提炼/刷新角色人物记忆档案
+./start profile <bot_id> --samples 480
+```
+
+---
+
 ## 架构方案
 
 ### 1. 总体架构与模块划分
@@ -116,27 +146,3 @@ Relic 不让模型自由续写人设台词，而是把「风格还原」转化�
 > 深入阅读：[架构总览](docs/architecture/overview.md) · [决策管线与可观测性](docs/architecture/pipeline-and-observability.md) · [运行时与并发](docs/architecture/runtime-and-concurrency.md) · [扩展与协议契约](docs/protocol/contracts.md)
 
 ---
-
-## 快速启动与常用命令
-
-需要 Linux 或 macOS、Python 3.11+（`./start` 会自动初始化 `.venv` 并安装依赖）：
-
-```bash
-# 启动 Web 控制台与所有启用角色（默认监听 http://127.0.0.1:18785）
-./start
-
-# 无头/远程服务器启动
-./start --no-open
-
-# 运行全量模块化单元测试与并发/安全回归套件
-./start test
-
-# 显式执行本地 SQLite Schema 与配置版本迁移检查
-./start migrate
-
-# 命令行全量导入大体积聊天记录
-./start import <bot_id> /path/to/chat.jsonl --speaker "user:12345678"
-
-# 提炼/刷新角色人物记忆档案
-./start profile <bot_id> --samples 480
-```
