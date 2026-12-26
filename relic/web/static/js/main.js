@@ -198,12 +198,36 @@ async function overview(preferredId) {
   }
 }
 
+function initPlatformMenu(s) {
+  const panel = $("nap"), trigger = $("monitorNapToggle");
+  if (!("popover" in panel)) return;
+  panel.popover = "auto";
+  const position = () => {
+    const rect = trigger.getBoundingClientRect();
+    panel.style.setProperty("--nap-center", (rect.left + rect.width / 2) + "px");
+    panel.style.setProperty("--nap-top", (rect.bottom + 10) + "px");
+  };
+  const observer = new ResizeObserver(position);
+  const stop = () => {
+    observer.disconnect();
+    window.removeEventListener("resize", position);
+  };
+  panel.addEventListener("beforetoggle", event => {
+    if (event.newState === "closed") return stop();
+    position();
+    observer.observe(trigger);
+    observer.observe(trigger.closest("header"));
+    window.addEventListener("resize", position);
+  });
+  s.controller.signal.addEventListener("abort", stop, { once: true });
+}
+
 function initPlatformBar(s) {
   const isWebhook = s.bot.platform === "generic_webhook";
   $("monitorNapToggle").title = "";
   $("monitorNapToggle").querySelector(".track-check").textContent = "待检查";
   $("platformLabel").textContent = isWebhook ? "Webhook 通道" : "NapCat";
-  $("webToggle").hidden = isWebhook;
+  $("webForm").hidden = isWebhook;
   $("restartNap").hidden = isWebhook;
   $("webhookEndpointHint").hidden = !isWebhook;
   if (isWebhook) {
@@ -222,10 +246,6 @@ function initPlatformBar(s) {
   fillWeb();
 
   $("discardWeb").onclick = () => { fillWeb(); feedback("webMsg"); };
-  $("webToggle").onclick = () => {
-    $("webForm").hidden = !$("webForm").hidden;
-    $("webToggle").setAttribute("aria-expanded", !$("webForm").hidden);
-  };
   $("webForm").oninput = () => {
     s.webDirty = true;
     $("webForm").elements.webui_token.disabled = $("clearWeb").checked;
@@ -250,7 +270,7 @@ function initPlatformBar(s) {
     feedback("webMsg", "WebUI 配置已保存。", "good");
     refreshNap(s);
   }));
-  if ("popover" in $("nap")) $("nap").popover = "auto";
+  initPlatformMenu(s);
   $("restartNap").onclick = () => restartNap(s);
   $("refreshQr").onclick = () => refreshNap(s, "refresh-qr");
   refreshNap(s);
@@ -313,7 +333,8 @@ function showNap(s, data) {
   img.hidden = login.hidden || !/^data:image\/(?:svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(uri);
   if (img.hidden) img.removeAttribute("src");
   else if (img.getAttribute("src") !== uri) img.src = uri;
-  $("qrTitle").textContent = img.hidden ? "暂未获取到二维码，请检查 WebUI 配置" : "扫码登录 QQ";
+  $("qrTitle").textContent = img.hidden ? "暂未获取到二维码" : "扫码登录 QQ";
+  $("qrHint").textContent = img.hidden ? "请刷新二维码或检查下方 WebUI 设置。" : "请用手机 QQ 扫码并确认，请勿转发二维码。";
   feedback("napError", [data.login_error, ...(data.errors || [])].filter(Boolean).join(" · "), "err");
   const accounts = login.hidden ? [] : data.quick_accounts || [];
   if (JSON.stringify(accounts) !== s.quickKey) {

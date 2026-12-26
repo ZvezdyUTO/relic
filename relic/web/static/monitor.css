@@ -45,13 +45,26 @@ main:has(#botView:not([hidden])) #identity span { overflow:hidden; text-overflow
   main:has(#webhookEndpointHint:not([hidden])) #monitorNapToggle .track-hook { display:inline; }
   main:has(#napState.good) #monitorNapToggle .dot { background:var(--mint); box-shadow:0 0 8px #5eead455; }
   main:has(#napState.warn) #monitorNapToggle .dot { background:var(--gold); }
-  #nap[popover],#monitorMore {
+  #monitorMore {
     width:min(830px,100% - 28px); max-height:88dvh; padding:20px; border:1px solid var(--edge);
     background:var(--card); color:var(--ink); border-radius:14px; box-shadow:0 20px 68px #0008;
   }
-  #nap[popover] .track-close { display:inline-flex; position:absolute; right:8px; top:19px; padding:5px; }
-  #nap[popover] .platform-bar { padding-right:22px; }
-  #nap[popover]::backdrop,#monitorMore::backdrop { background:#060a1099; }
+  #monitorMore::backdrop { background:#060a1099; }
+  #nap[popover] {
+    --menu-width:min(380px, 100vw - 24px);
+    position:fixed; inset:var(--nap-top) auto auto clamp(12px, var(--nap-center) - var(--menu-width) / 2, 100% - var(--menu-width) - 12px);
+    width:var(--menu-width); max-height:calc(100dvh - var(--nap-top) - 12px); margin:0;
+    overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+    border:1px solid var(--edge); background:var(--card); color:var(--ink);
+    box-shadow:0 16px 48px #0008, 0 3px 10px #0004;
+  }
+  #nap[popover] .track-close { display:inline-flex; }
+  main:has(#nap:popover-open) #monitorNapToggle { color:var(--ink); }
+  main:has(#nap:popover-open) #monitorNapToggle .i { transform:rotate(180deg); }
+  @media (prefers-reduced-motion:no-preference) {
+    #nap:popover-open { animation:nap-open .14s ease-out; }
+    @keyframes nap-open { from { opacity:0; transform:translateY(-5px); } }
+  }
 }
 #monitorMore .metrics-grid { margin-block:16px; }
 #monitorMore .actions { border-top:1px solid var(--line); padding-top:14px; }
@@ -163,7 +176,7 @@ main:has(#savebar:not([hidden])) .workspace { padding-bottom:108px; }
   main:has(#botView:not([hidden])) .bar { flex-wrap:wrap; }
   main:has(#botView:not([hidden])) #roleActions { gap:5px; }
   main:has(#nap[popover]) #monitorNapToggle { font-size:12px; padding:0 8px 0 0; }
-  #roleActions #monitorNapToggle .i,#policyStatus summary .tag:last-child { display:none; }
+  #policyStatus summary .tag:last-child { display:none; }
   main:has(#botView:not([hidden])) #toggleBot { padding-inline:8px; }
   #monitor { grid-template-columns:minmax(0,1fr); height:auto; }
   #monitor .track-feed { height:clamp(365px,55dvh,535px); }
@@ -172,10 +185,8 @@ main:has(#savebar:not([hidden])) .workspace { padding-bottom:108px; }
   #monitorMore .metrics-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   #monitorMore .stat { padding:10px; }
   #monitorMore .stat b { font-size:15px; }
-  #nap[popover] .platform-bar { padding-right:0; }
-  #nap[popover] .platform-status { padding-right:24px; }
 }
 @media (max-width:370px) {
-  main #roleActions #monitorNapToggle :is(.track-online,.track-check) { display:none; }
+  main #roleActions #monitorNapToggle .track-nap { display:none; }
   main:has(#botView:not([hidden])) #toggleBot { padding-inline:5px; }
 }

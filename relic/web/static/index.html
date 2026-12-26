@@ -116,30 +116,38 @@
         </div>
       </dialog>
       <section class="card" id="nap" aria-label="平台连接状态">
-        <button type="button" class="bare track-close" popovertarget="nap" popovertargetaction="hide" aria-label="关闭平台连接状态"><svg class="i"><use href="#x"/></svg></button>
         <div class="row platform-bar">
           <div class="flex platform-status"><strong id="platformLabel">NapCat</strong><span id="napState" class="tag">正在检查…</span></div>
-          <div class="actions">
-            <button id="webToggle" class="thin" aria-expanded="false" aria-controls="webForm"><svg class="i"><use href="#sliders"/></svg>WebUI 设置</button>
-            <button id="restartNap" class="thin danger" hidden><svg class="i"><use href="#power"/></svg>重启 NapCat</button>
-          </div>
+          <button type="button" class="bare track-close" popovertarget="nap" popovertargetaction="hide" aria-label="关闭平台连接状态"><svg class="i"><use href="#x"/></svg></button>
         </div>
         <div id="webhookEndpointHint" class="sep sub" hidden></div>
-        <div id="napLogin" class="flex sep" hidden>
-          <img id="qr" alt="NapCat 登录二维码" hidden>
-          <div class="grow stack"><div><h3 id="qrTitle"></h3><p class="sub">用角色对应的手机 QQ 扫码并确认，请勿转发二维码。</p></div>
-            <div class="actions"><button class="primary" id="refreshQr">刷新二维码</button></div>
-            <div id="quickLogins" class="actions"></div>
+        <div id="napLogin" class="sep" hidden>
+          <div class="flex nap-scan">
+            <img id="qr" alt="NapCat 登录二维码" hidden>
+            <div class="grow">
+              <h3 id="qrTitle"></h3>
+              <p class="sub" id="qrHint">请用手机 QQ 扫码并确认，请勿转发二维码。</p>
+              <button type="button" class="thin" id="refreshQr"><svg class="i"><use href="#sync"/></svg>刷新二维码</button>
+            </div>
           </div>
+          <div id="quickLogins" class="actions"></div>
         </div>
         <p class="notice err" role="status" id="napError"></p>
         <form class="stack sep" autocomplete="off" id="webForm" hidden>
-          <div class="pair">
-            <label class="field">NapCat WebUI 地址<input name="webui_url" maxlength="300" placeholder="http://127.0.0.1:6099"></label>
-            <label class="field">WebUI Token<input name="webui_token" type="password" maxlength="256" autocomplete="off" placeholder="留空保留已保存的令牌"></label>
+          <div class="row">
+            <h3 class="flex"><svg class="i"><use href="#sliders"/></svg>WebUI 设置</h3>
+            <button type="button" id="discardWeb" class="bare">重置</button>
           </div>
-          <div class="actions"><button class="primary">保存 WebUI 配置</button><button type="button" id="discardWeb" class="bare">重置</button><label class="check"><input type="checkbox" id="clearWeb">清空 WebUI Token</label><small>清空地址会同步删除令牌。</small></div>
+          <label class="field">WebUI 地址<input name="webui_url" maxlength="300" placeholder="http://127.0.0.1:6099"></label>
+          <div class="field">
+            <div class="row"><label for="napToken">WebUI Token</label><label class="check"><input type="checkbox" id="clearWeb">清空令牌</label></div>
+            <input id="napToken" name="webui_token" type="password" maxlength="256" autocomplete="off" placeholder="留空保留已保存的令牌">
+          </div>
           <p id="webMsg" class="notice" role="status"></p>
+          <div class="row nap-actions">
+            <button type="button" id="restartNap" class="bare danger" hidden><svg class="i"><use href="#power"/></svg>重启 NapCat</button>
+            <button class="primary">保存设置</button>
+          </div>
         </form>
       </section>
 
