@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -12,6 +13,10 @@ from typing import Any, Callable
 
 from relic.domain.models import PersonaProfile
 from relic.storage.sqlite import SQLitePool
+
+
+class PersonaConflict(RuntimeError):
+    """A manual edit was based on an outdated profile."""
 
 
 class PersonaRepo:
@@ -22,11 +27,15 @@ class PersonaRepo:
 
     def get_profile(self) -> PersonaProfile:
         with self.pool.connect() as db:
-            row = db.execute(
-                """SELECT summary, traits, style, interests, catchphrases,
-                          sample_count, corpus_total, model, updated_at
-                   FROM persona_memory WHERE id=1"""
-            ).fetchone()
+            return self._read_profile(db)
+
+    @staticmethod
+    def _read_profile(db: sqlite3.Connection) -> PersonaProfile:
+        row = db.execute(
+            """SELECT summary, traits, style, interests, catchphrases,
+                      sample_count, corpus_total, model, updated_at
+               FROM persona_memory WHERE id=1"""
+        ).fetchone()
         if not row:
             return PersonaProfile()
         return PersonaProfile(
@@ -97,6 +106,7 @@ class PersonaRepo:
         corpus_total: int = 0,
         model: str = "",
         should_save: Callable[[], bool] | None = None,
+        original: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         clean_summary = str(summary or "").strip()[:1600]
         clean_style = str(style or "").strip()[:600]
@@ -111,6 +121,13 @@ class PersonaRepo:
                 db.execute("BEGIN IMMEDIATE")
                 if should_save is not None and not should_save():
                     return self.get_dict()
+                if original is not None:
+                    # Timestamps have one-second resolution. Compare the entire snapshot under the write lock.
+                    current = self._read_profile(db)
+                    if current.to_dict() != original:
+                        raise PersonaConflict("人物记忆已更新，请刷新后重试")
+                    sample_count, corpus_total = current.sample_count, current.corpus_total
+                    clean_model = current.model
                 db.execute(
                     """INSERT INTO persona_memory(
                          id, summary, traits, style, interests, catchphrases,

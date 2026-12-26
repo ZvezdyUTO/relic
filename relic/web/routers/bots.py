@@ -101,6 +101,26 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
                 )
         return {"bot_id": bot_id_saved}
 
+    @router.put("/api/bots/{bot_id}/name")
+    async def rename_bot(bot_id: str, request: Request) -> dict[str, str]:
+        bid = bot_id.strip().lower()
+        body = await read_json_bounded(request)
+        raw = body.get("name")
+        name = raw.strip() if isinstance(raw, str) else ""
+        if not 1 <= len(name) <= 40 or any(ord(c) < 32 or "\ud800" <= c <= "\udfff" for c in name):
+            raise HTTPException(400, "角色名称须为 1–40 字的单行文本")
+        async with ctx.manager.lock_for(bid):
+            entry = await asyncio.to_thread(ctx.reg.get, bid)
+            if not entry:
+                raise HTTPException(404, "角色不存在")
+            if entry["name"] != body.get("original"):
+                raise HTTPException(409, "角色名称已变更，请刷新后重试")
+            await asyncio.to_thread(ctx.reg.update_identity, bid, "", name)
+            rt = ctx.manager.runtimes.get(bid)
+            if rt is not None:
+                rt.bot.name = rt.eng.name = name
+        return {"name": name}
+
     @router.post("/api/bots/{bot_id}/switch")
     async def switch_bot(bot_id: str, request: Request) -> dict[str, Any]:
         body = await read_json_bounded(request)

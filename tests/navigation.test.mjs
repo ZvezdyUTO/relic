@@ -13,7 +13,7 @@ function storage() {
 }
 
 const bots = [{ bot_id: "alpha" }, { bot_id: "api" }];
-const tabs = ["monitor", "rules", "memory", "stickers", "sandbox"];
+const tabs = ["monitor", "rules", "privateRules", "crossRules", "memory", "corpus", "stickers", "sandbox"];
 beforeEach(() => {
   globalThis.window = { sessionStorage: storage(), localStorage: storage() };
 });
@@ -56,4 +56,11 @@ test("unknown roles, unknown tabs and disabled browser storage fall back safely"
   rememberRoom("alpha", "12345");
   assert.equal(lastRoom("alpha"), undefined);
   assert.equal(lastTab("alpha", tabs), "monitor");
+});
+
+test("all five settings pages restore their own tab after a reload", () => {
+  for (const page of ["rules", "privateRules", "crossRules", "memory", "corpus"]) {
+    rememberTab("alpha", page);
+    assert.equal(lastTab("alpha", tabs), page);
+  }
 });

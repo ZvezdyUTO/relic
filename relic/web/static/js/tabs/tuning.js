@@ -52,19 +52,17 @@ function putGroup(state, id, overrides) {
 }
 
 // 仅记录被覆盖的字段，回退时不触碰白名单、回复开关或其他设置。
-function globalEdit(state, key, value, clearAll) {
-  const previous = key && base(state, key);
-  const removed = [];
-  for (const [id, overrides] of Object.entries(state.group_policies)) {
-    const fields = Object.entries(overrides).filter(([name]) => clearAll || name === key);
-    if (fields.length) removed.push([id, Object.fromEntries(fields)]);
-  }
+function globalEdit(state, key, value) {
+  const previous = base(state, key);
+  const removed = Object.entries(state.group_policies)
+    .filter(([, overrides]) => Object.hasOwn(overrides, key))
+    .map(([id, overrides]) => [id, overrides[key]]);
   return (target, undo = false) => {
-    if (key) (key === INTERVAL ? target : target.reply_policy)[key] = structuredClone(undo ? previous : value);
-    for (const [id, fields] of removed) {
+    (key === INTERVAL ? target : target.reply_policy)[key] = structuredClone(undo ? previous : value);
+    for (const [id, original] of removed) {
       const next = { ...group(target, id) };
-      if (undo) Object.assign(next, structuredClone(fields));
-      else for (const name of Object.keys(fields)) delete next[name];
+      if (undo) next[key] = structuredClone(original);
+      else delete next[key];
       putGroup(target, id, next);
     }
   };
@@ -79,11 +77,11 @@ export function initTuning(s, { changed, savePolicy }) {
   locate.hidden = true;
   const feedback = node("span", "", "tc-status");
   feedback.setAttribute("role", "status");
-  const clear = button("", () => room ? changeGroup({}, "本群已恢复全局设置") : confirmGlobal(), "bare");
   const revert = button("回退", undoChange, "thin");
   const dialog = node("dialog", null, "tc-dialog");
   dialog.setAttribute("aria-labelledby", "tc-question");
-  footer.append(locate, feedback, clear, revert);
+  feedback.hidden = revert.hidden = true;
+  footer.append(locate, feedback, revert);
   const models = node("div", null, "tc-models");
   root.replaceChildren(cards, models, footer, dialog);
   s.controller.signal.addEventListener("abort", () => dialog.close(), { once: true });
@@ -94,7 +92,6 @@ export function initTuning(s, { changed, savePolicy }) {
   const global = key => base(s.state, key);
   const own = () => group(s.state, room);
   const effective = key => room ? own()[key] ?? global(key) : global(key);
-  const count = () => s.rooms.size;
 
   function resetUndo() {
     undo = null;
@@ -116,32 +113,21 @@ export function initTuning(s, { changed, savePolicy }) {
       undo = { room, rev: s.rev, previous: own() };
       putGroup(s.state, room, next);
       changed();
-      clear.hidden = revert.hidden = false;
+      revert.hidden = false;
       refreshStatus();
     });
-    const custom = Object.keys(own()).length;
-    clear.hidden = room ? !custom : !Object.keys(s.state.group_policies).length;
-    clear.textContent = room ? "恢复本群全部设置" : "统一所有参数";
     revert.hidden = !undo || undo.room !== room || undo.rev !== s.rev;
     refreshStatus(message, invalid);
   }
 
   function refreshStatus(message = "", invalid = false) {
-    feedback.classList.toggle("tc-error", invalid);
-    feedback.classList.toggle("tc-done", !!message && !invalid);
-    if (message) {
-      feedback.textContent = !s.saved.live_reply ? message + " · 保险已开启，全部静默" : message;
-    } else if (s.safetyStale) {
-      feedback.textContent = "其他页面修改了全局保险，请刷新后继续操作。";
-    } else if (!s.saved.live_reply) {
-      feedback.replaceChildren(icon("shield"), "保险已开启，所有群和私聊均不回复。群开关和参数在解除后生效。");
-    } else if (room) {
-      feedback.replaceChildren(node("span", "开启回复", "tc-allow"), node("span", "禁止回复", "tc-block"));
-      const custom = Object.keys(own()).length;
-      if (custom) feedback.append(node("span", custom + " 项单独设置", "tc-custom"));
-    } else {
-      feedback.textContent = "确认修改后，全部 " + count() + " 个群将同步该项参数，回复开关保持不变。";
+    if (s.safetyStale) {
+      message = "其他页面修改了全局保险，请刷新后继续操作。";
+      invalid = true;
     }
+    feedback.classList.toggle("tc-error", invalid);
+    feedback.textContent = message;
+    feedback.hidden = !message;
   }
 
   function changeGroup(next, message) {
@@ -159,51 +145,27 @@ export function initTuning(s, { changed, savePolicy }) {
       changed();
     } else if (!await savePolicy(state => last.apply(state, true)) || s.controller.signal.aborted) return;
     resetUndo();
-    paint(room, "已回退上次修改");
+    paint(room);
   }
 
   function confirmGlobal(key, value) {
-    const overrides = Object.values(s.state.group_policies);
-    const affected = overrides.filter(ov => !key || Object.hasOwn(ov, key)).length;
-    const heading = node("h2", key ? "是否确认修改全局设置？" : "是否确认统一所有参数？");
+    const heading = node("h2", "是否确认修改全局设置？");
     heading.id = "tc-question";
-    dialog.replaceChildren(heading);
-    if (key) {
-      const diff = node("div", null, "tc-diff");
-      diff.append(node("strong", labels.get(key)), node("span", display(key, global(key))),
-        node("span", "→"), node("b", display(key, value)));
-      dialog.append(diff);
-    }
-    const detail = node("p");
-    const all = node("input");
-    all.type = "checkbox";
-    const describe = () => {
-      const total = all.checked || !key;
-      detail.textContent = "全部 " + count() + " 个群将" + (total ? "使用全局参数" : "采用此值") + "。"
-        + (total || affected ? "将覆盖 " + (total ? overrides.length : affected) + " 个群的单独设置。" : "")
-        + (total && overrides.some(ov => ov.model_backend || ov.model_id || ov.model_effort) ? "也会清除各群的模型覆盖。" : "")
-        + "各群的回复开关保持不变。";
-    };
-    describe();
-    dialog.append(detail);
-    if (key && overrides.some(ov => Object.keys(ov).some(name => name !== key))) {
-      const option = node("label", null, "check");
-      option.append(all, "同时用全局值覆盖其他单独设置");
-      all.onchange = describe;
-      dialog.append(option);
-    }
+    const diff = node("div", null, "tc-diff");
+    diff.append(node("strong", labels.get(key)), node("span", display(key, global(key))),
+      node("span", "→"), node("b", display(key, value)));
     const actions = node("div", null, "actions");
     const cancel = button("回退", () => dialog.close());
     cancel.autofocus = true;
-    const confirm = button("确认并应用到全部群聊", async () => {
-      const apply = globalEdit(s.state, key, value, !key || all.checked);
+    const confirm = button("应用到全部群聊", async () => {
+      const apply = globalEdit(s.state, key, value);
       dialog.close();
       if (!await savePolicy(state => apply(state)) || s.controller.signal.aborted) return;
       undo = { room: "", rev: s.rev, apply };
-      paint(room, (labels.get(key) || "全部参数") + "已同步到全部群聊");
+      paint(room, labels.get(key) + "已同步到全部群聊");
     }, "primary");
     actions.append(cancel, confirm);
-    dialog.append(actions);
+    dialog.replaceChildren(heading, diff, actions);
     dialog.showModal();
   }
 

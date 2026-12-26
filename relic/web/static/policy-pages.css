@@ -1,0 +1,37 @@
+/* Keep workspace navigation on one horizontally scrollable line. */
+.role-nav .tabs { min-width:0; gap:clamp(16px,1.8vw,30px); scrollbar-width:thin; }
+.role-nav .tabs button { position:relative; }
+.role-nav .tabs button.has-draft::after {
+  content:""; position:absolute; top:8px; right:0; width:5px; height:5px;
+  background:var(--gold); border-radius:50%;
+}
+:is(#crossRules,#privateRules) { container-type:inline-size; }
+#crossRules :is(.cols,.stack) { gap:14px; }
+:is(#crossRules,#privateRules) .card { padding:clamp(16px,2cqi,24px); background:var(--card); border-color:var(--line); }
+:is(#crossRules,#privateRules) .card > :first-child:has(h2),#crossRules .card > h2 {
+  padding-bottom:14px; border-bottom:1px solid var(--line);
+}
+:is(#crossRules,#privateRules) h2 { font-size:16px; gap:8px; }
+:is(#crossRules,#privateRules) h2 .i { width:18px; height:18px; color:var(--mint); }
+:is(#crossRules,#privateRules) :is(.sub,small) { font-size:12.5px; line-height:1.6; }
+:is(#crossRules,#privateRules) :is(input[type=number],select) { font:14px var(--mono); }
+:is(#crossRules,#privateRules) :is(.tags,.chip) { min-width:0; overflow-wrap:anywhere; }
+:is(#crossRules,#privateRules) .tags { max-height:144px; overflow:auto; }
+:is(#crossRules,#privateRules) .chip { font:12px var(--mono); }
+:is(#crossRules,#privateRules) .chip:hover { color:var(--red); }
+#crossRules .limit-row { border-block:1px solid var(--line); padding-block:16px; }
+#crossRules .limit-value { display:flex; align-items:center; gap:8px; color:var(--muted); flex:none; font-size:13px; }
+#crossRules .limit-value input { width:98px; text-align:right; color:var(--ink); }
+#crossRules .check small,#crossRules .limit-row small { display:block; margin-top:4px; }
+#crossRules #mentionSuppressFields { grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+#crossRules .pair { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+#crossRules .time { margin-top:8px; }
+#privateRules .num { font:12px var(--mono); color:var(--muted); }
+@container (max-width:750px) {
+  #crossRules .cols { grid-template-columns:minmax(0,1fr); }
+}
+@container (max-width:390px) {
+  #crossRules #mentionSuppressFields { font-size:12px; gap:6px; }
+  #crossRules #mentionSuppressFields input { padding-inline:6px; }
+  #crossRules .limit-value input { width:76px; }
+}

@@ -50,6 +50,8 @@
 - **路由、会话控制与全局模型 SSE**：`GET /api/models/state`（兼容 `GET /api/harness`）返回所有已启用 Harness 健康态、路由链熔断状态与持久会话实时列表；`GET /api/models/stream` 通过 `ModelMonitorBus` 推送首帧 `snapshot`、增量状态事件（Harness 联机、会话动作态、熔断变更）与周期 `heartbeat`。熔断按额度池全局共享，可经 `POST /api/models/quota/reset` 手动解除；单会话支持经 `POST /api/models/sessions/cancel`（发 `session/cancel` 中断当前轮）与 `/close`（回收句柄）精细控制。
 - **本机 NapCat 实例重启**：`POST /api/bots/{bot_id}/napcat/restart` 仅允许对本机回环地址的 `onebot_v11` 角色生效，在 `per-bot` 锁内按 `--user-data-dir` 精准清理该角色隔离实例进程并以净化环境变量重新拉起，绝不波及其他角色。
 - **乐观锁冲突**：角色设置更新接口校验 `rev`，版本不匹配时拒绝写入并返回 HTTP 409，调用方须重新拉取后重试。
+- **角色改名**：人物记忆页通过 `PUT /api/bots/{bot_id}/name` 提交新名称 `name` 和原名 `original`。原名不匹配返回 HTTP 409。成功后更新运行中的点名识别，不重连平台，不修改账号、凭据或规则草稿。
+- **人物记忆编辑**：`PUT /api/bots/{bot_id}/persona-memory` 新建或编辑当前角色的结构化画像。请求须同时提供五项编辑内容和读取时的完整画像 `original`，首次新建也要提供原始空画像。数据库写事务内对比全部原始字段，防止同秒更新被覆盖。原始画像已变更或该角色正在提炼时返回 HTTP 409，客户端应保留草稿。手工编辑保留上次提炼的来源信息，不修改语料和角色设置版本。
 - **SSE 实时流**：`/api/bots/{bot_id}/stream` 通过 `BotLiveBus` 推送 JSON 事件帧与周期心跳。订阅队列满时丢弃最旧事件（有损实时通知）。普通暂停与重启复用已有 `BotLiveBus`，不关闭旧连接；删除角色调用 `obs_hub.remove()` 投递 `None` 哨兵关闭订阅；`stop_all()` 当前不显式关闭所有 bus。
 - **待打包与批次事件**。SSE 的 `pending` 帧携带顶层 `pending_rooms` 全量快照，客户端收到后整体替换，按 `trigger_at` 的 Unix 秒时间戳倒计时，重连后以 `snapshot.runtime` 为准。`events?kind=batch` 可按 `trace_id` 关联同一轮决策。批次事件与入站事件都不能当成发送结果。
 - **进度与完成记录**：`stage`、`stage_clear` 的 `trace_id` 和阶段数据位于帧顶层。按角色与追踪编号更新活动任务，重连时以 `snapshot` 的 `runtime.active_workers` 为准。`stage_clear` 仅表示任务退出活动列表，可能早于终态写入。收到 `trace` 或事件通知后，通过该角色的 `/traces/{trace_id}` 读取完整记录，不能从清除事件推断发送成功。

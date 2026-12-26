@@ -1,6 +1,7 @@
 import { botApi, current, request, run } from "../api.js";
-import { $, button, feedback, formData, onSubmit, toast, validRoomId, validUserId } from "../dom.js";
-import { lastRoom, rememberRoom } from "../navigation.js";
+import { $, button, feedback, first, formData, onSubmit, toast, validRoomId, validUserId } from "../dom.js";
+import { lastRoom, panelId, rememberRoom } from "../navigation.js";
+import { copyPage, crossPolicy, dirtyPages } from "./settings-draft.js";
 import { initRoomRail } from "./room-rail.js";
 import { initTuning, MAX_INTERVAL } from "./tuning.js";
 
@@ -113,10 +114,13 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   ensurePolicy(s.saved);
   ensurePrivateChat(s.saved);
   ensureBotPeers(s.saved);
+  s.state = structuredClone(s.saved);
+  s.nameDirty = false;
   const platform = () => s.bot.platform || "onebot_v11";
 
-  function policyError() {
-    const pol = ensurePolicy(s.state);
+  function groupPolicyError() {
+    const pol = s.state.reply_policy;
+    if (!validInterval(s.state.proactive_interval)) return `请输入 0 或 30–${MAX_INTERVAL} 的整数秒数`;
     if (pol.rate_limit_notice.length > 200) return "限流提示不能超过 200 字";
     const [bMin, bMax] = pol.bubble_range;
     if (!Number.isInteger(bMin) || !Number.isInteger(bMax) || bMin < 1 || bMax > 8 || bMin > bMax) {
@@ -131,21 +135,10 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     const limits = [
       [pol.hourly_chat_turns, 1000, "单群每小时回复轮数"],
       [pol.hourly_proactive_turns, 1000, "单群每小时主动插话轮数"],
-      [pol.hourly_global_turns, 5000, "全角色每小时回复轮数"],
       [pol.hourly_chat_bubbles, 3000, "单群每小时消息条数"],
     ];
     for (const [val, hi, label] of limits) {
       if (!Number.isInteger(val) || val < 0 || val > hi) return `${label}需为 0–${hi} 的整数`;
-    }
-    if (!Number.isInteger(pol.mention_suppress_window_min) || pol.mention_suppress_window_min < 5 || pol.mention_suppress_window_min > 360) {
-      return "动态抑频统计窗口需为 5–360 分钟";
-    }
-    if (!Number.isInteger(pol.mention_suppress_threshold) || pol.mention_suppress_threshold < 1 || pol.mention_suppress_threshold > 50) {
-      return "动态抑频触发阈值需为 1–50 次";
-    }
-    const str = Number(pol.mention_suppress_strength);
-    if (!Number.isFinite(str) || str < 0.1 || str > 3.0) {
-      return "动态抑频强度需在 0.1–3.0 之间";
     }
     for (const [gid, ov] of Object.entries(s.state.group_policies || {})) {
       if (ov.rate_limit_notice?.length > 200) return `群 ${gid} 限流提示不能超过 200 字`;
@@ -174,6 +167,24 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
           return `群 ${gid} ${lbl}需为 0–${hi} 的整数`;
         }
       }
+    }
+    return "";
+  }
+
+  function crossPolicyError() {
+    const pol = s.state.reply_policy;
+    if (!Number.isInteger(pol.hourly_global_turns) || pol.hourly_global_turns < 0 || pol.hourly_global_turns > 5000) {
+      return "所有群合计回复上限需为 0–5000 的整数";
+    }
+    if (!Number.isInteger(pol.mention_suppress_window_min) || pol.mention_suppress_window_min < 5 || pol.mention_suppress_window_min > 360) {
+      return "动态抑频统计窗口需为 5–360 分钟";
+    }
+    if (!Number.isInteger(pol.mention_suppress_threshold) || pol.mention_suppress_threshold < 1 || pol.mention_suppress_threshold > 50) {
+      return "动态抑频触发阈值需为 1–50 次";
+    }
+    const str = Number(pol.mention_suppress_strength);
+    if (!Number.isFinite(str) || str < 0.1 || str > 3.0) {
+      return "动态抑频强度需在 0.1–3.0 之间";
     }
     return "";
   }
@@ -235,7 +246,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   }
 
   function privateChatError() {
-    const { whitelist } = ensurePrivateChat(s.state);
+    const { whitelist } = s.state.private_chat;
     if (whitelist.length > 500) return "私聊白名单最多添加 500 个账号";
     if (whitelist.some((id) => !validUserId(id, platform()))) {
       return platform() === "onebot_v11" ? "私聊白名单 QQ 号应为 5–15 位数字，首位不能为 0" : "私聊白名单账号 ID 格式无效";
@@ -244,7 +255,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   }
 
   function botPeersError() {
-    const bp = ensureBotPeers(s.state);
+    const bp = s.state.bot_peers;
     if (bp.accounts.length > 100) return "标注的机器人账号最多添加 100 个";
     if (bp.accounts.some((id) => !validUserId(id, platform()))) {
       return platform() === "onebot_v11" ? "机器人 QQ 号应为 5–15 位数字，首位不能为 0" : "机器人账号 ID 格式无效";
@@ -259,16 +270,25 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   }
 
   function updateDraft() {
-    const pace = s.state.proactive_interval;
-    const polErr = policyError();
-    const error = targetError() || privateChatError() || botPeersError() || polErr || (validInterval(pace)
-      ? "" : `请输入 0 或 30–${MAX_INTERVAL} 的整数秒数`);
-    feedback("policyMsg", polErr, polErr ? "err" : "");
-    s.dirty = JSON.stringify(s.saved) !== JSON.stringify(s.state);
-    $("savebar").hidden = !s.dirty;
+    const dirty = dirtyPages(s.saved, s.state);
+    s.dirty = dirty.size > 0 || s.nameDirty;
+    for (const button of s.tabs || []) {
+      const page = panelId(button);
+      button.classList.toggle("has-draft", dirty.has(page) || (page === "memory" && s.nameDirty));
+    }
+    let error = "";
+    if (s.tab === "crossRules") {
+      error = crossPolicyError();
+      feedback("policyMsg", error, error ? "err" : "");
+      error ||= botPeersError();
+    } else if (s.tab === "rules") error = groupPolicyError();
+    else if (s.tab === "privateRules") error = privateChatError();
+    else if (s.tab === "corpus") error = targetError();
+    $("savebar").hidden = !dirty.has(s.tab);
     $("save").disabled = !!error || !!s.saving || !!s.uploading;
     $("discard").disabled = !!s.uploading;
-    $("saveHint").textContent = error || (s.uploading ? "正在上传表情包…" : "保存后应用到 " + s.bot.name);
+    const hint = s.tab === "memory" ? "仅保存补充人设" : "仅保存当前栏目";
+    $("saveHint").textContent = error || (s.uploading ? "正在上传表情包…" : hint + " · " + s.bot.name);
     $("groupCount").textContent = "已启用 " + s.state.enabled_groups.length + " / " + s.rooms.size;
     $("personaLength").textContent = s.state.persona.length + " / 600";
     chatHint(s);
@@ -276,7 +296,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   s.updateDraft = updateDraft;
 
   function paintPrivateChat() {
-    const pc = ensurePrivateChat(s.state);
+    const pc = s.state.private_chat;
     const error = privateChatError();
     $("privateChatEnabled").checked = pc.enabled;
     $("privateWhitelistCount").textContent = pc.whitelist.length ? pc.whitelist.length + " / 500" : "不限";
@@ -323,7 +343,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   };
 
   function paintBotPeers() {
-    const bp = ensureBotPeers(s.state);
+    const bp = s.state.bot_peers;
     const error = botPeersError();
     s.refreshPeerShortcut();
     $("botPeerCount").textContent = bp.accounts.length + " / 100";
@@ -453,35 +473,36 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     }
   };
 
-  const advanced = {
-    hourlyGlobalTurns: "hourly_global_turns",
-    mentionSuppressWindow: "mention_suppress_window_min",
-    mentionSuppressThreshold: "mention_suppress_threshold",
-    mentionSuppressStrength: "mention_suppress_strength",
-  };
-  function paintRules() {
+  function paintRules(page) {
     const st = s.state;
-    ensurePolicy(st);
-    ensurePrivateChat(st);
-    ensureBotPeers(st);
-    for (const id of [...st.enabled_groups, ...Object.keys(st.group_policies)]) if (!s.rooms.has(id)) s.rooms.set(id, id);
-    $("dryRunObserve").checked = !!st.dry_run_in_observe;
-    [$("startHour").value, $("endHour").value] = st.quiet_hours;
-    $("persona").value = st.persona;
-    $("privateWhitelist").value = st.private_chat.whitelist.join(", ");
-    $("botPeerAccounts").value = st.bot_peers.accounts.join(", ");
-    $("botPeerHourlyLimit").value = st.bot_peers.hourly_limit;
-    $("botPeerCooldownSec").value = st.bot_peers.cooldown_sec;
-    $("targets").value = st.auto_collect.targets.join(", ");
-    for (const [id, key] of Object.entries(advanced)) $(id).value = st.reply_policy[key];
-    paintSuppression();
-    const previous = rail.selectedRoom;
-    rail.paint();
-    if (previous === rail.selectedRoom) tuning.paint(previous);
-    paintPrivateChat();
-    paintBotPeers();
-    paintTargets();
+    if (!page || page === "crossRules") {
+      $("dryRunObserve").checked = !!st.dry_run_in_observe;
+      [$("startHour").value, $("endHour").value] = st.quiet_hours;
+      $("botPeerAccounts").value = st.bot_peers.accounts.join(", ");
+      $("botPeerHourlyLimit").value = st.bot_peers.hourly_limit;
+      $("botPeerCooldownSec").value = st.bot_peers.cooldown_sec;
+      for (const [id, key] of Object.entries(crossPolicy)) $(id).value = st.reply_policy[key];
+      paintSuppression();
+      paintBotPeers();
+    }
+    if (!page || page === "memory") $("persona").value = st.persona;
+    if (!page || page === "privateRules") {
+      $("privateWhitelist").value = st.private_chat.whitelist.join(", ");
+      paintPrivateChat();
+    }
+    if (!page || page === "corpus") {
+      $("targets").value = st.auto_collect.targets.join(", ");
+      paintTargets();
+    }
+    if (!page || page === "rules") {
+      for (const id of [...st.enabled_groups, ...Object.keys(st.group_policies)]) if (!s.rooms.has(id)) s.rooms.set(id, id);
+      const previous = rail.selectedRoom;
+      rail.paint();
+      if (previous === rail.selectedRoom) tuning.paint(previous);
+    }
+    if (page === "stickers") paintStickers(s);
     paintSafety();
+    updateDraft();
   }
 
   function fillConnection() {
@@ -509,6 +530,36 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   s.fillConnection = fillConnection;
 
   $("editFields").append($("connectionFields").content.cloneNode(true));
+  const connectionName = $("editForm").elements.namedItem("name");
+  connectionName.closest("label").hidden = true;
+  const name = $("personaName");
+  let originalName;
+  s.refreshPersonaName = () => {
+    connectionName.value = s.bot.name;
+    $("personaInitial").textContent = first(s.bot.name);
+    if (!s.nameDirty && originalName !== s.bot.name) name.value = originalName = s.bot.name;
+  };
+  s.refreshPersonaName();
+  name.oninput = () => {
+    s.nameDirty = name.value.trim() !== originalName;
+    $("saveName").disabled = !s.nameDirty || !name.value.trim();
+    updateDraft();
+  };
+  name.onkeydown = event => {
+    if (event.key === "Escape") {
+      name.value = originalName = s.bot.name;
+      name.oninput();
+    }
+  };
+  onSubmit("personaNameSlot", () => run(s, $("personaNameSlot"), null, async () => {
+    if ($("saveName").disabled) return;
+    const result = await botApi(s, "/name", { name: name.value.trim(), original: originalName }, "PUT");
+    s.nameDirty = false;
+    patchRole(s, { name: result.name });
+    $("saveName").disabled = true;
+    updateDraft();
+    toast("角色名称已更新");
+  }));
   fillConnection();
   $("discardConnection").onclick = () => { fillConnection(); feedback("editMsg"); };
   $("editForm").oninput = () => { s.connectionDirty = true; };
@@ -563,7 +614,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   };
   $("persona").oninput = () => { s.state.persona = $("persona").value; updateDraft(); };
 
-  for (const [id, key] of Object.entries(advanced)) {
+  for (const [id, key] of Object.entries(crossPolicy)) {
     $(id).oninput = () => {
       s.state.reply_policy[key] = $(id).valueAsNumber;
       paintSuppression();
@@ -571,15 +622,15 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     };
   }
   $("privateChatEnabled").onchange = () => {
-    ensurePrivateChat(s.state).enabled = $("privateChatEnabled").checked;
+    s.state.private_chat.enabled = $("privateChatEnabled").checked;
     paintPrivateChat();
   };
   $("privateWhitelist").oninput = () => {
-    ensurePrivateChat(s.state).whitelist = [...new Set($("privateWhitelist").value.split(/[,，\r\n]+/).map((v) => v.trim()).filter(Boolean))];
+    s.state.private_chat.whitelist = [...new Set($("privateWhitelist").value.split(/[,，\r\n]+/).map((v) => v.trim()).filter(Boolean))];
     paintPrivateChat();
   };
   $("privateWhitelist").onblur = () => {
-    $("privateWhitelist").value = ensurePrivateChat(s.state).whitelist.join(", ");
+    $("privateWhitelist").value = s.state.private_chat.whitelist.join(", ");
   };
   $("fillBotPeers").onclick = () => {
     const accounts = [...new Set([...s.state.bot_peers.accounts, ...siblingAccounts()])];
@@ -589,20 +640,20 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     paintBotPeers();
   };
   $("botPeerAccounts").oninput = () => {
-    ensureBotPeers(s.state).accounts = [...new Set($("botPeerAccounts").value.split(/[,，\s\r\n]+/).map((v) => v.trim()).filter(Boolean))];
+    s.state.bot_peers.accounts = [...new Set($("botPeerAccounts").value.split(/[,，\s\r\n]+/).map((v) => v.trim()).filter(Boolean))];
     paintBotPeers();
   };
   $("botPeerAccounts").onblur = () => {
-    $("botPeerAccounts").value = ensureBotPeers(s.state).accounts.join(", ");
+    $("botPeerAccounts").value = s.state.bot_peers.accounts.join(", ");
   };
   $("botPeerHourlyLimit").oninput = () => {
     const raw = $("botPeerHourlyLimit").value.trim();
-    ensureBotPeers(s.state).hourly_limit = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    s.state.bot_peers.hourly_limit = /^\d+$/.test(raw) ? Number(raw) : NaN;
     paintBotPeers();
   };
   $("botPeerCooldownSec").oninput = () => {
     const raw = $("botPeerCooldownSec").value.trim();
-    ensureBotPeers(s.state).cooldown_sec = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    s.state.bot_peers.cooldown_sec = /^\d+$/.test(raw) ? Number(raw) : NaN;
     paintBotPeers();
   };
   $("collect").onchange = () => { s.state.auto_collect.enabled = $("collect").checked; paintTargets(); };
@@ -627,14 +678,15 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   });
 
   $("discard").onclick = () => {
-    s.state = structuredClone(s.saved);
-    s.rooms = new Map(Object.entries(s.groups));
-    feedback("groupMsg");
-    rail.resetOrder();
-    tuning.resetUndo();
-    paintRules();
-    paintStickers(s);
-    toast("已恢复上次保存的设置");
+    copyPage(s.state, s.saved, s.tab);
+    if (s.tab === "rules") {
+      s.rooms = new Map(Object.entries(s.groups));
+      feedback("groupMsg");
+      rail.resetOrder();
+      tuning.resetUndo();
+    }
+    paintRules(s.tab);
+    toast(s.tab === "memory" ? "已放弃补充人设的更改" : "已放弃当前栏目的更改");
   };
 
   $("save").onclick = () => {
@@ -648,13 +700,17 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       return false;
     }
     let ok = false;
+    const page = s.tab;
     s.saving = true;
     $("save").textContent = "保存中…";
     $("savebar").inert = $("roleActions").inert = true;
     await run(s, $("botView"), null, async () => {
-      const draft = structuredClone(edit ? s.saved : s.state);
+      const draft = structuredClone(s.saved);
       if (edit) edit(draft);
-      else draft.persona = draft.persona.trim();
+      else {
+        copyPage(draft, s.state, page);
+        if (page === "memory") draft.persona = draft.persona.trim();
+      }
       const payload = { ...draft };
       if (!supportsPolicy) {
         delete payload.reply_policy;
@@ -665,8 +721,8 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       s.groups = result.groups;
       if (edit) edit(s.state);
       else {
-        s.rooms = new Map(Object.entries(result.groups));
-        s.state.persona = draft.persona;
+        if (page === "rules") s.rooms = new Map(Object.entries(result.groups));
+        copyPage(s.state, draft, page);
       }
       s.saved = draft;
       patchRole(s, {
@@ -682,8 +738,8 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
         rail.refreshMarkers();
         paintSuppression();
       } else {
-        feedback("groupMsg");
-        paintRules();
+        if (page === "rules") feedback("groupMsg");
+        paintRules(page);
         toast("设置已保存");
       }
       ok = true;

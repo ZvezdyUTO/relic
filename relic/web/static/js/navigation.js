@@ -35,3 +35,6 @@ export function rememberTab(id, tab) {
 export const rememberApi = () => write("view", "api");
 export const lastRoom = id => read("room." + id);
 export const rememberRoom = (id, room) => write("room." + id, room);
+
+// 保留追踪详情原有的语料入口，实际面板和持久化位置使用 aria-controls。
+export const panelId = b => b.getAttribute("aria-controls") || b.dataset.tab;

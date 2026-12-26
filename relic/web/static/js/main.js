@@ -1,4 +1,4 @@
-import { lastTab, lastView, rememberApi, rememberTab } from "./navigation.js";
+import { lastTab, lastView, panelId, rememberApi, rememberTab } from "./navigation.js";
 import {
   authCancelled,
   botApi,
@@ -132,6 +132,7 @@ function renderRoles() {
 function header(s) {
   const bot = s.bot;
   $("roleTitle").textContent = bot.name;
+  s.refreshPersonaName?.();
   const plat = platformShort(bot.platform);
   $("identity").replaceChildren(
     dot(tone(bot)),
@@ -386,11 +387,12 @@ function showTab(s, tab) {
   rememberTab(s.id, tab);
   $("policyStatus").open = false;
   for (const b of s.tabs) {
-    const selected = b.dataset.tab === tab;
+    const selected = panelId(b) === tab;
     b.setAttribute("aria-current", selected);
-    $(b.dataset.tab).hidden = !selected;
+    $(panelId(b)).hidden = !selected;
     if (selected) b.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
+  s.updateDraft();
   if (tab === "monitor") {
     refreshMonitorAll(s);
     startMonitorStream(s);
@@ -423,10 +425,8 @@ async function selectRole(id, force = false) {
     header(s);
     $("renameRole").hidden = false;
     $("renameRole").onclick = () => {
-      showTab(s, "rules");
-      $("roleDefaults").click();
-      $("settings").open = true;
-      const field = $("editForm").elements.namedItem("name");
+      showTab(s, "memory");
+      const field = $("personaName");
       field.focus({ preventScroll: true });
       field.select();
       field.scrollIntoView({ block: "center" });
@@ -446,7 +446,7 @@ async function selectRole(id, force = false) {
     initChat(s);
     initPlatformBar(s);
     s.tabs = [...document.querySelectorAll("[data-tab]")];
-    for (const b of s.tabs) b.onclick = () => showTab(s, b.dataset.tab);
+    for (const b of s.tabs) b.onclick = () => showTab(s, panelId(b));
     // 窄屏上把用量放进概览，切换页面时保持导航栏可用宽度不变。
     const compact = matchMedia("(max-width: 970px)");
     const placeUsage = () => {
@@ -455,7 +455,7 @@ async function selectRole(id, force = false) {
     };
     compact.addEventListener("change", placeUsage, { signal: s.controller.signal });
     placeUsage();
-    showTab(s, lastTab(id, s.tabs.map(b => b.dataset.tab)));
+    showTab(s, lastTab(id, s.tabs.map(panelId)));
   } catch (e) {
     if (current(s)) problem(e.message, () => selectRole(id, true));
   }

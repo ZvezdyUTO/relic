@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from relic.domain.models import PersonaProfile
 from relic.pipeline.ingestion.extractors import (
     extract_pairs_with_stats,
     extract_solo_entries_with_stats,
@@ -23,6 +24,7 @@ from relic.pipeline.ingestion.parsers import (
 from relic.pipeline.ingestion.persona_builder import build_persona_memory
 from relic.providers.openai_compat import make_openai_client
 from relic.runtime.jobs import EnrichmentJob
+from relic.storage.persona_repo import PersonaConflict
 from relic.web.deps import WebContext
 from relic.web.security import (
     MAX_IMPORT_BYTES,
@@ -126,6 +128,38 @@ def _extract_import_samples(
     return pairs_all, corpus_mode, stats, empty_hint
 
 
+def _validate_persona_edit(body: dict[str, Any]) -> None:
+    if body.keys() != {"original", "summary", "style", "traits", "interests", "catchphrases"}:
+        raise HTTPException(400, "请提交人物记忆的完整内容和原始版本")
+    original = body["original"]
+    schema = PersonaProfile().to_dict()
+    if not isinstance(original, dict) or original.keys() != schema.keys() or any(
+        type(original[k]) is not type(v) for k, v in schema.items()
+    ):
+        raise HTTPException(400, "原始人物记忆格式无效，请刷新后重试")
+
+    def check_text(value: Any, label: str, limit: int, *, optional: bool = False) -> None:
+        if not isinstance(value, str) or (not optional and not value.strip()):
+            raise HTTPException(400, f"{label}须为非空文本")
+        if len(value) > limit:
+            raise HTTPException(400, f"{label}不能超过 {limit} 字")
+        if any(c == "\x00" or "\ud800" <= c <= "\udfff" for c in value):
+            raise HTTPException(400, f"{label}含无效字符")
+
+    check_text(body["summary"], "人物概述", 1600)
+    check_text(body["style"], "说话风格", 600, optional=True)
+    for key, label, count, limit in (
+        ("traits", "性格标签", 12, 40),
+        ("interests", "兴趣话题", 16, 40),
+        ("catchphrases", "常用表达", 20, 60),
+    ):
+        items = body[key]
+        if not isinstance(items, list) or len(items) > count:
+            raise HTTPException(400, f"{label}须为列表，最多 {count} 项")
+        for item in items:
+            check_text(item, f"每项{label}", limit)
+
+
 def build_corpus_router(ctx: WebContext) -> APIRouter:
     router = APIRouter()
 
@@ -133,6 +167,30 @@ def build_corpus_router(ctx: WebContext) -> APIRouter:
     async def get_persona_memory(bot_id: str) -> dict[str, Any]:
         store = ctx.get_panel(bot_id.strip().lower())
         return await asyncio.to_thread(store.get_persona_memory)
+
+    @router.put("/api/bots/{bot_id}/persona-memory")
+    async def edit_persona_memory(bot_id: str, request: Request) -> dict[str, Any]:
+        bid = bot_id.strip().lower()
+        epoch = ctx.manager.epoch_for(bid)
+        body = await read_json_bounded(request)
+        _validate_persona_edit(body)
+
+        def ensure_current() -> bool:
+            if ctx.manager.epoch_for(bid) != epoch or not ctx.reg.get(bid):
+                raise HTTPException(409, "角色已删除或变更，请刷新后重试")
+            return True
+
+        async with ctx.manager.lock_for(bid):
+            if not await asyncio.to_thread(ctx.reg.get, bid):
+                raise HTTPException(404, "角色不存在")
+            if any(not task.done() for task in ctx.manager.persona_tasks.get(bid, ())):
+                raise HTTPException(409, "人物记忆正在提炼，请等提炼完成后再保存")
+            store = await asyncio.to_thread(ctx.get_panel, bid)
+            try:
+                saved = await asyncio.to_thread(store.save_persona_memory, **body, should_save=ensure_current)
+            except PersonaConflict as exc:
+                raise HTTPException(409, str(exc)) from None
+        return {"persona_memory": saved}
 
     @router.post("/api/bots/{bot_id}/persona-memory/build")
     async def build_persona_memory_api(bot_id: str, request: Request) -> Any:

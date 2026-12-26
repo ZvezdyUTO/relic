@@ -136,45 +136,174 @@ export function paintMemoryControls(s, config) {
   const hasMemory = !!mem?.summary;
   const total = s.corpus.total_pairs;
   $("autoLabelNotice").hidden = !(s.bot.auto_cards ?? s.enrichment?.auto_cards);
-  const changed = hasMemory && mem.corpus_total !== total;
+  const changed = hasMemory && mem.sample_count > 0 && mem.corpus_total !== total;
   badge("memoryBadge", "语料已变化", "warn");
   $("memoryBadge").hidden = !changed;
   $("buildLabel").textContent = s.building ? "提炼中…" : hasMemory ? "重新提炼" : "提炼人物记忆";
+  $("addMemory").disabled = !!s.building;
+  for (const edit of $("profile").querySelectorAll(".pm-edit")) edit.disabled = !!s.building;
   const hint = !total ? "请先导入或收集语料" : !config.ready ? "请先配置对话模型" : "";
   $("openBuild").disabled = $("buildMemory").disabled = !!s.building || !!hint;
   $("openBuild").title = $("buildMemory").title = hint;
   const updated = hasMemory && mem.updated_at ? "更新于 " + minute.format(mem.updated_at * 1000) : "";
   $("memoryMeta").textContent = [updated, hint].filter(Boolean).join(" · ");
-  $("memoryMeta").title = hasMemory ? `抽样 ${format(mem.sample_count)} / ${format(mem.corpus_total)} 条 · ${mem.model}` : "";
+  $("memoryMeta").title = hasMemory && mem.model ? `抽样 ${format(mem.sample_count)} / ${format(mem.corpus_total)} 条 · ${mem.model}` : "";
+}
+
+const memoryFields = {
+  summary: { title: "人物概述", glyph: "pmUser", limit: 1600 },
+  style: { title: "说话风格", glyph: "talk", limit: 600 },
+  traits: { title: "性格特点", glyph: "smile", limit: 40, max: 12 },
+  interests: { title: "兴趣爱好", glyph: "target", limit: 40, max: 16 },
+  catchphrases: { title: "常用表达", glyph: "trackReceived", limit: 60, max: 20 },
+};
+
+function memoryText(value) {
+  return Array.isArray(value) ? value.join("、") : value;
+}
+
+function editMemory(s, key, repaint) {
+  if (s.building) return;
+  const modal = $("memoryDialog"), form = $("memoryEditor"), fields = $("memoryFields");
+  const kind = $("memoryKind"), conflict = form.querySelector(".pm-conflict");
+  const adding = !key;
+  let original = structuredClone(s.persona_memory);
+  $("memoryTitle").textContent = adding ? "添加记忆" : "编辑" + memoryFields[key].title;
+  $("memoryCategory").hidden = !adding || !original.summary;
+  kind.replaceChildren(...Object.entries(memoryFields).map(([id, spec]) => new Option(spec.title, id)));
+  kind.value = key || "summary";
+  kind.disabled = $("saveMemory").disabled = false;
+  conflict.hidden = true;
+  feedback("memoryError");
+
+  const list = node("div", null, "pm-inputs"), hint = node("small");
+  const more = button("再加一条", () => append("").focus(), "thin");
+  fields.replaceChildren(list, hint, more);
+  function describe() {
+    const { title, limit, max } = memoryFields[kind.value];
+    more.hidden = adding || !max;
+    more.disabled = list.childElementCount >= max;
+    hint.textContent = max ? `${title}最多 ${max} 项，每项不超过 ${limit} 字。`
+      : title + "最多 " + limit + " 字。" + (adding && original[kind.value] ? "新内容会追加在原文末尾。" : "");
+    if (adding) list.querySelector("textarea").setAttribute("aria-label", title);
+  }
+  function append(text) {
+    const { title, max } = memoryFields[kind.value];
+    const row = node("div", null, "flex");
+    const input = node("textarea");
+    input.rows = !adding && max ? 1 : 5;
+    input.value = text;
+    input.placeholder = adding && !original.summary ? "先写一段人物概述，再补充兴趣和常用表达等记忆" : "输入记忆内容";
+    input.setAttribute("aria-label", title);
+    row.append(input);
+    if (!adding && max) {
+      const remove = button(null, () => { row.remove(); describe(); }, "danger");
+      remove.setAttribute("aria-label", "移除此项");
+      remove.append(icon("trash"));
+      row.append(remove);
+    }
+    list.append(row);
+    describe();
+    return input;
+  }
+  if (adding) append("");
+  else if (Array.isArray(original[key])) original[key].forEach(append);
+  else append(original[key]);
+  kind.onchange = describe;
+  describe();
+
+  function payload() {
+    const name = kind.value, { title, limit, max } = memoryFields[name];
+    const values = [...list.querySelectorAll("textarea")].map(input => input.value.trim());
+    if (values.some(value => !value) && (adding || name !== "style")) throw Error("请填写" + title + "。");
+    const updated = Object.fromEntries(Object.keys(memoryFields).map(k => [k, original[k]]));
+    if (max) {
+      const items = adding ? [...original[name], ...values] : values;
+      if (items.length > max) throw Error(title + "最多 " + max + " 项，请先编辑已有内容。");
+      if (items.some(value => [...value].length > limit)) throw Error(title + "每项最多 " + limit + " 字。");
+      updated[name] = items;
+    } else {
+      const text = adding && original[name] ? original[name] + "\n" + values[0] : values[0];
+      if ([...text].length > limit) throw Error(title + "合计不能超过 " + limit + " 字。");
+      updated[name] = text;
+    }
+    return { original, ...updated };
+  }
+
+  form.onsubmit = event => {
+    event.preventDefault();
+    if ($("saveMemory").disabled) return;
+    run(s, form, "memoryError", async () => {
+      let data;
+      try {
+        data = await botApi(s, "/persona-memory", payload(), "PUT");
+      } catch (error) {
+        if (error.message !== "人物记忆已更新，请刷新后重试") throw error;
+        const latest = await botApi(s, "/persona-memory");
+        if (!current(s)) return;
+        s.persona_memory = latest;
+        repaint();
+        conflict.hidden = false;
+        $("memoryLatest").textContent = memoryText(latest[kind.value]) || "此项为空";
+        kind.disabled = $("saveMemory").disabled = true;
+        $("memoryMerge").onclick = () => {
+          original = latest;
+          conflict.hidden = true;
+          kind.disabled = $("saveMemory").disabled = false;
+          describe();
+          feedback("memoryError", adding ? "请核对要追加的记忆，再保存。" : "保存后将替换此分类，其他分类保留最新内容。", "warn");
+        };
+        feedback("memoryError", "档案已被更新，你的编辑已保留。请先核对最新内容。", "warn");
+        return;
+      }
+      if (!current(s)) return;
+      s.persona_memory = data.persona_memory;
+      modal.close();
+      repaint();
+      feedback("memoryMsg", "长期记忆已保存。", "good");
+    });
+  };
+  $("cancelMemory").onclick = () => modal.close();
+  modal.oncancel = event => { if (form.inert) event.preventDefault(); };
+  modal.showModal();
+  (adding && original.summary ? kind : list.querySelector("textarea")).focus();
 }
 
 export function initMemory(s, { getConfig, patchRole }) {
+  $("addMemory").onclick = () => editMemory(s, null, paintMemory);
+
   function paintMemory() {
     const profile = $("profile"), mem = s.persona_memory;
     profile.replaceChildren();
-    if (mem?.summary) {
-      const prose = node("div", null, "profile-prose");
-      for (const [title, text] of [["人物概述", mem.summary], ["说话风格", mem.style]]) {
-        if (!text) continue;
-        const row = node("div");
-        row.append(node("h3", title), node("p", text));
-        prose.append(row);
+    for (const [key, { title, glyph }] of Object.entries(memoryFields)) {
+      const text = memoryText(mem?.[key]);
+      if (!text) continue;
+      const row = node("div", null, "pm-note"), content = node("div", null, "grow");
+      const heading = node("h3", title);
+      heading.prepend(icon(glyph));
+      const description = node("p", text);
+      content.append(heading, description);
+      const chars = [...text];
+      if (chars.length > 112 || text.split("\n").length > 4) {
+        const expand = button("展开", () => show(expand.getAttribute("aria-expanded") !== "true"), "bare pm-expand");
+        function show(open) {
+          description.textContent = open ? text : chars.slice(0, 100).join("").split("\n").slice(0, 3).join("\n") + "…";
+          expand.textContent = open ? "收起" : "展开";
+          expand.setAttribute("aria-expanded", open);
+        }
+        show(false);
+        content.append(expand);
       }
-      profile.append(prose);
-      const notes = node("div", null, "profile-notes");
-      for (const [title, values, cls] of [
-        ["性格", mem.traits, "tags"], ["兴趣", mem.interests, "tags"], ["常用表达", mem.catchphrases, "words"],
-      ]) {
-        if (!values?.length) continue;
-        const row = node("div"), list = node("div", null, cls);
-        for (const value of values) list.append(node("span", value, cls === "tags" ? "tag" : ""));
-        row.append(node("h3", title), list);
-        notes.append(row);
-      }
-      if (notes.childElementCount) profile.append(notes);
-    } else {
+      const edit = button(null, () => editMemory(s, key, paintMemory), "bare pm-edit");
+      edit.setAttribute("aria-label", "编辑" + title);
+      edit.setAttribute("aria-haspopup", "dialog");
+      edit.append(icon("pmPencil"));
+      row.append(content, edit);
+      profile.append(row);
+    }
+    if (!profile.childElementCount) {
       const empty = node("div", null, "empty");
-      empty.append(node("strong", "尚未生成人物记忆"), node("span", "从语料中提炼性格、说话风格、兴趣和常用表达。"));
+      empty.append(node("strong", "还没有长期记忆"), node("span", "添加人物概述，或从语料中提炼。"));
       profile.append(empty);
     }
     paintMemoryControls(s, getConfig());

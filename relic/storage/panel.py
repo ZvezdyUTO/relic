@@ -356,9 +356,9 @@ class CharacterPanel:
         corpus_total: int = 0,
         model: str = "",
         should_save: Callable[[], bool] | None = None,
+        original: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        self.cache = None
-        return self.persona.save_profile(
+        saved = self.persona.save_profile(
             summary=summary,
             traits=traits,
             style=style,
@@ -368,7 +368,10 @@ class CharacterPanel:
             corpus_total=corpus_total,
             model=model,
             should_save=should_save,
+            original=original,
         )
+        self.cache = None
+        return saved
 
     # ---- Snapshot ----
     def snapshot_typed(self, chat: str) -> BotSettings:

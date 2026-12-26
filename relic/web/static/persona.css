@@ -1,0 +1,93 @@
+/* 人物记忆 */
+#memory, #corpus { container-type:inline-size; }
+.pm-columns, .pm-corpus {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); gap:14px; align-items:start;
+  --inset:clamp(15px,2cqi,22px);
+}
+.pm-columns > .card { padding:0 var(--inset); border-radius:12px; }
+.pm-columns > .pm-profile { display:flex; flex-direction:column; align-self:start; min-height:min(100%,570px); }
+.pm-columns > .pm-memory { display:flex; flex-direction:column; align-self:stretch; }
+.pm-memory #profile { flex:1; }
+.pm-head, .pm-identity, .pm-note, .pm-meta, #corpusCard .memory-heading {
+  display:flex; align-items:center; min-width:0; gap:10px;
+}
+.pm-head, .pm-meta, #corpusCard .memory-heading { justify-content:space-between; }
+.pm-head {
+  min-height:58px; border-bottom:1px solid var(--line); flex-wrap:wrap; padding-block:7px;
+}
+.pm-head h2, #corpus h2 { font-size:15px; gap:9px; }
+.pm-head h2 .i, #corpus h2 .i { width:17px; height:17px; }
+#addMemory { color:var(--mint); padding-inline:4px; gap:5px; }
+.pm-identity { gap:16px; margin:19px 0; }
+.pm-face {
+  flex:none; width:58px; aspect-ratio:1; border-radius:50%; background:var(--teal); color:var(--mint);
+  display:grid; place-items:center; position:relative; font-size:26px; font-weight:650;
+}
+.pm-face svg { position:absolute; inset:0; width:100%; }
+#personaNameSlot { flex:1; align-items:end; gap:8px; margin:0; }
+#personaNameSlot button { height:41px; flex:none; }
+#personaNameSlot input, #persona, #memoryEditor textarea, #targets {
+  line-height:1.7; padding:9px 12px; font-size:13px; border-radius:7px;
+}
+#personaNameSlot input { height:41px; }
+#personaLength, #targetCount { font-size:12px; color:var(--muted); font-weight:400; }
+.pm-profile .pm-description { flex:auto; display:flex; flex-direction:column; margin-bottom:20px; }
+#persona { flex:auto; min-height:155px; margin-top:8px; }
+#profile .pm-note > div { min-width:0; }
+#profile .pm-note { min-height:77px; padding:14px 0; }
+.pm-note + .pm-note { border-top:1px solid var(--line); }
+#profile .pm-note h3 {
+  display:flex; align-items:center; gap:7px; color:var(--muted); font-size:12px; margin:0 0 6px; font-weight:550;
+}
+#profile .pm-note h3 .i { width:14px; height:14px; }
+#profile .pm-note p { color:var(--ink); margin:0; font-size:13px; line-height:1.7; }
+#profile .pm-edit { width:32px; padding:0; flex:none; }
+#profile .pm-expand { font-size:12px; min-height:22px; padding:0; margin-top:4px; color:var(--mint); }
+#profile .empty { padding:50px 8px; font-size:13px; }
+.pm-meta { padding-block:14px; border-top:1px solid var(--line); flex-wrap:wrap; }
+.pm-meta > div { display:flex; flex-wrap:wrap; align-items:center; gap:5px 10px; }
+#memoryMeta { text-align:left; font-size:12px; }
+#memoryMeta:empty { display:none; }
+#openBuild { margin-left:auto; white-space:nowrap; }
+#memoryDialog { max-width:510px; }
+#memoryEditor .actions { justify-content:flex-end; }
+#memoryFields, .pm-inputs { display:grid; gap:9px; }
+#memoryFields { justify-items:start; }
+.pm-inputs { width:100%; grid-template-columns:minmax(0,1fr); }
+#memoryFields small { font-size:12px; }
+.pm-inputs .danger { flex:none; }
+.pm-conflict { display:grid; gap:9px; justify-items:start; font-size:13px; }
+#memoryLatest { color:var(--muted); max-height:150px; overflow:auto; white-space:pre-wrap; }
+
+/* 语料库与自动收集 */
+.pm-corpus { grid-template-columns:minmax(0,1fr) minmax(270px,31%); }
+#corpusCard { padding:0; container-type:inline-size; }
+#corpusCard table { font-size:13px; }
+#corpusCard .memory-heading { flex-wrap:wrap; padding:14px var(--inset); gap:6px 14px; }
+#corpusCard .memory-heading .flex { gap:6px; margin-left:auto; }
+#corpusCount, #collectCard .sub, #autoLabelNotice, #corpusMsg { font-size:12px; }
+#collectCard { padding:0 var(--inset) var(--inset); }
+#collectCard > .row:first-child { border-bottom:1px solid var(--line); min-height:64px; }
+#targets { min-height:108px; }
+#targetList:empty { display:none; }
+#corpus dialog { overscroll-behavior:contain; }
+@container (max-width:940px) {
+  .pm-corpus { grid-template-columns:minmax(0,1fr); }
+}
+@container (max-width:770px) {
+  .pm-identity { gap:10px; }
+  .pm-face { width:44px; font-size:21px; }
+  #personaNameSlot input { padding-inline:8px; }
+}
+@container (max-width:680px) {
+  .pm-columns { grid-template-columns:minmax(0,1fr); }
+  #persona { min-height:135px; }
+  #profile .pm-note { min-height:0; }
+}
+@container (max-width:510px) {
+  #corpusCount { order:1; width:100%; }
+  #corpusCard .memory-heading { gap:5px; }
+  #corpusCard .memory-heading button { padding-inline:7px; gap:4px; }
+  #corpus dialog { padding:16px; }
+  .pm-head { min-height:52px; }
+}
