@@ -482,24 +482,46 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
 
   let nextSync = 0, syncing = false;
   s.invalidateRooms = () => { nextSync = 0; };
-  s.refreshRooms = async () => {
-    if (document.hidden || syncing || s.saving || Date.now() < nextSync) return;
+  const refresh = $("refreshRooms");
+  refresh.disabled = false;
+  refresh.querySelector("span").textContent = "刷新群聊";
+  refresh.onclick = () => s.refreshRooms(true);
+  s.refreshRooms = async (manual = false) => {
+    if (document.hidden || syncing || (!manual && Date.now() < nextSync)) return;
+    if (s.saving) {
+      if (manual) toast("设置保存中，请稍后刷新");
+      return;
+    }
+    refresh.disabled = true;
+    if (manual) refresh.querySelector("span").textContent = "刷新中…";
     syncing = true;
     const rev = s.rev;
     nextSync = Date.now() + 60000;
     try {
-      const { groups } = await botApi(s, "/groups/sync", {});
+      const { groups, synced } = await botApi(s, "/groups/sync", {});
+      if (!current(s)) return;
       feedback("groupSync");
-      if (rev !== s.rev || s.saving || JSON.stringify(groups) === JSON.stringify(s.groups)) return;
+      if (rev !== s.rev || s.saving) {
+        nextSync = 0;
+        if (manual) toast("设置已变更，请重新刷新");
+        return;
+      }
+      if (manual) toast(synced ? "已同步 " + synced + " 个群聊" : "未拉取到群聊，保留已知列表");
+      if (JSON.stringify(groups) === JSON.stringify(s.groups)) return;
       s.groups = groups;
       for (const [id, name] of Object.entries(groups)) s.rooms.set(id, name);
       rail.paint();
       if ($("roomPicker").open) rail.paintGroups();
       tuning.refreshStatus();
     } catch {
+      if (manual && current(s)) toast("刷新失败，已保留当前群聊列表");
       if (current(s)) feedback("groupSync", "本次同步失败，正在显示已知群聊。稍后自动重试。", "warn");
     } finally {
       syncing = false;
+      if (current(s)) {
+        refresh.disabled = false;
+        refresh.querySelector("span").textContent = "刷新群聊";
+      }
     }
   };
 

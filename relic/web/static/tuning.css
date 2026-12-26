@@ -6,7 +6,8 @@
   container:tune-card / inline-size;
 }
 .tc-head,.tc-row,.tc-control,.tc-box,.tc-footer,.tc-diff { display:flex; align-items:center; gap:12px; min-width:0; }
-.tc-grid { border-bottom:var(--keyline); }
+.tc-grid { border-bottom:var(--keyline); row-gap:10px; background:var(--quiet); }
+.tc-card:not(:last-child) { border-bottom:var(--keyline); }
 .tc-card + .tc-card { border-top:var(--keyline); }
 .tc-head,.tc-row { justify-content:space-between; padding-inline:var(--gutter); }
 .tc-head { border-bottom:var(--keyline); }

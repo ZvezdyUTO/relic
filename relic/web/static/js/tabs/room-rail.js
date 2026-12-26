@@ -154,7 +154,7 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
       unit.classList.toggle("room-on", enabled.has(id));
       if (unit !== tabs.children[index]) tabs.insertBefore(unit, tabs.children[index] || null);
     }
-    if (!order.length) tabs.append(button("添加群聊", () => $("manageRooms").click(), "bare"));
+    if (!order.length) tabs.append(button("添加群聊", openPicker, "bare"));
     refreshMarkers();
     selectRoom(selectedRoom ?? initialRoom);
     if (focused && tabs.contains(focused) && focused !== document.activeElement) focused.focus({ preventScroll: true });
@@ -204,13 +204,19 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
   }
 
   $("roleDefaults").onclick = () => selectRoom("");
-  $("manageRooms").onclick = () => {
+  function openPicker() {
     search.value = "";
     feedback("groupMsg");
     paintGroups();
     picker.showModal();
     search.focus();
-  };
+  }
+  document.addEventListener("keydown", event => {
+    if (s.tab !== "rules" || event.key.toLowerCase() !== "k" || !(event.ctrlKey || event.metaKey)
+        || event.altKey || event.shiftKey || event.isComposing || document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    openPicker();
+  }, { signal });
   $("closePicker").onclick = () => picker.close();
   search.oninput = () => paintGroups();
   prev.onclick = () => tabs.scrollBy({ left: -tabs.clientWidth * .8, behavior: motion() });
