@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "relic-bot"
 version = "4.0.0"
-description = "Self-hosted, channel-agnostic, pure-verbatim Engram character runtime with live decision tracing."
+description = "Self-hosted, pure-verbatim chatbot & live decision console that only replies with real historical lines."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
