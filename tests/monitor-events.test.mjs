@@ -24,6 +24,7 @@ test("use same-chat membership or the trigger trace, never temporal overlap", ()
   const other = { ...packet, chat_key: "different" };
   const output = { kind: "silent", chat_key: "group", trace_id: "last" };
   const sameTime = { ...received, message_id: "c", detail: { during_trace_ids: ["last"] } };
+  assert.deepEqual(groupReceipts([sameTime, received]), [[sameTime, received]]);
   assert.equal(relatedDecision(sameTime, [output, packet], []), undefined);
   assert.equal(relatedDecision(received, [other, output, packet], []), packet);
   assert.equal(relatedDecision({ ...received, trace_id: "last" }, [other], []), undefined);

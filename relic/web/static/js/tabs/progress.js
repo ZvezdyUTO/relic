@@ -357,16 +357,6 @@ export function renderProgress({ session, worker, trace, event, relatedBatch, on
   root.append(head, content);
   if (received) content.append(receipt(session, event, relatedBatch, onRelated));
   else content.append(origin(session, turn));
-  const related = event?.detail?.during_trace_ids;
-  if (onRelated && Array.isArray(related) && related.length) {
-    const controls = node("div", null, "pp-related flex wrap");
-    for (const id of related) {
-      if (id === relatedBatch?.trace_id) continue;
-      const label = related.length === 1 ? "查看同期推理" : "查看同期推理 #" + id.slice(-8);
-      controls.append(button(label, () => onRelated(id), "thin"));
-    }
-    if (controls.childElementCount) content.append(controls);
-  }
   const extra = { ...withoutPreview(event.detail) };
   delete extra.during_trace_ids;
   if (Object.keys(extra).length) {

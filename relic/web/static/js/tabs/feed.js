@@ -12,7 +12,7 @@ const stages = {
   queued: "排队中", preparing: "准备语料", vision: "识图中", selecting: "推理中",
   verifying: "核对原话", sending: "发送中",
 };
-function row(kind, room, label, summary, stamp, during, tag = "button") {
+function row(kind, room, label, summary, stamp, tag = "button") {
   const el = node(tag, null, "track-row");
   if (tag === "button") el.type = "button";
   el.dataset.kind = kind;
@@ -21,7 +21,6 @@ function row(kind, room, label, summary, stamp, during, tag = "button") {
   const copy = node("span", null, "track-copy");
   const top = node("span", null, "track-top");
   top.append(node("strong", room || "系统事件", "track-room"), node("span", label, "track-kind"));
-  if (during) top.append(node("span", "推理期间", "track-during"));
   top.append(node("time", stamp));
   copy.append(top, node("span", summary, "track-summary"));
   el.append(mark, copy);
@@ -30,8 +29,7 @@ function row(kind, room, label, summary, stamp, during, tag = "button") {
 
 function eventRow(s, ev) {
   const { kind, label, summary } = describeEvent(ev);
-  const el = row(kind, ev.chat_name || ev.chat_key, label, summary, timeShort(ev.created_at),
-    ev.detail?.during_trace_ids?.length);
+  const el = row(kind, ev.chat_name || ev.chat_key, label, summary, timeShort(ev.created_at));
   el.dataset.eventId = ev.id;
   if (kind === "batch") {
     if (ev.trace_id) el.dataset.batchId = ev.trace_id;
@@ -47,7 +45,7 @@ function messageItem(s, ev) {
   const summary = ev.summary || "";
   const text = name && summary.startsWith(name + ": ") ? summary.slice(name.length + 2) : summary;
   item.dataset.eventId = ev.id;
-  item.title = [describeEvent(ev).label, ev.detail?.during_trace_ids?.length && "推理期间", summary]
+  item.title = [describeEvent(ev).label, summary]
     .filter(Boolean).join(" · ");
   item.append(node("span", name, "message-sender"), node("span", text, "message-copy"),
     node("time", timeShort(ev.created_at)));
@@ -59,7 +57,7 @@ function messageGroup(s, messages, open) {
   const first = messages[0], room = first.chat_name || first.chat_key;
   const group = node("section", null, "message-group");
   const time = timeShort(first.created_at);
-  const head = row("received", room, "收到消息", first.summary, time, false, "div");
+  const head = row("received", room, "收到消息", first.summary, time, "div");
   head.classList.add("message-head");
   const latest = button(null, () => choose(s, { event: first }), "message-latest");
   latest.setAttribute("aria-label", room + "，查看最新消息，" + time + "，" + first.summary);

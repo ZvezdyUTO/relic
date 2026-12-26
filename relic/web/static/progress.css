@@ -54,7 +54,6 @@
 .pp-viewer { width:fit-content; max-width:95vw; padding:0; border:none; background:var(--black); }
 .pp-viewer img { display:block; max-width:95vw; max-height:89dvh; object-fit:contain; }
 .pp-viewer button { position:fixed; top:16px; right:16px; background:var(--button); }
-.pp-related { margin:16px var(--pp-pad); }
 @container (max-width:490px) {
   .pp-body,.pp-bar { --pp-pad:14px; }
   .pp-bar { gap:7px; }

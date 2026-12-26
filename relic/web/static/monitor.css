@@ -160,7 +160,6 @@ main:has(#savebar:not([hidden])) .workspace { padding-bottom:108px; }
 .track-top { display:flex; align-items:center; gap:10px; min-width:0; white-space:nowrap; }
 .track-room { font-weight:650; text-overflow:ellipsis; overflow:hidden; }
 .track-kind { color:var(--tone); font-size:12px; }
-.track-during { font-size:11.5px; color:var(--muted); padding:1px 6px; border:1px solid currentColor; border-radius:2px; }
 .track-top time { margin-left:auto; font:12px var(--mono); color:var(--muted); }
 .track-summary { display:block; margin-top:5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); }
 .track-row[data-kind=working] time { color:var(--tone); font-size:13px; }
@@ -181,7 +180,6 @@ main:has(#savebar:not([hidden])) .workspace { padding-bottom:108px; }
   #monitor .monitor-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
   #monitor .monitor-filters .search { grid-column:1/-1; }
   .track-row .track-icon,.pending-room .track-icon { display:none; }
-  .track-during { padding-inline:3px; }
 }
 @container (max-width:320px) {
   .track-counts span:has(#dayErrors:not(.has-errors)),
@@ -210,8 +208,6 @@ main:has(#savebar:not([hidden])) .workspace { padding-bottom:108px; }
 
 @container (max-width:440px) {
   .pending-room { padding-inline:12px; gap:10px; }
-  .track-top:has(.track-during) { flex-wrap:wrap; row-gap:3px; }
-  .track-top:has(.track-during) .track-room { flex:1 1 4em; }
 }
 
 /* Contiguous receipts keep the same leading glyph and time column as other events. */
