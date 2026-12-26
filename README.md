@@ -38,7 +38,9 @@
 
 它说出的每一个字，都是本人说过的。
 
-*See? I am real...*
+*It doesn’t matter who I am...*
+
+*See? I’m real.*
 
 ---
 
