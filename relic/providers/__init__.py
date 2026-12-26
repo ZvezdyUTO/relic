@@ -17,6 +17,7 @@ from relic.providers.media import (
 from relic.providers.openai_compat import (
     OpenAICompatGateway,
     embed_text,
+    fetch_openai_models,
     isolated_openai_env,
     make_openai_client,
     test_api_connection,
@@ -32,6 +33,7 @@ __all__ = [
     "VISION_PROMPT",
     "VisionRecognizer",
     "embed_text",
+    "fetch_openai_models",
     "isolated_openai_env",
     "make_openai_client",
     "parse_vision_labels",

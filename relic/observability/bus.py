@@ -222,6 +222,19 @@ class BotLiveBus:
             self._subscribers.clear()
 
 
+class ModelMonitorBus(BotLiveBus):
+    """Global model events share the bounded, thread-safe SSE fanout."""
+
+    def __init__(self) -> None:
+        super().__init__("")
+
+    def emit(self, event: dict[str, Any] | str, payload: dict[str, Any] | None = None) -> None:
+        if isinstance(event, dict):
+            super().emit(event.get("type", "model"), event)
+        else:
+            super().emit(event, payload or {})
+
+
 class ObservabilityHub:
     """Registry of per-bot live SSE buses."""
 

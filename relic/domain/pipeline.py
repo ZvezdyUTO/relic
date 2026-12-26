@@ -119,8 +119,11 @@ class TurnContext:
     has_corpus: bool = True
     min_bubbles: int = 2
     max_bubbles: int = 5
+    chat_model_override: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
+        if self.chat_model_override:
+            object.__setattr__(self, "chat_model_override", MappingProxyType(dict(self.chat_model_override)))
         lo = max(1, min(8, int(self.min_bubbles)))
         hi = max(lo, min(8, int(self.max_bubbles)))
         object.__setattr__(self, "min_bubbles", lo)

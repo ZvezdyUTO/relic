@@ -7,6 +7,8 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
+from relic.domain.harness import valid_backend
+
 SETTINGS_SCHEMA_VERSION = 2
 MAX_STICKERS = 800
 MAX_BUBBLE_DELAY_SECONDS = 60.0
@@ -248,7 +250,33 @@ def _validate_reply_policy(raw: Any) -> dict[str, Any]:
     return out
 
 
+_MODEL_FIELDS = {"model_backend": 64, "model_id": 160, "model_effort": 40}
+
+
+def _model_fields(ov: dict[str, Any], *, strict: bool) -> dict[str, str]:
+    fields = {}
+    for key, limit in _MODEL_FIELDS.items():
+        value = ov.get(key, "")
+        if value is None:
+            continue
+        if not (isinstance(value, str) and len(value) <= limit and value.isprintable()
+                and (key != "model_backend" or valid_backend(value))):
+            if strict:
+                raise ValueError(f"分群模型配置 {key} 无效")
+            continue
+        if value.strip():
+            fields[key] = value.strip()
+    return fields
+
+
+def effective_chat_model_override(
+    group_policies: dict[str, dict[str, Any]] | None, chat: str,
+) -> dict[str, str] | None:
+    return _model_fields((group_policies or {}).get(str(chat), {}), strict=False) or None
+
+
 GROUP_POLICY_ALLOWED_KEYS = {
+    *_MODEL_FIELDS,
     "proactive_interval",
     "bubble_range",
     "bubble_delay_range",
@@ -272,7 +300,7 @@ def _validate_group_policies(raw: Any, platform: str) -> dict[str, dict[str, Any
         s = gid.strip()
         _require(_room_id_valid(s, platform), "分群策略中的会话 ID 格式不正确")
         _require(type(ov) is dict and set(ov.keys()).issubset(GROUP_POLICY_ALLOWED_KEYS), "分群策略包含未知字段")
-        item: dict[str, Any] = {}
+        item: dict[str, Any] = _model_fields(ov, strict=True)
         if "proactive_interval" in ov and ov["proactive_interval"] is not None:
             iv = ov["proactive_interval"]
             _require(_valid_proactive_interval(iv), f"分群主动插话间隔需为 0 或 30–{MAX_PROACTIVE_INTERVAL_SECONDS} 秒")
@@ -373,7 +401,7 @@ def _normalize_group_policies(raw: Any, *, platform: str, strict: bool = False) 
         s = str(gid).strip()
         if not _room_id_valid(s, platform) or not isinstance(ov, dict):
             continue
-        item: dict[str, Any] = {}
+        item: dict[str, Any] = _model_fields(ov, strict=strict)
         if _valid_proactive_interval(ov.get("proactive_interval")):
             item["proactive_interval"] = ov["proactive_interval"]
         if isinstance(ov.get("bubble_range"), list) and len(ov["bubble_range"]) == 2:
@@ -714,6 +742,7 @@ class BotSettings:
     bot_peer_hourly_limit: int = 3
     bot_peer_cooldown_sec: int = 300
     reply_policy: dict[str, Any] = field(default_factory=default_reply_policy_dict)
+    chat_model_override: dict[str, str] | None = None
     tone: str = "语气自然轻松，短句连发像真人在群里聊天。"
 
     def to_dict(self) -> dict[str, Any]:
@@ -738,6 +767,7 @@ class BotSettings:
             "bot_peer_cooldown_sec": self.bot_peer_cooldown_sec,
             "reply_policy": dict(self.reply_policy),
             "tone": self.tone,
+            "chat_model_override": dict(self.chat_model_override) if self.chat_model_override else None,
         }
 
 

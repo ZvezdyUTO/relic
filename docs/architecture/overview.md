@@ -6,9 +6,9 @@ Relic 是单进程、多角色、多平台的纯原话记忆体（Engram）运�
 
 代码位于 `relic/`，按 8 个逻辑层（9 个子包，其中 `web` 与 `cli` 共属接口与装配层）组织，入口分别在 `relic/cli/main.py` 与 `relic/web/app_factory.py`：
 
-- `relic/domain`：零外部依赖的核心实体（`relic/domain/models.py`）、平台无关事件（`relic/domain/events.py`）、配置 Schema（`relic/domain/settings.py`）、Trace 模型（`relic/domain/trace.py`）与扩展协议（`relic/domain/ports.py`）。不得 import 其他任何层。
+- `relic/domain`：零外部依赖的核心实体（`relic/domain/models.py`）、平台无关事件（`relic/domain/events.py`）、配置 Schema（`relic/domain/settings.py`）、统一推理契约（`relic/domain/inference.py`、`relic/domain/harness.py`）、Trace 模型（`relic/domain/trace.py`）与扩展协议（`relic/domain/ports.py`）。不得 import 其他任何层。
 - `relic/storage`：三类 SQLite 仓库与显式迁移框架（`relic/storage/migrations.py`）。当前实现中 `corpus_repo.py` 复用 `relic/pipeline/ingestion/text_utils.py` 做分词、`registry_repo.py` 延迟导入 `relic/platforms/registry.py` 做配置校验；除此之外不引入向上的运行时或 Web 依赖。
-- `relic/providers`：OpenAI 兼容网关（`relic/providers/openai_compat.py`）、可选通用外部 CLI Harness 适配接口（`relic/providers/cli_harness.py`，默认关闭，通过控制台或环境变量接入命令行模型，在临时空目录运行，检测到工具调用事件时终止推理）与本地图片/表情包安全处理及进程内 300 秒视觉描述缓存（`relic/providers/media.py`）。
+- `relic/providers`：统一推理路由网关（`relic/providers/gateway.py`）、OpenAI 兼容 HTTP 客户端（`relic/providers/openai_compat.py`）、通用标准 ACP（Agent Client Protocol）客户端与多实例持久会话池（`relic/providers/acp_client.py`、`relic/providers/acp_pool.py`，默认关闭，经控制台或环境变量配置，在隔离临时空目录运行并协议层拒绝未授权工具权限请求）、共享额度熔断器（`relic/providers/quota.py`）与本地图片/表情包安全处理及进程内 300 秒视觉描述缓存（`relic/providers/media.py`）。
 - `relic/platforms`：多平台驱动与注册表（`relic/platforms/registry.py`），将具体 IM 协议归一为 `IncomingEvent` 并承接出站 `PlatformSender`，禁止反向依赖 `relic/runtime`、`relic/pipeline` 或 `relic/web`。
 - `relic/pipeline`：离线语料解析/画像（`relic/pipeline/ingestion/`）、可插拔本地/混合召回库（`relic/pipeline/retrieval/service.py`）、全量语料「只挑不写」在线决策编排（`relic/pipeline/decision/coordinator.py`、`relic/pipeline/decision/selector.py`、`relic/pipeline/decision/verifier.py`）。
 - `relic/observability`：上下文日志（`relic/observability/logger.py`）、线程安全 SSE 实时总线（`relic/observability/bus.py`）与四阶段追踪构建器（`relic/observability/tracer.py`）。

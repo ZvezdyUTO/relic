@@ -14,7 +14,7 @@ import {
 import { $, badge, button, dot, feedback, format, formData, node, onSubmit, qqRe, toast } from "./dom.js";
 import { refreshRoleAvatars, roleAvatar } from "./role-avatar.js";
 import { initMemory, paintMemoryControls } from "./tabs/memory.js";
-import { initModels, refreshHarness } from "./tabs/models.js";
+import { initModels, refreshHarness, startModelStream, stopModelStream } from "./tabs/models.js";
 import { initMonitor, refreshMonitorAll, startMonitorStream, stopMonitorStream } from "./tabs/monitor.js";
 import { buildBotPayloadFromForm, initRules, syncPlatformFieldGroups, validateConnectionForm } from "./tabs/rules.js";
 import { chatHint, initChat } from "./tabs/sandbox.js";
@@ -52,7 +52,7 @@ window.addEventListener("beforeunload", (e) => {
 function clearTimers(s) {
   clearTimeout(s?.napTimer);
   clearTimeout(s?.searchTimer);
-  clearTimeout(s?.harnessPollTimer);
+  stopModelStream(s);
   stopMonitorStream(s);
 }
 
@@ -80,6 +80,7 @@ function navigate(view, id = "") {
   menu(false);
   $("botView").replaceWith(workspaceTemplate.cloneNode(true));
   $("apiForm").reset();
+  $("apiModels").replaceChildren();
   apiDirty = false;
   $("apiDraft").textContent = "";
   feedback("apiMsg");
@@ -171,7 +172,6 @@ async function overview(preferredId) {
       else navigate("empty");
     } else if (session.view === "api") {
       paintConfig(config);
-      if (!document.hidden) refreshHarness(session);
     } else if (session.bot) {
       const bot = bots.find((item) => item.bot_id === session.id);
       if (bot) {
@@ -470,7 +470,7 @@ function paintConfig(api) {
   $("apiEmbedding").value = api.embedding_model;
   $("keyHint").textContent = api.has_api_key ? " · " + api.api_key_masked : " · 未设置";
   $("apiKey").value = "";
-  $("testApi").disabled = $("apiKey").disabled = $("clearKey").checked = false;
+  $("fetchModels").disabled = $("testApi").disabled = $("apiKey").disabled = $("clearKey").checked = false;
   const ready = [api.ready && "对话", api.vision_ready && "识图", api.embedding_ready && "向量"].filter(Boolean);
   badge("apiBadge", ready.length ? ready.join(" · ") + " 已配置" : "尚未配置", ready.length ? "good" : "");
 }
@@ -493,7 +493,7 @@ $("navApi").onclick = () => {
 $("apiForm").oninput = () => {
   apiDirty = true;
   $("apiDraft").textContent = "尚未保存";
-  $("testApi").disabled = $("apiKey").disabled = $("clearKey").checked;
+  $("fetchModels").disabled = $("testApi").disabled = $("apiKey").disabled = $("clearKey").checked;
   feedback("apiMsg");
 };
 
@@ -536,6 +536,17 @@ async function modelAction(test) {
 }
 onSubmit("apiForm", () => modelAction(false));
 $("testApi").onclick = () => modelAction(true);
+$("apiBase").oninput = $("apiKey").oninput = () => $("apiModels").replaceChildren();
+$("fetchModels").onclick = () => {
+  const s = getActiveSession();
+  return run(s, $("apiForm"), "apiMsg", async () => {
+    const body = { base_url: $("apiBase").value.trim(), api_key: $("apiKey").value.trim() };
+    feedback("apiMsg", "正在拉取模型列表…");
+    const { models } = await request("models/api-models", { body, scope: s });
+    $("apiModels").replaceChildren(...models.map(model => new Option(model.name, model.id)));
+    feedback("apiMsg", "已获取 " + models.length + " 个模型，可在模型输入框中选择。", "good");
+  });
+};
 
 // New character creation dialog
 $("newFields").append($("connectionFields").content.cloneNode(true));
@@ -582,13 +593,14 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     clearTimeout(overviewTimer);
     clearTimeout(s?.napTimer);
-    clearTimeout(s?.harnessPollTimer);
+    stopModelStream(s);
     if (s?.bot) stopMonitorStream(s);
     return;
   }
   overview();
   if (s?.view === "api") {
     refreshHarness(s, false);
+    startModelStream(s);
     return;
   }
   if (!s?.bot) return;
@@ -607,6 +619,7 @@ window.addEventListener("pageshow", (e) => {
   if (!e.persisted) return;
   overview();
   const s = getActiveSession();
+  if (s?.view === "api") startModelStream(s);
   if (s?.bot) {
     refreshNap(s);
     if (s.tab === "monitor") {

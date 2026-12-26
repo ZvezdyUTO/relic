@@ -15,11 +15,10 @@ from relic.observability.bus import BotLiveBus
 from relic.observability.tracer import MAX_PROGRESS, TurnTraceBuilder
 from relic.pipeline.decision.catalog import build_corpus_catalog, build_sticker_catalog
 from relic.pipeline.decision.selector import FullCorpusSelector
-from relic.providers.cli_harness import _StreamProgress
+from relic.domain.inference import BackendTimeoutError, InferenceResponse, RouteTarget
 from relic.runtime.bot_engine import BotEngine
 from relic.storage.chat_state_repo import ChatStateRepo
 from relic.storage.panel import CharacterPanel
-from tests.helpers import fake_text_resp
 
 
 class TestInferenceProgress(unittest.IsolatedAsyncioTestCase):
@@ -56,24 +55,19 @@ class TestInferenceProgress(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(saved), MAX_PROGRESS)
 
     async def test_retry_and_stream_signal_redaction(self) -> None:
-        async def complete(**kw):
-            if kw["model"] == "alpha":
-                raise TimeoutError("不可记录的错误正文")
-            progress = _StreamProgress(kw["on_progress"])
-            for kind, content in (("thinking", "不可记录的思考"), ("agent_response", "输入")):
-                progress.report({
-                    "event": "step_update",
-                    "step_update": {"step_type": kind, "text_delta": content},
-                })
-            return "回复1：\n1: 见过一次"
+        async def infer(target, req, *, on_progress):
+            if target.model == "alpha":
+                raise BackendTimeoutError("不可记录的错误正文")
+            on_progress("模型深度思考中…")
+            on_progress("正在生成回复（已输出 2 字）…")
+            return InferenceResponse("回复1：\n1: 见过一次")
 
         specs = [
-            {"model": model, "tier": tier, "pool": tier, "kind": "cli_harness", "timeout": 5,
-             "fast_mode": False, "client": SimpleNamespace(complete=complete)}
+            RouteTarget(tier, "acp:test", "acp", model, pool=tier)
             for model, tier in [("alpha", "primary"), ("beta", "backup")]
         ]
         gateway = SimpleNamespace(
-            tier_specs=lambda: specs,
+            tier_specs=lambda **kw: specs, infer=infer,
             quota_breaker=SimpleNamespace(is_open=lambda pool: (False, 0, "")),
         )
         tracer = TurnTraceBuilder(bot_id="b", platform="onebot_v11", chat_key="123")
@@ -97,12 +91,11 @@ class TestInferenceProgress(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("见过一次", json.dumps(history, ensure_ascii=False))
 
     async def test_nonstreaming_request_has_no_synthetic_first_chunk_or_raw_preview(self) -> None:
-        spec = {"model": "api", "tier": "primary", "pool": "primary", "timeout": 5,
-                "fast_mode": False, "client": object()}
+        spec = RouteTarget("primary", "openai", "openai", "api", pool="primary")
         gateway = SimpleNamespace(
-            tier_specs=lambda: [spec],
+            tier_specs=lambda **kw: [spec],
             quota_breaker=SimpleNamespace(is_open=lambda pool: (False, 0, "")),
-            create_text_completion=AsyncMock(return_value=fake_text_resp("<think>隐私思考</think>无效回复")),
+            infer=AsyncMock(return_value=InferenceResponse("<think>隐私思考</think>无效回复")),
         )
         tracer = TurnTraceBuilder(bot_id="b", platform="onebot_v11", chat_key="123")
         draft = await FullCorpusSelector(gateway).select_from_catalog(

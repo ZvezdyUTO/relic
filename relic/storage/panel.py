@@ -12,6 +12,7 @@ from relic.domain.settings import (
     BotSettings,
     default_settings_dict,
     effective_reply_policy,
+    effective_chat_model_override,
     normalize_settings,
 )
 from relic.storage.corpus_repo import CorpusRepo, rebuild_corpus_terms
@@ -468,6 +469,7 @@ class CharacterPanel:
             bot_peer_hourly_limit=bot_peer_hourly_limit,
             bot_peer_cooldown_sec=bot_peer_cooldown_sec,
             reply_policy=eff_policy,
+            chat_model_override=None if is_private else effective_chat_model_override(group_policies, chat),
             tone=tone,
         )
 

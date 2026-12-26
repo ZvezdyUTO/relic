@@ -14,7 +14,7 @@ from typing import Any, Iterator
 from urllib.parse import urlparse
 from urllib.parse import urlsplit
 
-from relic.domain.harness import harness_from_env, validate_harness_config
+from relic.domain.harness import harness_from_env, migrate_legacy_harness_config, validate_harness_config
 from relic.domain.settings import BOT_ID_RE, GENERIC_USER_ID_RE, QQ_ID_RE
 from relic.storage.migrations import Migration, current_schema_version, exec_ddl_statements, run_migrations
 from relic.storage.panel import CharacterPanel
@@ -745,7 +745,7 @@ class RegistryRepo:
         except FileNotFoundError:
             return harness_from_env(os.environ)
         data = json.loads(raw)
-        return {**validate_harness_config(data), "source": "panel", "rev": data["rev"]}
+        return migrate_legacy_harness_config(data)
 
     def save_harness_config(self, values: dict[str, Any]) -> dict[str, Any]:
         cfg = validate_harness_config(values)
@@ -791,9 +791,10 @@ class RegistryRepo:
         cfg = self.get_api_config()
         return {
             "rev": cfg["rev"],
-            "harness": {key: cfg["harness"][key] for key in (
-                "source", "rev", "enabled", "preset", "session_mode",
-            )},
+            "harness": {
+                **{key: cfg["harness"][key] for key in ("source", "rev", "version")},
+                "enabled": any(h["enabled"] for h in cfg["harness"]["harnesses"]),
+            },
             "base_url": cfg["base_url"],
             "has_api_key": bool(cfg["api_key"]),
             "api_key_masked": mask_key(cfg["api_key"]),

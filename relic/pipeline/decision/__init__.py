@@ -27,6 +27,7 @@ from relic.pipeline.decision.formatting import (
 from relic.pipeline.decision.prompting import (
     MAX_AVOID_PROMPT_LINES,
     build_full_corpus_messages,
+    build_inference_request,
     build_system_prompt,
     build_user_prompt,
     format_conversation_block,
@@ -62,6 +63,7 @@ __all__ = [
     "build_catalog_from_hits",
     "build_corpus_catalog",
     "build_full_corpus_messages",
+    "build_inference_request",
     "build_sticker_catalog",
     "build_system_prompt",
     "build_user_prompt",

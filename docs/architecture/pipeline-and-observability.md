@@ -13,20 +13,19 @@
 
 1. **全量语料装配与按群四维避重（`DecisionCoordinator.prepare_full_corpus`、`CorpusCatalog`）**：
    - 在线请求默认不做词面预筛选，直接从 `CorpusRepo.get_full_unique_replies()` 读取缓存的去重原话表，按稳定顺序编排为短编号 `1: 原句`（表情包白名单按 `asset_id` 稳定排序为 `E1: 内容说明`）；仅当语料超出硬字符预算或上游返回上下文超长错误时才触发确定性预算缩容。
-   - **动静分离 Prompt**：角色规则、接话三原则、全量语料与表情包白名单固定置于 `system` 前缀以利于跨群/私聊共享前缀缓存；当轮场景、气泡条数要求、近期对话（含说话人消歧、遥远引用锚点前后上下文、图片提示）与最多 40 条本群避重列表置于 `user` 消息（CLI 常驻会话续轮仅发送新增避重），且首行固定前缀避免斜杠命令劫持。
+   - **动静分离请求与会话分离**：决策层产出结构化 `InferenceRequest`（`relic/domain/inference.py`），将角色规则、接话三原则、全量语料与表情包白名单固化在静态前缀（附显式 `system_digest`）以利于跨群/私聊共享前缀缓存；当轮场景、气泡条数要求、近期对话（含说话人消歧、遥远引用锚点前后上下文、图片提示）、最多 40 条本群结构化避重列表与原始图片附件置于当轮动态字段。业务会话事实始终归 Relic 本地 `state.db` 持有，ACP 持久会话按 `(session_key, harness_id)` 独立管理：同 Harness 续轮仅发送增量对话与新增避重，切模型或推理强度时经 `session/set_config_option` 原地生效；切换不同 Harness 时新会话首轮自动从本地重放语料与近期群聊上下文完成无缝接续。
    - **按群四维避重**（各会话独立互不阻断）：① 对方刚说的那句（若本身在语料库内）；② 本群最近 30 条去重发出记录内或 7 天内发过的文字；③ 本群最近 15 条去重发出记录内或 2 天内发过的表情包；④ 本群并发在途尚未发完的原话与表情包。
 2. **编号 + 原文双重核对与避重抽签（`verifier.py`、`sampler.py`）**：
    - Prompt 默认要求模型直接输出 1 个最佳回复（可含连发文字与最多 1 张表情包），解析器同时兼容多候选 `6:3:1` 加权抽签。服务端对每一行执行「编号用来找，原文用来对」三态校验：① 编号与原文大体一致（容忍标点、全半角、轻微抄错或只抄开头）→ 一律采用语料库精确原句；② 编号错但原文唯一命中语料库 → 按原文认回库内原句；③ 均对不上 → 丢弃该行并**立即截断该候选后续句子**。
    - **避重滤除与开头抢救**：任一行命中四维避重的候选整条滤除，剩余完整候选按原始名次权重 `6:3:1` 抽签；若全部候选均命中避重，依次尝试各候选最长的无避重开头前缀并按权重抽签；仍无可用项则直接进入本地匹配兜底。
    - **纯原话多层复核**：除 `parse_and_verify_candidates` 与 `CharacterEngine.decide_full_corpus` 校验外，`BotEngine` 在发送前还在 `_reserve_lock` 下对 `panel.db` 执行 `has_exact_replies` 精确原话复核、表情包白名单复核、并发冲突占坑与备选候选切换。
-3. **主动插话轻量门控、内联看图与六级降级链路（`FullCorpusSelector`、`OpenAICompatGateway`、`CliHarnessClient`）**：
-   - 群聊主动插话（`direct=False`）可选配置轻量门控模型（Harness `proactive_model` / `RELIC_HARNESS_PROACTIVE_MODEL` 或 `RELIC_PROACTIVE_GATE_MODEL`），先以无语料、无避重的短上下文判断 `是/否`，拒绝或异常时直接静默跳过主力模型；私聊与直接被 @ / 引用不经过门控。
-   - 当 CLI Harness 接管推理且未单独配置 OpenAI `vision_model` 时，本轮图片缩略图直接写入当前会话隔离临时目录并在本轮结束后清理，仅放行对该图片的只读调用而不另起独立视觉进程。
-   - 可用 `RELIC_DEEPSEEK_THINKING_BOTS` 指定以逗号分隔的角色 ID。仅这些角色走官方 `api.deepseek.com` 的 `deepseek-chat` 全库选句时启用推理，输出预算至少 8192 token。留空沿用服务商默认值。CLI 模型、其他服务商及降级顺序不受影响。
-   - CLI 首次打包大语料库时，把当轮对话放在规则之后、语料库之前，并压缩编号后的分隔空格，降低单条输入尾部截断导致对话缺失的风险。后续轮次继续沿用会话，普通 API 的静态前缀不变。
-   - 模型无可用候选（超时、接口报错、返回为空、试图调用工具、零有效核对行或额度耗尽）时，依次尝试：① 常规请求（`primary`）→ ② 快速请求（`fast`）→ ③ 可选备用模型（`backup`）→ ④ 可选 Relay 兼容接口（`relay`）→ ⑤ 本地字词匹配（`local_match`）→ ⑥ 随机原句（`random_original`，仅 `direct`）。
-   - 若通过 `RELIC_HARNESS_*` 显式启用通用外部 CLI Harness（`relic/providers/cli_harness.py`，默认关闭），其配置的模型层优先承接 `primary` / `fast` / `backup`，面板 OpenAI 兼容模型自动退为 `relay` 兜底层；CLI 子进程固定运行在隔离空临时目录，流式解析输出并在检测到工具调用事件时立即终止进程并进入下一降级层。
-   - 识别到 429 或额度耗尽错误时，`QuotaCircuitBreaker` 对对应额度池熔断（按恢复提示跳过，最长 30 分钟；切换 API 配置或密钥后立即重置）。
+3. **统一推理路由、轻量门控、原生传图与六级降级链路（`FullCorpusSelector`、`OpenAICompatGateway`、`AcpHarnessPool`）**：
+   - 群聊主动插话（`direct=False`）可选配置 `proactive_gate` 槽位（或 `RELIC_PROACTIVE_GATE_MODEL`），复用同一推理接口以无语料、无避重的短上下文判断 `是/否`，拒绝或异常时直接静默跳过主力模型；私聊与直接被 @ / 引用不经过门控。
+   - 当主路由目标声明原生图片能力（如 ACP `promptCapabilities.image`）且未单独配置 `vision` 槽位时，本轮图片直接作为标准多模态 `image` block 随当轮请求送入模型；否则回退到独立 `vision` 槽位生成简短文字描述。
+   - 可用 `RELIC_DEEPSEEK_THINKING_BOTS` 指定以逗号分隔的角色 ID。仅这些角色走官方 `api.deepseek.com` 的 `deepseek-chat` 全库选句时启用推理，输出预算至少 8192 token。留空沿用服务商默认值。ACP 模型、其他服务商及降级顺序不受影响。
+   - 模型无可用候选（超时、接口报错、返回为空、试图调用工具、零有效核对行或额度耗尽）时，依次尝试：① 常规请求（`primary`，若该群配置了分群模型/Harness 覆盖则优先尝试覆盖目标）→ ② 快速请求（`fast`）→ ③ 可选备用模型（`backup`）→ ④ 可选 Relay 兼容接口（`relay`）→ ⑤ 本地字词匹配（`local_match`）→ ⑥ 随机原句（`random_original`，仅 `direct`）。
+   - 多实例 ACP Harness 池（`relic/providers/acp_pool.py`）与 `QuotaCircuitBreaker`（`relic/providers/quota.py`）在 `BotManager` 层跨角色共享；ACP 子进程固定运行在隔离临时空目录，通过握手自动发现能力与 `configOptions` 目录，收到 `session/request_permission` 或未授权 `tool_call` 时直接回绝并触发 `session/cancel` 优雅中断当前轮而不销毁连接。
+   - 识别到 429 或额度耗尽错误时，`QuotaCircuitBreaker` 对对应额度池熔断（按恢复提示跳过，最长 30 分钟；配置变更或控制台手动重置后立即解除）。
    - `direct` 轮次在语料非空时由六级降级兜底保证产出合法原话；`proactive` 轮次允许模型显式输出沉默，且模型全线异常时降级为静默（`via="unavailable"`）而不强行发送低置信本地匹配。
 4. **可插拔本地/混合召回与 PostReranker 安全护栏（`RetrievalPipeline`）**：
    - `RecallRouteRegistry` 并发执行已注册 `RecallRoute`，单路超时或异常隔离记录在 `route_errors`，`asyncio.CancelledError` 必须向上传播。

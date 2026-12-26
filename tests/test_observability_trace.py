@@ -27,8 +27,7 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
         self._env_patch = patch.dict(
             os.environ,
             {
-                "RELIC_HARNESS_PRESET": "",
-                "RELIC_HARNESS_BIN": "",
+                "RELIC_ACP_COMMAND": "",
                 "RELIC_RELAY_BASE_URL": "",
             },
             clear=False,

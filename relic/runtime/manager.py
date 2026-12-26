@@ -10,14 +10,14 @@ from typing import Any
 
 from relic.domain.ports import PlatformConnection, PlatformDriver, PlatformSender
 from relic.domain.settings import GENERIC_USER_ID_RE
-from relic.observability.bus import ObservabilityHub
+from relic.observability.bus import ModelMonitorBus, ObservabilityHub
 from relic.observability.logger import get_logger
 from relic.pipeline.decision.coordinator import CharacterEngine
 from relic.platforms.onebot.webui import NapCatWebUIClient
 from relic.platforms.registry import PlatformRegistry, DEFAULT_PLATFORM_REGISTRY
-from relic.providers.cli_harness import resolve_harness_binary
+from relic.providers.acp_pool import AcpHarnessPool
 from relic.providers.media import VisionRecognizer
-from relic.providers.openai_compat import OpenAICompatGateway
+from relic.providers.gateway import OpenAICompatGateway, QuotaCircuitBreaker
 from relic.runtime.bot_engine import BotEngine
 from relic.runtime.jobs import EnrichmentJob
 from relic.storage.chat_state_repo import ChatStateRepo
@@ -62,6 +62,9 @@ class BotManager:
         self.platforms = platforms or DEFAULT_PLATFORM_REGISTRY
         self.auto_connect = auto_connect
         self.obs_hub = ObservabilityHub()
+        self.model_bus = ModelMonitorBus()
+        self.quota_breaker = QuotaCircuitBreaker()
+        self.acp_pool = AcpHarnessPool(on_event=self.model_bus.emit)
         self.runtimes: dict[str, BotRuntime] = {}
         self.enrichment_jobs: dict[str, EnrichmentJob] = {}
         self.persona_tasks: dict[str, set[asyncio.Task[Any]]] = {}
@@ -137,6 +140,7 @@ class BotManager:
         task.add_done_callback(lambda t: bucket.discard(t))
 
     async def start_background(self) -> None:
+        await self.acp_pool.apply_config_hot(await asyncio.to_thread(self.reg.get_harness_config))
         if self.auto_connect:
             for card in self.reg.cards():
                 if card["active"]:
@@ -199,7 +203,10 @@ class BotManager:
             store = ChatStateRepo(panel.folder / "state.db")
             obs = ObservabilityRepo(store)
 
-        eng = CharacterEngine(entry["name"], self.reg.get_api_config)
+        eng = CharacterEngine(
+            entry["name"], self.reg.get_api_config, acp_pool=self.acp_pool,
+            quota_breaker=self.quota_breaker, monitor_bus=self.model_bus,
+        )
         bus = self.obs_hub.bus_for(bot_id)
         bus.bind_loop()
 
@@ -586,39 +593,19 @@ class BotManager:
     async def harness_runtime_summary(self, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         if cfg is None:
             cfg = await asyncio.to_thread(self.reg.get_api_config)
-        resolved = await asyncio.to_thread(resolve_harness_binary, cfg["harness"])
-        sessions = []
-        tiers: dict[tuple[str, str, str], dict[str, Any]] = {}
-        # Worker state and client retirement belong to the runtime event loop.
-        for bot_id, rt in self.runtimes.items():
-            snapshot = rt.eng.gateway.routing_snapshot(cfg)
-            identity = {"bot_id": bot_id, "bot_name": rt.eng.name}
-            sessions.extend({**s, **identity} for s in snapshot["active_sessions"])
-            for tier in snapshot["tiers"]:
-                key = (tier["tier"], tier["pool"], tier["model"])
-                row = tiers.setdefault(key, {**tier, "open_bots": []})
-                if tier["circuit_open"]:
-                    row["open_bots"].append({
-                        **identity, "remaining_sec": tier["circuit_remaining_sec"],
-                        "reason": tier["circuit_reason"],
-                    })
-                    if not row["circuit_open"] or tier["circuit_remaining_sec"] > row["circuit_remaining_sec"]:
-                        row.update(tier)
-        routes = list(tiers.values())
-        if not self.runtimes:
-            preview = OpenAICompatGateway(lambda: cfg)
+        await self.acp_pool.apply_config_hot(cfg["harness"])
+        if self.runtimes:
+            snapshot = next(iter(self.runtimes.values())).eng.gateway.routing_snapshot(cfg)
+        else:
+            preview = OpenAICompatGateway(lambda: cfg, acp_pool=self.acp_pool, quota_breaker=self.quota_breaker)
             try:
-                routes = preview.routing_snapshot()["tiers"]
+                snapshot = preview.routing_snapshot(cfg)
             finally:
                 await preview.close()
-        return {
-            "resolved_binary": resolved, "executable_ok": bool(resolved),
-            "tiers": routes, "active_sessions": sessions, "bot_count": len(self.runtimes),
-        }
+        return {**snapshot, "bot_count": len(self.runtimes)}
 
     async def reset_harness_sessions(self) -> int:
-        gateways = [rt.eng.gateway for rt in self.runtimes.values()]
-        return sum(await asyncio.gather(*(gw.reset_harness_sessions() for gw in gateways)))
+        return await self.acp_pool.close_all_sessions()
 
     def runtime_summary(self, bot_id: str) -> dict[str, Any]:
         bid = self._norm_id(bot_id)
@@ -644,3 +631,5 @@ class BotManager:
         for bot_id in list(all_ids):
             async with self.lock_for(bot_id):
                 await self._stop_bot_unlocked(bot_id, update_db=False, cancel_all_jobs=True)
+        await self.acp_pool.close()
+        self.model_bus.close()

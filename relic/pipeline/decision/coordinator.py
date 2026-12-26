@@ -19,6 +19,8 @@ from relic.domain.pipeline import (
     TurnContext,
 )
 from relic.domain.ports import ReplyCritic, ReplySelector, RetrievalPlanner
+from relic.domain.settings import effective_chat_model_override
+from relic.observability.bus import ModelMonitorBus
 from relic.observability.tracer import TurnTraceBuilder
 from relic.pipeline.decision.catalog import (
     CorpusCatalog,
@@ -34,7 +36,8 @@ from relic.pipeline.decision.selector import FullCorpusSelector, SILENT_ACTION, 
 from relic.pipeline.ingestion.text_utils import strip_leading_bot_mention
 from relic.pipeline.retrieval.quality import CANDIDATE_LIMIT
 from relic.pipeline.retrieval.service import DEFAULT_RETRIEVAL_PIPELINE, RetrievalPipeline
-from relic.providers.openai_compat import OpenAICompatGateway
+from relic.providers.acp_pool import AcpHarnessPool
+from relic.providers.gateway import OpenAICompatGateway, QuotaCircuitBreaker
 
 
 @dataclass(slots=True)
@@ -126,9 +129,15 @@ class CharacterEngine:
         critic: ReplyCritic | None = None,
         rng: random.Random | None = None,
         allow_models: bool = True,
+        acp_pool: AcpHarnessPool | None = None,
+        quota_breaker: QuotaCircuitBreaker | None = None,
+        monitor_bus: ModelMonitorBus | None = None,
     ) -> None:
         self.name = name
-        self.gateway = OpenAICompatGateway(api_provider, allow_models=allow_models)
+        self.gateway = OpenAICompatGateway(
+            api_provider, allow_models=allow_models, acp_pool=acp_pool,
+            quota_breaker=quota_breaker, monitor_bus=monitor_bus,
+        )
         self.rng = rng or random.Random()
         self.planner: RetrievalPlanner | None = planner
         self.selector: ReplySelector = selector or FullCorpusSelector(self.gateway, rng=self.rng)
@@ -145,9 +154,8 @@ class CharacterEngine:
     def vision(self) -> str:
         return self.gateway.vision_model
 
-    @property
-    def inline_vision_enabled(self) -> bool:
-        return self.gateway.inline_vision_enabled
+    def inline_vision_enabled(self, chat_override=None) -> bool:
+        return self.gateway.inline_vision_enabled(chat_override)
 
     def embedding_snapshot(self) -> tuple[Any, str, str]:
         """Return an atomic (client, embedding_model, base_url) tuple from a single gateway refresh."""
@@ -190,9 +198,7 @@ class CharacterEngine:
             direct=direct,
             private=private,
             quoted_message=quoted_message,
-            quoted_context=quoted_context,
             visual_tags=visual,
-            inline_image_names=tuple(name for name, _ in (turn_images or ())),
             timing=timing,
             persona=str(config.get("persona") or ""),
             persona_memory=str(config.get("persona_memory") or ""),
@@ -259,6 +265,10 @@ class CharacterEngine:
             quoted_context=quoted_context,
             visual_tags=visual,
             inline_image_names=tuple(name for name, _ in (turn_images or ())),
+            chat_model_override=None if private else (
+                eff_cfg.get("chat_model_override")
+                or effective_chat_model_override(eff_cfg.get("group_policies"), chat_key)
+            ),
             timing=timing,
             persona=str(eff_cfg.get("persona") or ""),
             persona_memory=str(eff_cfg.get("persona_memory") or ""),

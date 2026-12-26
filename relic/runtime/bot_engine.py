@@ -1622,7 +1622,8 @@ class BotEngine:
                 use_inline_vision = bool(
                     self.vision
                     and not use_separate_vision
-                    and getattr(self.engine, "inline_vision_enabled", False)
+                    and hasattr(self.engine, "inline_vision_enabled")
+                    and self.engine.inline_vision_enabled((config or {}).get("chat_model_override"))
                     and hasattr(self.vision, "fetch_images")
                 )
                 if (use_separate_vision or use_inline_vision) and not link_request:

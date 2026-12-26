@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import re
+import json
+import time
 from typing import Any
 
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from relic import APP_VERSION
-from relic.domain.harness import HARNESS_PRESETS
-from relic.providers.cli_harness import probe_cli_harness
+from relic.providers.openai_compat import fetch_openai_models
 from relic.storage.registry_repo import url_origin
 from relic.web.deps import WebContext
 from relic.web.security import read_json_bounded
@@ -72,32 +72,37 @@ def build_system_router(ctx: WebContext) -> APIRouter:
 
     async def harness_state() -> dict[str, Any]:
         cfg = await asyncio.to_thread(ctx.reg.get_api_config)
-        return {"config": cfg["harness"], "runtime": await ctx.manager.harness_runtime_summary(cfg)}
+        return {
+            "config": cfg["harness"], "api": await asyncio.to_thread(ctx.reg.api_config_public),
+            "runtime": await ctx.manager.harness_runtime_summary(cfg),
+        }
 
+    @router.get("/api/models/state")
     @router.get("/api/harness")
     async def get_harness() -> dict[str, Any]:
-        return {**await harness_state(), "presets": HARNESS_PRESETS}
+        return await harness_state()
 
     @router.post("/api/harness")
     async def save_harness(request: Request) -> Any:
         body = await read_json_bounded(request)
         try:
             if body.get("reset_to_env") is True and len(body) == 1:
-                await asyncio.to_thread(ctx.reg.reset_harness_config)
+                new_cfg = await asyncio.to_thread(ctx.reg.reset_harness_config)
             else:
-                if "enabled" not in body:
-                    raise ValueError("请明确指定是否启用 Harness")
-                await asyncio.to_thread(ctx.reg.save_harness_config, body)
+                if "harnesses" not in body:
+                    raise ValueError("请填写 Harness 列表")
+                new_cfg = await asyncio.to_thread(ctx.reg.save_harness_config, body)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        return {**await harness_state(), "api": await asyncio.to_thread(ctx.reg.api_config_public)}
+        await ctx.manager.acp_pool.apply_config_hot(new_cfg)
+        return await harness_state()
 
     @router.post("/api/harness/test")
     async def test_harness(request: Request) -> Any:
         body = await read_json_bounded(request)
         try:
             cfg = body or await asyncio.to_thread(ctx.reg.get_harness_config)
-            return await probe_cli_harness(cfg)
+            return await ctx.manager.acp_pool.probe_harness(cfg)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -105,6 +110,86 @@ def build_system_router(ctx: WebContext) -> APIRouter:
     async def reset_harness_sessions(request: Request) -> dict[str, Any]:
         await read_json_bounded(request)
         return {"ok": True, "closed": await ctx.manager.reset_harness_sessions()}
+
+    @router.get("/api/models/stream")
+    async def model_stream(request: Request) -> StreamingResponse:
+        bus = ctx.manager.model_bus
+
+        async def events():
+            queue = bus.subscribe()
+            try:
+                kind = "snapshot"
+                while not bus.closed and not await request.is_disconnected():
+                    runtime = await ctx.manager.harness_runtime_summary()
+                    frame = {"type": kind, "ts": time.time(), "runtime": runtime}
+                    yield f"data: {json.dumps(frame, ensure_ascii=False)}\n\n"
+                    kind = "heartbeat"
+                    deadline = time.monotonic() + 15
+                    while (remaining := deadline - time.monotonic()) > 0:
+                        if bus.closed or await request.is_disconnected():
+                            return
+                        try:
+                            event = await asyncio.wait_for(queue.get(), min(remaining, 2.0))
+                        except TimeoutError:
+                            continue
+                        if event is None:
+                            return
+                        yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            finally:
+                bus.unsubscribe(queue)
+
+        return StreamingResponse(events(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+    @router.post("/api/models/harnesses/{harness_id}/refresh")
+    async def refresh_harness(harness_id: str, request: Request) -> dict:
+        await read_json_bounded(request)
+        try:
+            harness = await ctx.manager.acp_pool.refresh_harness(harness_id)
+        except KeyError:
+            raise HTTPException(404, "Harness 未启用或不存在") from None
+        except Exception as exc:
+            raise HTTPException(502, f"连接 Harness 失败，检查命令和参数（{type(exc).__name__}）") from exc
+        return {"harness": harness, "runtime": await ctx.manager.harness_runtime_summary()}
+
+    @router.post("/api/models/harnesses/{harness_id}/efforts")
+    async def model_efforts(harness_id: str, request: Request) -> dict:
+        body = await read_json_bounded(request)
+        model_id = body.get("model_id")
+        if not isinstance(model_id, str) or not model_id.strip() or len(model_id) > 160 or not model_id.isprintable():
+            raise HTTPException(400, "请指定有效的模型 ID")
+        try:
+            efforts = await ctx.manager.acp_pool.model_efforts(harness_id, model_id.strip())
+        except KeyError:
+            raise HTTPException(404, "Harness 未启用或不存在") from None
+        except Exception as exc:
+            raise HTTPException(502, f"无法获取推理强度（{type(exc).__name__}）") from exc
+        return {"model_id": model_id.strip(), "efforts": efforts}
+
+    async def session_key(request: Request) -> tuple[str, str]:
+        body = await read_json_bounded(request)
+        key, hid = body.get("session_key"), body.get("harness_id")
+        if not all(isinstance(v, str) and v for v in (key, hid)):
+            raise HTTPException(400, "请指定会话和 Harness")
+        return key, hid
+
+    @router.post("/api/models/sessions/cancel")
+    async def cancel_session(request: Request) -> dict:
+        return {"ok": await ctx.manager.acp_pool.cancel_session(*await session_key(request))}
+
+    @router.post("/api/models/sessions/close")
+    async def close_session(request: Request) -> dict:
+        return {"ok": await ctx.manager.acp_pool.close_session(*await session_key(request))}
+
+    @router.post("/api/models/quota/reset")
+    async def reset_quota(request: Request) -> dict:
+        body = await read_json_bounded(request)
+        pool = body.get("pool", "")
+        if not isinstance(pool, str) or len(pool) > 80 or not pool.isprintable():
+            raise HTTPException(400, "额度池名称无效")
+        pool = pool.strip() or None
+        ctx.manager.quota_breaker.reset(pool)
+        ctx.manager.model_bus.emit("quota_reset", {"pool": pool})
+        return {"ok": True, "runtime": await ctx.manager.harness_runtime_summary()}
 
     @router.get("/api/api-config")
     async def get_api_config() -> dict[str, Any]:
@@ -134,46 +219,48 @@ def build_system_router(ctx: WebContext) -> APIRouter:
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+        ctx.manager.model_bus.emit("config", {})
         return {"api": pub}
+
+    async def api_credentials(body: dict) -> tuple[str, str, str]:
+        current = await asyncio.to_thread(ctx.reg.get_api_config)
+        provided_key = _opt_str(body, "api_key").strip()
+        base = _opt_str(body, "base_url", "" if provided_key else current["base_url"]).strip()
+        if provided_key and not base:
+            raise ValueError("测试新 API Key 时必须明确填写 API Base URL")
+        if not base or not (provided_key or current["api_key"]):
+            raise ValueError("请先填写 Base URL 和 API Key")
+        origin = url_origin(base)
+        if not origin or origin[0] not in ("http", "https"):
+            raise ValueError("Base URL 需以 http:// 或 https:// 开头")
+        if not provided_key and origin != url_origin(current["base_url"]):
+            raise ValueError("更换或首次指定 API 域名/端口时不能复用旧 Key，请先填写新的 API Key")
+        return base, provided_key or current["api_key"], current["chat_model"]
+
+    @router.post("/api/models/api-models")
+    async def api_models(request: Request) -> dict:
+        try:
+            base, key, _ = await api_credentials(await read_json_bounded(request))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        try:
+            async with asyncio.timeout(10):
+                return {"models": await fetch_openai_models(base, key)}
+        except TimeoutError:
+            raise HTTPException(504, "获取模型列表超时，请检查接口地址") from None
+        except Exception as exc:
+            raise HTTPException(502, "无法获取模型列表，请检查接口地址、密钥和 /models 支持情况") from exc
 
     @router.post("/api/api-config/test")
     async def test_api_config(request: Request) -> Any:
         body = await read_json_bounded(request)
         try:
-            provided_key = _opt_str(body, "api_key", "").strip()
-            provided_base = _opt_str(body, "base_url", "").strip()
-            provided_model = _opt_str(body, "chat_model", "").strip()
+            base_url, api_key, default_model = await api_credentials(body)
+            model = _opt_str(body, "chat_model").strip() or default_model
+            if not model:
+                raise ValueError("请先填写对话模型名称")
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        current = await asyncio.to_thread(ctx.reg.get_api_config)
-        model = provided_model or current["chat_model"]
-        if provided_key:
-            if not provided_base:
-                return JSONResponse(
-                    {"error": "测试新 API Key 时必须明确填写 API Base URL"}, status_code=400
-                )
-            base_url, api_key = provided_base, provided_key
-        else:
-            base_url = provided_base if "base_url" in body else current["base_url"]
-            if (
-                current["api_key"]
-                and base_url
-                and (
-                    not current["base_url"]
-                    or url_origin(base_url) != url_origin(current["base_url"])
-                )
-            ):
-                return JSONResponse(
-                    {"error": "更换或首次指定 API 域名/端口时不能复用旧 Key，请先填写新的 API Key"},
-                    status_code=400,
-                )
-            api_key = current["api_key"]
-        if not (base_url and api_key and model):
-            return JSONResponse(
-                {"error": "请先填写 Base URL、API Key 和对话模型名称"}, status_code=400
-            )
-        if not re.match(r"^https?://", base_url, re.IGNORECASE):
-            return JSONResponse({"error": "Base URL 需以 http:// 或 https:// 开头"}, status_code=400)
         try:
             return await ctx.api_tester(base_url, api_key, model)
         except Exception as exc:

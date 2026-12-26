@@ -7,9 +7,14 @@ import math
 import random
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from relic.domain.inference import (
+    BackendTimeoutError, ContextLengthError, ImageAttachment, InferenceError, QuotaExceededError,
+    ToolCallRejectedError,
+)
 from relic.domain.models import text_digest
 from relic.domain.pipeline import DraftDecision, RetrievalPlan, TurnContext, VerifiedCandidate
 from relic.pipeline.decision.catalog import (
@@ -22,19 +27,14 @@ from relic.pipeline.decision.catalog import (
 )
 from relic.pipeline.decision.prompting import (
     MAX_AVOID_PROMPT_LINES,
-    build_full_corpus_messages,
+    build_inference_request,
     format_conversation_block,
 )
 from relic.pipeline.decision.sampler import filter_and_draw_candidate
 from relic.pipeline.decision.verifier import parse_and_verify_candidates
 from relic.pipeline.ingestion.text_utils import retrieve_corpus_bm25, strip_leading_bot_mention
-from relic.providers.cli_harness import HarnessToolCallError
+from relic.providers.gateway import OpenAICompatGateway
 from relic.providers.media import sticker_request
-from relic.providers.openai_compat import (
-    OpenAICompatGateway,
-    detect_quota_exhausted,
-    is_context_length_error,
-)
 
 SILENT_ACTION: dict[str, Any] = {"action": "silent"}
 
@@ -378,7 +378,7 @@ class FullCorpusSelector:
         blocked_stickers = frozenset(ctx.avoid_sticker_ids)
         query, quoted_text, previous = _extract_query_inputs(ctx)
 
-        tier_specs = self.gateway.tier_specs()
+        tier_specs = self.gateway.tier_specs(chat_override=ctx.chat_model_override)
         has_model = bool(tier_specs)
 
         if "reply" not in options:
@@ -386,7 +386,7 @@ class FullCorpusSelector:
                 action="silent",
                 via="model" if has_model else "local",
                 tier="silent",
-                model=tier_specs[0]["model"] if tier_specs else "",
+                model=tier_specs[0].model if tier_specs else "",
                 elapsed_ms=int((time.monotonic() - t0) * 1000),
             )
 
@@ -401,7 +401,7 @@ class FullCorpusSelector:
         attempts: list[dict[str, Any]] = []
         last_error = ""
         last_detail: dict[str, Any] = {}
-        last_model = tier_specs[0]["model"] if tier_specs else ""
+        last_model = tier_specs[0].model if tier_specs else ""
         last_verification: dict[str, Any] = {}
         last_avoidance: dict[str, Any] = {}
         last_candidates: list[dict[str, Any]] = []
@@ -415,7 +415,7 @@ class FullCorpusSelector:
                 else None
             )
             if gate_spec is not None:
-                notify(str(gate_spec.get("model") or ""), "主动插话门控判断中…")
+                notify(gate_spec.model, "主动插话门控判断中…")
             worthwhile, gate_info = await self.gateway.check_proactive_worthwhile(
                 conversation_block=format_conversation_block(ctx),
                 bot_name=ctx.bot_name,
@@ -453,15 +453,16 @@ class FullCorpusSelector:
                 active_corpus = corpus
             shrunk_on_ctx_err = False
 
+            # Sandbox runs must never reuse a live chat's history.
+            persistent = panel is not None and ctx.chat_key not in ("", "sandbox", "sim")
+            session_key = f"{ctx.bot_id or ctx.bot_name}:{ctx.chat_key}" if persistent else ""
+            panel_path = getattr(panel, "path", None)
+            store_path = ""
+            if persistent and panel_path and str(panel_path) != ":memory:":
+                store_path = str(Path(panel_path).parent / "acp_sessions.json")
+            images = tuple(ImageAttachment("image/jpeg", data, name) for name, data in turn_images)
             for spec in tier_specs:
-                tier = str(spec["tier"])
-                pool = str(spec["pool"])
-                pool_gen = int(spec.get("pool_gen", 0))
-                kind = str(spec.get("kind") or "openai")
-                model = str(spec["model"])
-                timeout = float(spec["timeout"])
-                fast_mode = bool(spec["fast_mode"])
-                client = spec["client"]
+                tier, pool, model = spec.tier, spec.pool, spec.model
                 last_model = model
 
                 is_open, rem_sec, open_reason = self.gateway.quota_breaker.is_open(pool)
@@ -484,57 +485,20 @@ class FullCorpusSelector:
                 tier_budget_attempts = 2 if not shrunk_on_ctx_err else 1
                 for _sub in range(tier_budget_attempts):
                     avoid_lines = _resolve_prompt_avoid_lines(ctx, active_corpus, stickers)
-                    messages = build_full_corpus_messages(
-                        ctx,
-                        active_corpus,
-                        stickers,
-                        avoid_lines=avoid_lines,
-                        fast_mode=fast_mode,
+                    req = build_inference_request(
+                        ctx, active_corpus, stickers, avoid_lines=avoid_lines, fast_mode=spec.fast_mode,
+                        session_key=session_key, session_store_path=store_path, images=images if spec.supports_image else (),
                     )
                     t_req = time.monotonic()
                     notify(model, f"尝试 {tier} 层推理…")
                     try:
-                        if kind == "cli_harness":
-                            # Disable persistent sessions for one-off sandbox simulations so they never collide with live rooms.
-                            is_sandbox = (not ctx.chat_key) or (ctx.chat_key in ("sandbox", "sim")) or (panel is None)
-                            sess_key = (
-                                ""
-                                if is_sandbox
-                                else f"{ctx.bot_id or ctx.bot_name}:{ctx.chat_key}"
-                            )
-                            store_path: Path | None = None
-                            panel_path = getattr(panel, "path", None)
-                            if panel_path and str(panel_path) != ":memory:" and not is_sandbox:
-                                store_path = Path(panel_path).parent / "harness_sessions.json"
-                            tier_prog = (
-                                (lambda msg, _m=model: on_progress(_m, msg))
-                                if on_progress is not None
-                                else None
-                            )
-                            raw_content = await client.complete(
-                                messages=messages,
-                                model=model,
-                                timeout=timeout,
-                                session_key=sess_key,
-                                session_store_path=store_path,
-                                turn_images=turn_images,
-                                on_progress=tier_prog,
-                            )
-                            raw_msg = None
-                        else:
-                            resp = await self.gateway.create_text_completion(
-                                messages=messages,
-                                bot_id=ctx.bot_id,
-                                max_tokens=1024 if fast_mode else 2048,
-                                model=model,
-                                timeout=timeout,
-                                client_override=client,
-                            )
-                            raw_msg = resp.choices[0].message if getattr(resp, "choices", None) else None
-                            raw_content = getattr(raw_msg, "content", None) if raw_msg is not None else ""
+                        response = await self.gateway.infer(
+                            spec, replace(req, timeout=spec.timeout), on_progress=lambda detail: notify(model, detail),
+                        )
+                        raw_content = response.text
                     except asyncio.CancelledError:
                         raise
-                    except HarnessToolCallError:
+                    except ToolCallRejectedError:
                         notify(model, "工具调用被拒绝")
                         req_ms = int((time.monotonic() - t_req) * 1000)
                         attempts.append(
@@ -548,19 +512,14 @@ class FullCorpusSelector:
                         last_error = "tool_call_rejected"
                         last_detail = {"reason": "tool_call_rejected", "tier": tier}
                         break
-                    except Exception as exc:
+                    except InferenceError as exc:
                         req_ms = int((time.monotonic() - t_req) * 1000)
-                        is_quota, skip_sec = detect_quota_exhausted(exc)
+                        is_quota = isinstance(exc, QuotaExceededError)
                         safe_msg = _safe_error_summary(exc)
-                        failure = "请求超时" if isinstance(exc, TimeoutError) else "请求失败"
+                        failure = "请求超时" if isinstance(exc, BackendTimeoutError) else "请求失败"
                         notify(model, "额度不足" if is_quota else failure)
                         if is_quota:
-                            self.gateway.quota_breaker.trip(
-                                pool,
-                                skip_sec,
-                                reason=type(exc).__name__,
-                                expected_gen=pool_gen,
-                            )
+                            skip_sec = exc.skip_seconds
                             attempts.append(
                                 {
                                     "tier": tier,
@@ -581,7 +540,7 @@ class FullCorpusSelector:
                             }
                             break
 
-                        if is_context_length_error(exc) and not shrunk_on_ctx_err and active_corpus.total_chars > 16_000:
+                        if isinstance(exc, ContextLengthError) and not shrunk_on_ctx_err and active_corpus.total_chars > 16_000:
                             shrunk_on_ctx_err = True
                             smaller = min(100_000, max(16_000, int(active_corpus.total_chars * 0.55)))
                             active_corpus, _ = await asyncio.to_thread(
@@ -602,7 +561,7 @@ class FullCorpusSelector:
                             )
                             continue
 
-                        err_name = "TimeoutError" if isinstance(exc, TimeoutError) else type(exc).__name__
+                        err_name = "TimeoutError" if isinstance(exc, BackendTimeoutError) else type(exc).__name__
                         attempts.append(
                             {
                                 "tier": tier,
@@ -623,21 +582,6 @@ class FullCorpusSelector:
                         break
 
                     req_ms = int((time.monotonic() - t_req) * 1000)
-                    # Never treat tool calls as valid full-corpus reply output (派经 e.3).
-                    if raw_msg is not None and getattr(raw_msg, "tool_calls", None):
-                        notify(model, "工具调用被拒绝")
-                        attempts.append(
-                            {
-                                "tier": tier,
-                                "model": model,
-                                "elapsed_ms": req_ms,
-                                "status": "tool_call_rejected",
-                            }
-                        )
-                        last_error = "tool_call_rejected"
-                        last_detail = {"reason": "tool_call_rejected", "tier": tier}
-                        break
-
                     if not isinstance(raw_content, str) or not raw_content.strip():
                         notify(model, "空响应")
                         attempts.append(

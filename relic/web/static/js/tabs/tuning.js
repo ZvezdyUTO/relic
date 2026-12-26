@@ -1,4 +1,5 @@
 import { $, button, icon, node, toggle } from "../dom.js";
+import { paintRoomModels } from "./models.js";
 
 const INTERVAL = "proactive_interval";
 export const MAX_INTERVAL = 604800;
@@ -55,7 +56,7 @@ function globalEdit(state, key, value, clearAll) {
   const previous = key && base(state, key);
   const removed = [];
   for (const [id, overrides] of Object.entries(state.group_policies)) {
-    const fields = Object.entries(overrides).filter(([name]) => clearAll ? labels.has(name) : name === key);
+    const fields = Object.entries(overrides).filter(([name]) => clearAll || name === key);
     if (fields.length) removed.push([id, Object.fromEntries(fields)]);
   }
   return (target, undo = false) => {
@@ -83,7 +84,8 @@ export function initTuning(s, { changed, savePolicy }) {
   const dialog = node("dialog", null, "tc-dialog");
   dialog.setAttribute("aria-labelledby", "tc-question");
   footer.append(locate, feedback, clear, revert);
-  root.replaceChildren(cards, footer, dialog);
+  const models = node("div", null, "tc-models");
+  root.replaceChildren(cards, models, footer, dialog);
   s.controller.signal.addEventListener("abort", () => dialog.close(), { once: true });
 
   let room = "", undo = null;
@@ -103,9 +105,23 @@ export function initTuning(s, { changed, savePolicy }) {
     if (id !== room && undo?.room) resetUndo();
     room = id;
     for (const update of refresh) update();
+    paintRoomModels(s, models, room ? own() : null, ({ backend, model, effort }) => {
+      if (id !== room) return;
+      const next = { ...own() };
+      for (const [key, value] of Object.entries({ model_backend: backend, model_id: model, model_effort: effort })) {
+        if (value) next[key] = value;
+        else delete next[key];
+      }
+      if (!backend) return changeGroup(next, "本群已继承全局路由");
+      undo = { room, rev: s.rev, previous: own() };
+      putGroup(s.state, room, next);
+      changed();
+      clear.hidden = revert.hidden = false;
+      refreshStatus();
+    });
     const custom = Object.keys(own()).length;
     clear.hidden = room ? !custom : !Object.keys(s.state.group_policies).length;
-    clear.textContent = room ? "恢复全局设置" : "统一所有参数";
+    clear.textContent = room ? "恢复本群全部设置" : "统一所有参数";
     revert.hidden = !undo || undo.room !== room || undo.rev !== s.rev;
     refreshStatus(message, invalid);
   }
@@ -165,6 +181,7 @@ export function initTuning(s, { changed, savePolicy }) {
       const total = all.checked || !key;
       detail.textContent = "全部 " + count() + " 个群将" + (total ? "使用全局参数" : "采用此值") + "。"
         + (total || affected ? "将覆盖 " + (total ? overrides.length : affected) + " 个群的单独设置。" : "")
+        + (total && overrides.some(ov => ov.model_backend || ov.model_id || ov.model_effort) ? "也会清除各群的模型覆盖。" : "")
         + "各群的回复开关保持不变。";
     };
     describe();

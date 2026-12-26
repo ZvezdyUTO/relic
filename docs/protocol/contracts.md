@@ -45,9 +45,9 @@
 - **事件分页**：`GET /api/bots/{bot_id}/events` 按事件 ID 降序返回 `events`。不传 `before_id` 时从最新匹配事件开始。查询更早的记录时，保留原筛选条件并传入上一页最后一条已展示事件的 ID（正的 64 位有符号整数），只返回 ID 严格小于该值的事件。
 - **统一安全头**：正常响应与经 `HTTPException` 处理器返回的错误响应携带 `Cache-Control: no-store`、`Content-Security-Policy`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`（未捕获的 500 异常绕过该中间件注入）。
 - **CSRF 与鉴权门禁**：所有请求校验 `Host == expected_host`；除 Webhook 入站端点外，所有 `POST`/`PUT`/`DELETE` 要求 `X-Relic: 1` 且若带 `Origin` 则须严格等于服务 origin；启用 `RELIC_ADMIN_TOKEN` 后所有 `/api/` 端点要求 `X-Admin-Token`（恒定时间比较）。
-- **CLI 接入权限**：`/api/harness` 遵循控制台鉴权。拥有配置或测试权限的用户可以指定服务器执行的命令和参数，部署时应限制控制台访问并设置 `RELIC_ADMIN_TOKEN`。临时空目录只隔离工作目录，进程仍继承服务账号权限。启动与清理参数会在配置页回显，凭据应交由 CLI 自身管理。
-- **覆盖与探测**：`POST /api/harness` 原子替换数据目录内权限为 `0600` 的 `harness_config.json`。覆盖期间显式关闭仍优先于环境变量，提交 `reset_to_env=true` 删除覆盖文件。运行中的角色下次选句时读取生效配置。`POST /api/harness/test` 使用草稿或已保存配置进行独立单次探测，不修改配置、常驻会话或熔断状态。
-- **路由与会话**：`GET /api/harness` 按调用顺序列出已配置的模型层，多个中继可同属一层。本地匹配与随机原句由选句器负责。熔断按角色和额度池隔离，汇总展示最长剩余时间与受影响角色。回收常驻会话会等待当前轮次结束，保留可供下次恢复的会话标识。
+- **ACP Harness 接入权限**：`/api/harness` 与 `/api/models/*` 遵循控制台鉴权。拥有配置或测试权限的用户可以指定服务器执行的 ACP 命令和参数，部署时应限制控制台访问并设置 `RELIC_ADMIN_TOKEN`。临时空目录只隔离工作目录，进程仍继承服务账号权限。启动参数会在配置页回显，凭据应交由 Harness 自身管理。
+- **覆盖、探测与目录发现**：`POST /api/harness` 原子替换数据目录内权限为 `0600` 的 `harness_config.json`（v2 多实例与路由槽位格式；旧 v1 文件读取时安全禁用以防按私有 CLI 参数执行）并立即热更新 `AcpHarnessPool`。提交 `reset_to_env=true` 删除覆盖文件。`POST /api/harness/test` 使用草稿或已保存条目进行独立探测，不修改配置、持久会话或熔断状态；`POST /api/models/harnesses/{harness_id}/refresh` 与 `/efforts` 经标准 ACP `configOptions` 按需刷新模型与推理强度目录；`POST /api/models/api-models` 沿用与 `/api/api-config/test` 相同的 origin 凭据校验规则。
+- **路由、会话控制与全局模型 SSE**：`GET /api/models/state`（兼容 `GET /api/harness`）返回所有已启用 Harness 健康态、路由链熔断状态与持久会话实时列表；`GET /api/models/stream` 通过 `ModelMonitorBus` 推送首帧 `snapshot`、增量状态事件（Harness 联机、会话动作态、熔断变更）与周期 `heartbeat`。熔断按额度池全局共享，可经 `POST /api/models/quota/reset` 手动解除；单会话支持经 `POST /api/models/sessions/cancel`（发 `session/cancel` 中断当前轮）与 `/close`（回收句柄）精细控制。
 - **本机 NapCat 实例重启**：`POST /api/bots/{bot_id}/napcat/restart` 仅允许对本机回环地址的 `onebot_v11` 角色生效，在 `per-bot` 锁内按 `--user-data-dir` 精准清理该角色隔离实例进程并以净化环境变量重新拉起，绝不波及其他角色。
 - **乐观锁冲突**：角色设置更新接口校验 `rev`，版本不匹配时拒绝写入并返回 HTTP 409，调用方须重新拉取后重试。
 - **SSE 实时流**：`/api/bots/{bot_id}/stream` 通过 `BotLiveBus` 推送 JSON 事件帧与周期心跳。订阅队列满时丢弃最旧事件（有损实时通知）。普通暂停与重启复用已有 `BotLiveBus`，不关闭旧连接；删除角色调用 `obs_hub.remove()` 投递 `None` 哨兵关闭订阅；`stop_all()` 当前不显式关闭所有 bus。
