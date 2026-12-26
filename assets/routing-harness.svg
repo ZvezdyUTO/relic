@@ -1,0 +1,168 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" xml:lang="zh-CN" role="img" aria-labelledby="title description">
+  <title id="title">推理架构 // 动静分离组装与多 Harness 路由</title>
+  <desc id="description">定向消息直通选句，主动插话可先门控。静态前缀与动态后缀组成推理请求，分流至 ACP 持久会话或 OpenAI 兼容网关。失败后按六级链路降级。</desc>
+  <style>
+    svg {
+      font-size:15px; font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+      font-variant-numeric:tabular-nums; color:#f8f5e9; fill:#f8f5e9;
+    }
+    .mono { font-family:"Liberation Mono","Noto Sans Mono CJK SC",monospace }
+    .title { font-size:23px; font-weight:800 }
+    .heading { font-size:18px; font-weight:700 }
+    .strong { font-weight:700 }
+    .muted { fill:#c4c3ba }
+    .label { font-size:14px; fill:#9b9b92 }
+    .yellow { fill:#ffda38 }
+    .blue { fill:#9dbbff }
+    .green { fill:#77dfa8 }
+    .purple { fill:#cfb6ff }
+    .red { fill:#ff8271 }
+    .panel { fill:#171715; stroke:#6e6e65 }
+    .hair { fill:none; stroke:#41413b }
+    .icon { fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+    .flow { fill:none; stroke:#6e6e65; stroke-width:2; stroke-linejoin:round; marker-end:url(#arrow) }
+    .sub { font-size:17px; font-weight:700 }
+    .route { fill:none; stroke-width:2; stroke-linejoin:round }
+    .tier { fill:#232320; stroke:#6e6e65 }
+    .small { font-size:14px }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 9 8" refX="8.5" refY="4" markerWidth="9" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 9 4 0 8Z" fill="#6e6e65"/>
+    </marker>
+    <marker id="main" viewBox="0 0 9 8" refX="8.5" refY="4" markerWidth="9" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 9 4 0 8Z" fill="#ffda38"/>
+    </marker>
+    <marker id="acp" viewBox="0 0 9 8" refX="8.5" refY="4" markerWidth="9" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 9 4 0 8Z" fill="#9dbbff"/>
+    </marker>
+    <marker id="pass" viewBox="0 0 9 8" refX="8.5" refY="4" markerWidth="9" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 9 4 0 8Z" fill="#77dfa8"/>
+    </marker>
+    <marker id="fail" viewBox="0 0 9 8" refX="8.5" refY="4" markerWidth="9" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 9 4 0 8Z" fill="#ff8271"/>
+    </marker>
+  </defs>
+
+  <rect x=".5" y=".5" width="1199" height="639" rx="14" fill="#111110" stroke="#41413b"/>
+  <g aria-label="标题栏">
+    <g transform="translate(27 16) scale(.85)">
+      <path d="M11 6V2m9 4V2m9 4V2M11 38v-4m9 4v-4m9 4v-4M6 11H2m4 9H2m4 9H2m36-18h-4m4 9h-4m4 9h-4" stroke="#ffda38" stroke-width="2.4" stroke-linecap="round"/>
+      <rect x="6" y="6" width="28" height="28" rx="6" fill="#ffda38"/>
+      <path d="M13 29V11h10l4 4v6l-4 3 5 5h-6l-6-7h5l2-2v-3l-2-2h-4v14Z" fill="#111110"/>
+    </g>
+    <text x="76" y="42" class="title">推理架构 <tspan class="yellow">//</tspan> 动静分离组装与多 Harness 路由</text>
+    <text x="1172" y="39" text-anchor="end" class="muted">统一推理契约 · 持久会话 · 六级降级</text>
+    <path class="hair" d="M28 66H1172"/>
+  </g>
+
+  <g aria-label="触发分流">
+    <rect x="28" y="89" width="4" height="20" rx="2" class="yellow"/>
+    <text x="44" y="106" class="heading">触发分流</text>
+    <rect x="28" y="128" width="256" height="126" rx="10" class="panel"/>
+    <g class="icon" stroke="#ffda38" transform="translate(49 149)">
+      <circle cx="11" cy="11" r="8"/>
+      <path d="M11 0V5M11 17V22M0 11H5M17 11H22"/>
+      <circle cx="11" cy="11" r="1.5"/>
+    </g>
+    <text x="84" y="166" class="sub">定向消息</text>
+    <text x="50" y="199" class="muted">@ / 引用 / 私聊</text>
+    <text x="50" y="233" class="yellow strong">直通选句</text>
+
+    <rect x="28" y="274" width="256" height="174" rx="10" class="panel"/>
+    <g class="icon" stroke="#c4c3ba" transform="translate(49 295)">
+      <path d="M4 17A10 9 0 1 1 9 20L2 22Z M7 9H16M7 13H13"/>
+    </g>
+    <text x="84" y="312" class="sub">主动插话</text>
+    <text x="50" y="345" class="strong">可选轻量门控</text>
+    <text x="50" y="372" class="muted">短上下文判断，不加载语料</text>
+    <path d="M50 391H262" class="hair"/>
+    <text x="50" y="425" class="green strong">是 · 选句</text>
+    <text x="262" y="425" text-anchor="end" class="red">否 · 静默省成本</text>
+  </g>
+
+  <path class="route" d="M284 191H329" stroke="#ffda38" marker-end="url(#main)"/>
+  <path class="route" d="M284 361H329" stroke="#77dfa8" marker-end="url(#pass)"/>
+
+  <g aria-label="统一推理契约">
+    <rect x="332" y="89" width="4" height="20" rx="2" class="purple"/>
+    <text x="348" y="106" class="heading">统一推理契约</text>
+    <text x="632" y="105" class="mono label" text-anchor="end">InferenceRequest</text>
+    <rect x="332" y="128" width="300" height="320" rx="10" class="panel"/>
+    <rect x="350" y="146" width="264" height="125" rx="7" fill="#232320" stroke="#41413b"/>
+    <text x="370" y="180" class="sub purple">静态前缀</text>
+    <text x="594" y="179" class="mono small purple" text-anchor="end">system_digest</text>
+    <text x="370" y="214">规则 + 全量原话 + 表情包</text>
+    <text x="370" y="249" class="muted">按指纹跨群共享前缀缓存</text>
+    <path d="M350 288H465M499 288H614" class="hair"/>
+    <path d="M475 288H489M482 281V295" class="icon" stroke="#aaa99e"/>
+    <rect x="350" y="305" width="264" height="125" rx="7" fill="#232320" stroke="#41413b"/>
+    <text x="370" y="339" class="sub blue">动态后缀</text>
+    <text x="594" y="338" class="label" text-anchor="end">每轮更新</text>
+    <text x="370" y="373">场景 + 近期对话 + 本群避重</text>
+    <text x="370" y="408" class="muted">原生图片 / 视觉标签</text>
+  </g>
+
+  <g aria-label="执行通道分支">
+    <path d="M632 288H656" stroke="#aaa99e" stroke-width="2"/>
+    <path class="route" d="M656 288V233H677" stroke="#9dbbff" marker-end="url(#acp)"/>
+    <path class="route" d="M656 288V403H677" stroke="#ffda38" marker-end="url(#main)"/>
+    <circle cx="656" cy="288" r="3.5" fill="#aaa99e"/>
+    <rect x="680" y="89" width="4" height="20" rx="2" class="blue"/>
+    <text x="696" y="106" class="heading">执行通道</text>
+    <text x="1140" y="105" class="mono label" text-anchor="end">relic.providers</text>
+  </g>
+
+  <g aria-label="多 ACP Harness 持久会话池">
+    <rect x="680" y="128" width="460" height="210" rx="10" class="panel"/>
+    <rect x="680" y="148" width="4" height="22" rx="2" class="blue"/>
+    <text x="702" y="166" class="sub"><tspan class="blue">轨道 A</tspan>　多 ACP Harness 持久会话池</text>
+    <text x="1118" y="165" class="blue small" text-anchor="end">默认关闭</text>
+    <path d="M702 184H1118M702 256H1118" class="hair"/>
+    <text x="702" y="212">按 (频道, Harness) 独立维护持久会话</text>
+    <text x="702" y="238" class="muted">在隔离的临时空目录运行，协议层拒绝未授权工具调用</text>
+    <text x="702" y="284" class="strong blue">同 Harness 续轮</text>
+    <text x="822" y="284" class="muted">仅发送增量对话与新增避重</text>
+    <text x="702" y="316" class="strong blue">切换 Harness</text>
+    <text x="822" y="316" class="muted">从 <tspan class="mono">state.db</tspan> 重放语料与上下文，无缝接续</text>
+  </g>
+
+  <g aria-label="OpenAI 兼容网关">
+    <rect x="680" y="358" width="460" height="90" rx="10" class="panel"/>
+    <rect x="680" y="375" width="4" height="22" rx="2" class="yellow"/>
+    <text x="702" y="393" class="sub"><tspan class="yellow">轨道 B</tspan>　OpenAI 兼容网关</text>
+    <text x="702" y="426" class="muted">按频道分别覆写「判断 / 选句」的模型与推理强度</text>
+  </g>
+
+  <g aria-label="两条通道失败后均进入降级链">
+    <path class="route" d="M1140 233H1160V403H1140" stroke="#6e6e65"/>
+    <circle cx="1160" cy="403" r="3.5" class="red"/>
+    <path class="route" d="M1160 403V462H1070V475" stroke="#ff8271" marker-end="url(#fail)"/>
+  </g>
+  <g aria-label="六级降级链与额度熔断">
+    <rect x="28" y="478" width="1144" height="134" rx="10" fill="#1d1d1b" stroke="#6e6e65"/>
+    <rect x="28" y="495" width="4" height="22" rx="2" class="red"/>
+    <text x="50" y="513" class="heading">六级降级链</text>
+    <path d="M160 494V517" class="hair"/>
+    <text x="180" y="512" class="red strong">额度熔断最长 30 分钟</text>
+    <text x="1150" y="512" text-anchor="end" class="muted">超时 / 异常 / 零有效候选 / <tspan class="red">429 额度熔断</tspan> 时自动顺次降级</text>
+
+    <rect x="48" y="534" width="174" height="58" rx="7" fill="#232320" stroke="#ffda38"/>
+    <text x="135" y="569" text-anchor="middle" class="strong yellow">① 主模型 <tspan class="mono">primary</tspan></text>
+    <path class="flow" d="M226 563H246"/>
+    <rect x="250" y="534" width="144" height="58" rx="7" class="tier"/>
+    <text x="322" y="569" text-anchor="middle">② 快速 <tspan class="mono muted">fast</tspan></text>
+    <path class="flow" d="M398 563H418"/>
+    <rect x="422" y="534" width="160" height="58" rx="7" class="tier"/>
+    <text x="502" y="569" text-anchor="middle">③ 备用 <tspan class="mono muted">backup</tspan></text>
+    <path class="flow" d="M586 563H606"/>
+    <rect x="610" y="534" width="146" height="58" rx="7" class="tier"/>
+    <text x="683" y="569" text-anchor="middle">④ Relay 接口</text>
+    <path class="flow" d="M760 563H780"/>
+    <rect x="784" y="534" width="154" height="58" rx="7" class="tier"/>
+    <text x="861" y="569" text-anchor="middle">⑤ 本地字词匹配</text>
+    <path class="flow" d="M942 563H962"/>
+    <rect x="966" y="534" width="186" height="58" rx="7" class="tier"/>
+    <text x="1059" y="569" text-anchor="middle">⑥ 随机原句<tspan class="muted">（仅直连）</tspan></text>
+  </g>
+</svg>

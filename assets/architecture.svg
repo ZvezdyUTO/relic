@@ -1,183 +1,145 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="862" viewBox="0 0 1320 862" role="img" aria-labelledby="title description" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif">
-  <title id="title">Relic v3.0 多平台解耦与单进程多角色架构</title>
-  <desc id="description">Web 控制台通过 FastAPI 和 BotManager 管理多个角色。每个角色独享 BotEngine 和会话状态，通过平台注册表收发消息。共享模型网关支持热更新、六级降级路由和最长 30 分钟的额度熔断，可接入 OpenAI 兼容 API 或显式启用通用 CLI Harness。配置、语料与追踪按角色隔离。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" xml:lang="zh-CN" role="img" aria-labelledby="title description">
+  <title id="title">RELIC v4.0 // 总体架构与四大模块</title>
+  <desc id="description">事件从平台进入运行时，交由决策管线选句，控制台回放全链路。四个模块单向依赖领域核心，工程文档与自动校验支撑协作。</desc>
+  <style>
+    svg {
+      font-size:15px; font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+      font-variant-numeric:tabular-nums; color:#f8f5e9; fill:#f8f5e9;
+    }
+    .mono { font-family:"Liberation Mono","Noto Sans Mono CJK SC",monospace }
+    .title { font-size:23px; font-weight:800 }
+    .heading { font-size:18px; font-weight:700 }
+    .strong { font-weight:700 }
+    .muted { fill:#c4c3ba }
+    .label { font-size:14px; fill:#9b9b92 }
+    .yellow { fill:#ffda38 }
+    .blue { fill:#9dbbff }
+    .green { fill:#77dfa8 }
+    .purple { fill:#cfb6ff }
+    .red { fill:#ff8271 }
+    .panel { fill:#171715; stroke:#6e6e65 }
+    .hair { fill:none; stroke:#41413b }
+    .icon { fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+    .flow { fill:none; stroke:#6e6e65; stroke-width:2; stroke-linejoin:round; marker-end:url(#arrow) }
+    .pkg { font-size:13px; letter-spacing:-.2px; fill:#9b9b92; text-anchor:end }
+    .key { font-size:14px; font-weight:700 }
+    .base { fill:#1d1d1b; stroke:#6e6e65 }
+  </style>
   <defs>
-    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
-      <circle cx="10" cy="10" r="1.1" fill="#DCE4EF"/>
-    </pattern>
-    <filter id="soft" x="-12%" y="-15%" width="124%" height="140%" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="3.4" result="blur"/>
-      <feOffset in="blur" dx="0" dy="3" result="offset"/>
-      <feFlood flood-color="#162D51" flood-opacity="0.08" result="tint"/>
-      <feComposite in="tint" in2="offset" operator="in" result="shadow"/>
-      <feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>
-    </filter>
+    <marker id="arrow" viewBox="0 0 9 8" refX="8.5" refY="4" markerWidth="9" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 9 4 0 8Z" fill="#6e6e65"/>
+    </marker>
+    <marker id="main" viewBox="0 0 9 8" refX="8.5" refY="4" markerWidth="9" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 9 4 0 8Z" fill="#ffda38"/>
+    </marker>
+    <marker id="trace" viewBox="0 0 9 8" refX="8.5" refY="4" markerWidth="9" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 9 4 0 8Z" fill="#cfb6ff"/>
+    </marker>
   </defs>
-  <rect x="0.5" y="0.5" width="1319" height="861" rx="18" fill="#FCFDFE" stroke="#E2E8F0" stroke-width="1"/>
-  <rect x="1" y="1" width="1318" height="860" rx="18" fill="url(#dots)"/>
-  <rect x="32" y="24" width="40" height="40" rx="11" fill="#2563EB"/>
-  <g transform="translate(39 31) scale(1.08333)"><path d="M7 4H17Q20 4 20 7V17Q20 20 17 20H7Q4 20 4 17V7Q4 4 7 4ZM9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3M9 9h6v6H9Z" stroke="#FFFFFF" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="86" y="54" font-size="27" fill="#122039" font-weight="700">Relic v3.0 多平台解耦与单进程多角色架构</text>
-  <path d="M845 45L875 45" fill="none" stroke="#2563EB" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M881 45l-9 -5l0 10Z" fill="#2563EB"/>
-  <text x="891" y="51" font-size="15" fill="#475569">控制请求</text>
-  <path d="M997 45L1021 45" fill="none" stroke="#059669" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M1027 45l-9 -5l0 10Z" fill="#059669"/>
-  <path d="M991 45l9 5l0 -10Z" fill="#059669"/>
-  <text x="1037" y="51" font-size="15" fill="#475569">平台收发</text>
-  <path d="M1139 45L1169 45" fill="none" stroke="#C46A0B" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
-  <path d="M1175 45l-9 -5l0 10Z" fill="#C46A0B"/>
-  <text x="1185" y="51" font-size="15" fill="#475569">共享模型调用</text>
 
-  <!-- Control plane -->
-  <rect x="32" y="90" width="304" height="132" rx="14" fill="#EFF6FF" stroke="#A4C7FB" stroke-width="1.35" filter="url(#soft)"/>
-  <rect x="394" y="90" width="358" height="132" rx="14" fill="#EFF6FF" stroke="#A4C7FB" stroke-width="1.35" filter="url(#soft)"/>
-  <rect x="810" y="90" width="478" height="132" rx="14" fill="#F6F3FF" stroke="#C4B5FD" stroke-width="1.35" filter="url(#soft)"/>
-  <g transform="translate(53 107) scale(1.04167)"><path d="M4 3H20Q22 3 22 5V19Q22 21 20 21H4Q2 21 2 19V5Q2 3 4 3ZM2 8H22M6 5.5h.2m3.3 0h.2M6 15h2l2-3 3 6 2-4h3" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="90" y="128" font-size="20" fill="#1E40AF" font-weight="700">Web 控制台</text>
-  <g transform="translate(55 148) scale(0.75)"><path d="M3 18a3 3 0 0 1 3 3M3 12a9 9 0 0 1 9 9M3 6a15 15 0 0 1 15 15M3 1a20 20 0 0 1 20 20" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="84" y="164" font-size="17" fill="#334155">SSE 实时消息流</text>
-  <g transform="translate(54 180) scale(0.875)"><path d="M2 6h6v5H2ZM16 14h6v5h-6ZM8 8.5h4v8h4M12 8.5h8" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="84" y="198" font-size="17" fill="#334155">决策 Trace 图</text>
-  <rect x="231" y="142" width="84" height="60" rx="8" fill="#FFFFFF" stroke="#A4C7FB" stroke-width="1"/>
-  <circle cx="244" cy="156" r="3" fill="#2563EB"/>
-  <rect x="253" y="154" width="36" height="4" rx="2" fill="#A2C2FA"/>
-  <circle cx="244" cy="171" r="3" fill="#059669"/>
-  <rect x="253" y="169" width="52" height="4" rx="2" fill="#7BD5B5"/>
-  <circle cx="244" cy="186" r="3" fill="#7C3AED"/>
-  <rect x="253" y="184" width="28" height="4" rx="2" fill="#BFA7F7"/>
-  <g transform="translate(415 107) scale(1.04167)"><path d="M12 2 21 5V11C21 17 17 20 12 22 7 20 3 17 3 11V5ZM8 12l3 3 5-6" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="452" y="128" font-size="20" fill="#1E40AF" font-weight="700">FastAPI 模块化安全网关</text>
-  <text x="416" y="162" font-size="16" fill="#334155">角色管理、平台接入与监控路由</text>
-  <text x="416" y="198" font-size="15" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">Host · Origin · X-Relic · CSP</text>
-  <g transform="translate(832 107) scale(1.04167)"><path d="M2 7 12 2 22 7 12 12ZM2 12l10 5 10-5M2 17l10 5 10-5" stroke="#7C3AED" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="869" y="128" font-size="20" fill="#5B21B6" font-weight="700">BotManager</text>
-  <rect x="1100" y="104" width="166" height="30" rx="8" fill="#EDE9FE"/>
-  <text x="1183.0" y="124.5" font-size="15" fill="#5B21B6" font-weight="700" text-anchor="middle">单进程事件循环</text>
-  <text x="833" y="163" font-size="16" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">per-bot Lock</text>
-  <text x="992" y="163" font-size="16" fill="#334155">串行处理同一角色的启停操作</text>
-  <text x="833" y="198" font-size="16" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">Epoch 守卫</text>
-  <text x="992" y="198" font-size="16" fill="#334155">阻止旧任务覆盖新实例状态</text>
-  <path d="M338 156L384 156" fill="none" stroke="#2563EB" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M390 156l-9 -5l0 10Z" fill="#2563EB"/>
-  <path d="M754 156L800 156" fill="none" stroke="#2563EB" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M806 156l-9 -5l0 10Z" fill="#2563EB"/>
-  <path d="M1049 224L1049 255" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M1049 261l5 -9l-10 0Z" fill="#7C3AED"/>
+  <rect x=".5" y=".5" width="1199" height="639" rx="14" fill="#111110" stroke="#41413b"/>
+  <g aria-label="标题栏">
+    <g transform="translate(27 16) scale(.85)">
+      <path d="M11 6V2m9 4V2m9 4V2M11 38v-4m9 4v-4m9 4v-4M6 11H2m4 9H2m4 9H2m36-18h-4m4 9h-4m4 9h-4" stroke="#ffda38" stroke-width="2.4" stroke-linecap="round"/>
+      <rect x="6" y="6" width="28" height="28" rx="6" fill="#ffda38"/>
+      <path d="M13 29V11h10l4 4v6l-4 3 5 5h-6l-6-7h5l2-2v-3l-2-2h-4v14Z" fill="#111110"/>
+    </g>
+    <text x="76" y="42" class="title"><tspan class="yellow">RELIC v4.0</tspan> <tspan class="yellow">//</tspan> 总体架构与四大模块</text>
+    <text x="1172" y="39" text-anchor="end" class="muted">单进程多角色 · 本地 SQLite · 单向依赖</text>
+    <path class="hair" d="M28 66H1172"/>
+  </g>
 
-  <!-- Platform-independent engines and isolated room states -->
-  <rect x="32" y="264" width="1256" height="164" rx="14" fill="#F6F3FF" stroke="#C4B5FD" stroke-width="1.35" filter="url(#soft)"/>
-  <g transform="translate(54 281) scale(1.04167)"><path d="M7 4H17Q20 4 20 7V17Q20 20 17 20H7Q4 20 4 17V7Q4 4 7 4ZM9 1v3m6-3v3M9 20v3m6-3v3M1 9h3m-3 6h3m16-6h3m-3 6h3M9 9h6v6H9Z" stroke="#7C3AED" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="91" y="302" font-size="20" fill="#5B21B6" font-weight="700">平台无关运行时</text>
-  <text x="1266" y="301" font-size="16" fill="#5B21B6" text-anchor="end">每个角色独享引擎和会话状态，按消息到达顺序调度</text>
-  <rect x="54" y="320" width="594" height="88" rx="11" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1"/>
-  <rect x="69" y="335" width="55" height="57" rx="12" fill="#EDE9FE"/>
-  <g transform="translate(80 347) scale(1.375)"><path d="M5 7H19Q22 7 22 10V18Q22 21 19 21H5Q2 21 2 18V10Q2 7 5 7ZM12 7V3m-2 0h4M8 12v2m8-2v2M10 17h4" stroke="#7C3AED" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="140" y="355" font-size="18" fill="#5B21B6" font-weight="700">角色 A</text>
-  <text x="140" y="382" font-size="15" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">role_a</text>
-  <path d="M236 338V390" fill="none" stroke="#C4B5FD" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
-  <text x="257" y="354" font-size="18" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">BotEngine</text>
-  <text x="257" y="382" font-size="16" fill="#334155">事件处理与决策</text>
-  <path d="M406 364L431 364" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M437 364l-9 -5l0 10Z" fill="#7C3AED"/>
-  <path d="M400 364l9 5l0 -10Z" fill="#7C3AED"/>
-  <text x="460" y="354" font-size="18" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">RoomState</text>
-  <text x="460" y="382" font-size="16" fill="#334155">每个会话独立调度</text>
-  <rect x="672" y="320" width="594" height="88" rx="11" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1"/>
-  <rect x="687" y="335" width="55" height="57" rx="12" fill="#EDE9FE"/>
-  <g transform="translate(698 347) scale(1.375)"><path d="M5 7H19Q22 7 22 10V18Q22 21 19 21H5Q2 21 2 18V10Q2 7 5 7ZM12 7V3m-2 0h4M8 12v2m8-2v2M10 17h4" stroke="#7C3AED" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="758" y="355" font-size="18" fill="#5B21B6" font-weight="700">角色 B</text>
-  <text x="758" y="382" font-size="15" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">role_b</text>
-  <path d="M854 338V390" fill="none" stroke="#C4B5FD" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
-  <text x="875" y="354" font-size="18" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">BotEngine</text>
-  <text x="875" y="382" font-size="16" fill="#334155">事件处理与决策</text>
-  <path d="M1024 364L1049 364" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M1055 364l-9 -5l0 10Z" fill="#7C3AED"/>
-  <path d="M1018 364l9 5l0 -10Z" fill="#7C3AED"/>
-  <text x="1078" y="354" font-size="18" fill="#5B21B6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">RoomState</text>
-  <text x="1078" y="382" font-size="16" fill="#334155">每个会话独立调度</text>
-  <path d="M64 437L64 476" fill="none" stroke="#059669" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M64 482l5 -9l-10 0Z" fill="#059669"/>
-  <path d="M64 431l-5 9l10 0Z" fill="#059669"/>
-  <text x="78" y="462" font-size="15" fill="#065F46" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">IncomingEvent / PlatformSender</text>
-  <path d="M566 431L566 476" fill="none" stroke="#C46A0B" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 5"/>
-  <path d="M566 482l5 -9l-10 0Z" fill="#C46A0B"/>
-  <text x="580" y="462" font-size="15" fill="#92400E">共享模型配置</text>
-  <path d="M971 437L971 476" fill="none" stroke="#526984" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M971 482l5 -9l-10 0Z" fill="#526984"/>
-  <path d="M971 431l-5 9l10 0Z" fill="#526984"/>
-  <text x="985" y="462" font-size="15" fill="#334B68">状态与 Trace 读写</text>
+  <g aria-label="平台接入层">
+    <rect class="panel" x="28" y="88" width="548" height="158" rx="10"/>
+    <rect class="blue" x="28" y="105" width="4" height="24" rx="2"/>
+    <text x="50" y="123" class="heading"><tspan class="blue">①</tspan> 平台接入层</text>
+    <text x="554" y="122" class="mono pkg">relic.platforms</text>
+    <path class="hair" d="M50 142H554"/>
+    <g class="key blue">
+      <text x="50" y="170">接入协议</text>
+      <text x="50" y="198">统一接口</text>
+      <text x="50" y="226">驱动扩展</text>
+    </g>
+    <text x="136" y="170" class="mono">Event Stream / Webhook</text>
+    <text x="136" y="198" class="muted">入站 <tspan class="mono">IncomingEvent</tspan> · 出站 <tspan class="mono">PlatformSender</tspan></text>
+    <text x="136" y="226" class="muted">接入新 IM 平台只需新增驱动，无需改动核心运行时</text>
+  </g>
 
-  <!-- Built-in drivers and extension point -->
-  <rect x="32" y="485" width="364" height="258" rx="14" fill="#ECFDF5" stroke="#8DE2C1" stroke-width="1.35" filter="url(#soft)"/>
-  <g transform="translate(53 502) scale(1.04167)"><path d="M10 2h4q2 0 2 2v3q0 2-2 2h-4q-2 0-2-2V4q0-2 2-2ZM12 9v4M5 16v-3h14v3M2 16h6v6H2ZM16 16h6v6h-6Z" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="90" y="523" font-size="20" fill="#065F46" font-weight="700">PlatformRegistry</text>
-  <rect x="52" y="541" width="324" height="60" rx="9" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
-  <g transform="translate(67 558) scale(1.08333)"><path d="M4 3h16q2 0 2 2v4q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM4 14h16q2 0 2 2v4q0 2-2 2H4q-2 0-2-2v-4q0-2 2-2ZM6 7h1m-1 11h1M12 7h6m-6 11h6" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="108" y="566" font-size="17" fill="#065F46" font-weight="700">OneBot v11 / NapCat 实例</text>
-  <text x="108" y="589" font-size="15" fill="#475569">正向 WebSocket · HTTP 回退</text>
-  <rect x="52" y="610" width="324" height="60" rx="9" fill="#FFFFFF" stroke="#8DE2C1" stroke-width="1"/>
-  <g transform="translate(67 627) scale(1.08333)"><path d="M8 6 2 12 8 18M16 6l6 6-6 6M14 3l-4 18" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="108" y="635" font-size="17" fill="#065F46" font-weight="700">Generic Webhook 驱动</text>
-  <text x="108" y="658" font-size="15" fill="#475569">签名或 Bearer 鉴权 · 异步回调</text>
-  <rect x="52" y="681" width="324" height="42" rx="9" fill="#ECFDF5" stroke="#059669" stroke-width="1.2" stroke-dasharray="5 4"/>
-  <g transform="translate(69 691) scale(0.916667)"><path d="M12 5v14M5 12h14" stroke="#059669" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="108" y="708" font-size="16" fill="#065F46" font-weight="700">可扩展 Telegram / Discord 等 IM</text>
+  <g aria-label="运行时与本地存储">
+    <rect class="panel" x="624" y="88" width="548" height="158" rx="10"/>
+    <rect class="yellow" x="624" y="105" width="4" height="24" rx="2"/>
+    <text x="646" y="123" class="heading"><tspan class="yellow">②</tspan> 运行时与本地存储</text>
+    <text x="1150" y="122" class="mono pkg">relic.runtime + relic.storage</text>
+    <path class="hair" d="M646 142H1150"/>
+    <g class="key yellow">
+      <text x="646" y="170">多角色</text>
+      <text x="646" y="198">本地存储</text>
+      <text x="646" y="226">隔离边界</text>
+    </g>
+    <text x="732" y="170"><tspan class="mono">RoomState</tspan> 到达序状态机 · 定时合批 · 限流与停机门禁</text>
+    <text x="732" y="198" class="muted"><tspan class="blue">SQLite (WAL)</tspan> · 角色独立目录 <tspan class="mono">data/&lt;bot_id&gt;/</tspan></text>
+    <text x="732" y="226" class="muted">四层防串号 · <tspan class="red">非白名单群聊零落盘</tspan></text>
+  </g>
 
-  <!-- Shared model access and fallback routing -->
-  <rect x="424" y="485" width="386" height="258" rx="14" fill="#FFFAEB" stroke="#F6CF7A" stroke-width="1.35" filter="url(#soft)"/>
-  <g transform="translate(445 502) scale(1.04167)"><path d="M4 12a3 3 0 1 0 0 .1ZM17 5a3 3 0 1 0 0 .1ZM17 19a3 3 0 1 0 0 .1ZM7 10.5l10-4M7 13.5l10 4" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="482" y="523" font-size="20" fill="#92400E" font-weight="700">LLMGateway</text>
-  <rect x="711" y="499" width="79" height="30" rx="8" fill="#FEEDBF"/>
-  <text x="750.5" y="520" font-size="15" fill="#92400E" font-weight="700" text-anchor="middle">热更新</text>
-  <text x="445" y="555" font-size="16" fill="#92400E" font-weight="700">六级降级路由</text>
-  <g transform="translate(620 539) scale(0.833333)"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4-1v5l3 2" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="648" y="555" font-size="16" fill="#92400E">额度熔断最长 30m</text>
-  <rect x="444" y="572" width="346" height="70" rx="9" fill="#FFFFFF" stroke="#F6CF7A" stroke-width="1"/>
-  <g transform="translate(459 593) scale(1.04167)"><path d="M5 3H19Q22 3 22 6V15Q22 18 19 18H10L4 22V18Q2 18 2 15V6Q2 3 5 3ZM7 8h10M7 13h6" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="497" y="600" font-size="17" fill="#92400E" font-weight="700">OpenAI 兼容 API</text>
-  <text x="497" y="625" font-size="15" fill="#475569">Chat / Vision / Embedding</text>
-  <rect x="444" y="653" width="346" height="70" rx="9" fill="#FFFFFF" stroke="#F6CF7A" stroke-width="1"/>
-  <g transform="translate(459 675) scale(1.04167)"><path d="M4 3h16q2 0 2 2v14q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM6 8l4 4-4 4m7 0h5" stroke="#C46A0B" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="497" y="681" font-size="17" fill="#92400E" font-weight="700">可选通用 CLI Harness</text>
-  <rect x="703" y="663" width="76" height="24" rx="6" fill="#FEEDBF"/>
-  <text x="741" y="680" font-size="14" fill="#92400E" font-weight="700" text-anchor="middle">默认关闭</text>
-  <text x="497" y="706" font-size="15" fill="#475569">claude / codex / gemini / stream_json</text>
+  <g aria-label="决策管线与推理路由">
+    <rect class="panel" x="624" y="282" width="548" height="158" rx="10"/>
+    <rect class="green" x="624" y="299" width="4" height="24" rx="2"/>
+    <text x="646" y="317" class="heading"><tspan class="green">③</tspan> 决策管线与推理路由</text>
+    <text x="1150" y="316" class="mono pkg">relic.pipeline + relic.providers</text>
+    <path class="hair" d="M646 336H1150"/>
+    <g class="key green">
+      <text x="646" y="364">语料管线</text>
+      <text x="646" y="392">原话核对</text>
+      <text x="646" y="420">统一网关</text>
+    </g>
+    <text x="732" y="364">离线解析去重建库 · 在线全量语料「只挑不写」</text>
+    <text x="732" y="392" class="muted">编号与原文双重核对 · 四维避重 · <tspan class="green">只回填库内原句</tspan></text>
+    <text x="732" y="420" class="muted">OpenAI 兼容 API · 可选多 ACP Harness 持久会话池 · 六级降级</text>
+  </g>
 
-  <!-- Storage and migrations -->
-  <rect x="838" y="485" width="450" height="258" rx="14" fill="#F6F9FC" stroke="#C0CFDF" stroke-width="1.35" filter="url(#soft)"/>
-  <g transform="translate(859 502) scale(1.04167)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="896" y="523" font-size="20" fill="#334B68" font-weight="700">版本化隔离存储</text>
-  <rect x="1075" y="498" width="193" height="30" rx="8" fill="#E6EFF8"/>
-  <text x="1171.5" y="518.5" font-size="15" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">schema_migrations</text>
-  <g transform="translate(861 547) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="892" y="566" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">registry.db</text>
-  <text x="1030" y="566" font-size="16" fill="#334155">全局角色注册与账号绑定</text>
-  <path d="M860 582H1266" fill="none" stroke="#C0CFDF" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
-  <g transform="translate(861 597) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="892" y="616" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">panel.db</text>
-  <text x="1030" y="616" font-size="16" fill="#334155">角色配置、语料与人物记忆</text>
-  <path d="M860 632H1266" fill="none" stroke="#C0CFDF" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>
-  <g transform="translate(861 647) scale(0.875)"><path d="M3 6C3 1 21 1 21 6V18C21 23 3 23 3 18ZM3 6C3 11 21 11 21 6M3 12C3 17 21 17 21 12" stroke="#526984" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="892" y="666" font-size="16" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700">state.db</text>
-  <text x="1030" y="666" font-size="16" fill="#334155">会话历史与可观测数据</text>
-  <rect x="859" y="683" width="408" height="40" rx="8" fill="#FFFFFF" stroke="#C0CFDF" stroke-width="1"/>
-  <text x="1063" y="708" font-size="15" fill="#334B68" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" text-anchor="middle">event_logs · decision_traces · telemetry</text>
+  <g aria-label="可观测与控制台">
+    <rect class="panel" x="28" y="282" width="548" height="158" rx="10"/>
+    <rect class="purple" x="28" y="299" width="4" height="24" rx="2"/>
+    <text x="50" y="317" class="heading"><tspan class="purple">④</tspan> 可观测与控制台</text>
+    <text x="554" y="316" class="mono pkg">relic.observability + relic.web / relic.cli</text>
+    <path class="hair" d="M50 336H554"/>
+    <g class="key purple">
+      <text x="50" y="364">决策追踪</text>
+      <text x="50" y="392">观察模式</text>
+      <text x="50" y="420">操作入口</text>
+    </g>
+    <text x="136" y="364"><tspan class="mono">Decision Trace</tspan> 全链路回放 · 实时 SSE 事件流</text>
+    <text x="136" y="392" class="muted">完整试跑选句与核对流程，零外发</text>
+    <text x="136" y="420" class="muted">零构建链原生 Web 控制台 · <tspan class="mono">./start</tspan> 统一 CLI</text>
+  </g>
 
-  <!-- Account isolation -->
-  <rect x="32" y="770" width="1256" height="66" rx="12" fill="#FFFFFF" stroke="#C0CFDF" stroke-width="1.2" filter="url(#soft)"/>
-  <g transform="translate(52 789) scale(1.125)"><path d="M12 2 21 5V11C21 17 17 20 12 22 7 20 3 17 3 11V5ZM8 12l3 3 5-6" stroke="#2563EB" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></g>
-  <text x="90" y="810" font-size="18" fill="#122039" font-weight="700">四层防串号隔离</text>
-  <circle cx="277" cy="803" r="13" fill="#DBEAFE"/>
-  <text x="277" y="808" font-size="14" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">1</text>
-  <text x="303" y="809" font-size="16" fill="#334155">角色独立目录</text>
-  <circle cx="485" cy="803" r="13" fill="#DBEAFE"/>
-  <text x="485" y="808" font-size="14" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">2</text>
-  <text x="511" y="809" font-size="16" fill="#334155">账号原子绑定</text>
-  <circle cx="721" cy="803" r="13" fill="#DBEAFE"/>
-  <text x="721" y="808" font-size="14" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">3</text>
-  <text x="747" y="809" font-size="16" fill="#334155" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">事件级 self_id 过滤</text>
-  <circle cx="989" cy="803" r="13" fill="#DBEAFE"/>
-  <text x="989" y="808" font-size="14" fill="#1E40AF" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace" font-weight="700" text-anchor="middle">4</text>
-  <text x="1015" y="809" font-size="16" fill="#334155" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, DejaVu Sans Mono, Noto Sans CJK SC, monospace">(chat, mid) 复合主键</text>
+  <g aria-label="事件、决策与追踪数据流">
+    <path d="M576 167H621" stroke="#ffda38" stroke-width="2" marker-end="url(#main)"/>
+    <path d="M898 246V279" stroke="#ffda38" stroke-width="2" marker-end="url(#main)"/>
+    <path d="M624 361H579" stroke="#cfb6ff" stroke-width="2" marker-end="url(#trace)"/>
+  </g>
+  <path class="flow" d="M302 440V471" stroke-dasharray="4 4"/>
+  <path class="flow" d="M898 440V471" stroke-dasharray="4 4"/>
+
+  <g aria-label="领域核心与工程体系">
+    <rect class="base" x="28" y="474" width="1144" height="62" rx="9"/>
+    <g class="icon" stroke="#ffda38" transform="translate(48 493)">
+      <path d="M1 6 12 1 23 6 12 11ZM1 12l11 5 11-5M1 18l11 5 11-5"/>
+    </g>
+    <text x="88" y="511" class="strong"><tspan class="mono yellow">relic.domain</tspan> 零外部依赖核心层</text>
+    <path class="hair" d="M344 490V520"/>
+    <text x="368" y="511" class="muted">强类型领域模型 · 配置 Schema · 统一推理契约与扩展协议</text>
+    <text x="1150" y="511" text-anchor="end" class="yellow">上层单向依赖，禁止反向引用</text>
+
+    <rect class="base" x="28" y="550" width="1144" height="62" rx="9"/>
+    <g class="icon" stroke="#cfb6ff" transform="translate(48 569)">
+      <path d="m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18"/>
+    </g>
+    <text x="88" y="587" class="strong purple">AI 友好工程体系</text>
+    <path class="hair" d="M344 566V596"/>
+    <text x="368" y="587" class="muted"><tspan class="mono">AGENTS.md</tspan> 分层入口</text>
+    <text x="566" y="587" class="muted"><tspan class="mono">.agents/skills/</tspan> 领域技能</text>
+    <text x="820" y="587" class="muted"><tspan class="mono">docs/</tspan> 事实源</text>
+    <text x="1150" y="587" text-anchor="end" class="muted"><tspan class="mono">check_docs.py</tspan> 自动校验</text>
+  </g>
 </svg>
