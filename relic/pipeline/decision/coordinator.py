@@ -448,6 +448,9 @@ class DecisionCoordinator:
         labels = dict(config.get("labels") or {})
         stickers = build_sticker_catalog(labels)
 
+        if tracer is not None:
+            tracer.mark_stage("preparing")
+
         if not panel or not await asyncio.to_thread(panel.has_corpus):
             empty_cat = build_corpus_catalog(())
             avoid_sticker_ids: set[str] = set(pending_stickers)
@@ -475,9 +478,6 @@ class DecisionCoordinator:
                 avoid_sticker_ids=avoid_sticker_ids,
                 avoid_lines=avoid_lines,
             )
-
-        if tracer is not None:
-            tracer.mark_stage("preparing")
 
         unique_replies, total_rows, digest = await asyncio.to_thread(panel.get_full_unique_replies)
         corpus = await asyncio.to_thread(
@@ -617,11 +617,7 @@ class DecisionCoordinator:
                 avoid_text_hashes=prepared.avoid_text_hashes,
                 avoid_sticker_ids=prepared.avoid_sticker_ids,
                 opponent_text_hashes=prepared.opponent_text_hashes,
-                on_progress=(
-                    (lambda m, d: tracer.mark_stage("selecting", model=m, detail=d))
-                    if tracer is not None
-                    else None
-                ),
+                on_progress=tracer.selection_progress if tracer is not None else None,
             )
         else:
             # Compatibility path for custom / mock engines in tests
@@ -643,6 +639,8 @@ class DecisionCoordinator:
             )
 
         if tracer is not None:
+            if action.get("action") in {"reply", "sticker"}:
+                tracer.mark_stage("verifying", model=draft.model, detail="复核原话与发送条件")
             tracer.record_selection(draft)
             if critic.enabled or critic.verdict != "skipped":
                 tracer.record_critic(critic)

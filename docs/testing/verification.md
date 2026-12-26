@@ -31,6 +31,7 @@ python3 scripts/check_docs.py --stale
 - 回复策略校验、分群覆盖、小时限流、高频 @ 动态抑频：`tests/test_reply_policy.py`
 - `BotManager` 启停与 `epoch` 守卫、并发回溯乱序、叫停与发中记账保护：`tests/test_runtime_concurrency.py`
 - 白名单隐私隔离、观察模式试跑、全链路 Trace、工作线程 SSE 投递：`tests/test_observability_trace.py`
+- 实时阶段、进度采样与隐私、模型重试及同群消息关联：`tests/test_inference_progress.py`
 - Web 安全头、Host/Origin/`X-Relic`/`X-Admin-Token` 门禁、Webhook 豁免与 API：`tests/test_web_api.py`
 - CLI 入口、`server.lock` 互斥、环境变量端口解析与离线目录挂载：`tests/test_cli_and_provisioning.py`
 - 文档结构与机械一致性：`tests/test_docs_integrity.py`

@@ -48,7 +48,10 @@ _SECRET_REDACT_RE = re.compile(
 def _safe_error_summary(exc: Exception) -> str:
     """Redact credentials/tokens from upstream SDK exception messages before persisting to traces."""
     status = getattr(exc, "status_code", None)
-    raw = _SECRET_REDACT_RE.sub("[REDACTED]", str(exc or ""))[:160].strip()
+    message = str(exc or "")
+    if re.search(r"<(?:think|reasoning)\b|reasoning_content", message, re.IGNORECASE):
+        message = "[REDACTED]"
+    raw = _SECRET_REDACT_RE.sub("[REDACTED]", message)[:160].strip()
     prefix = f"HTTP {status}: " if status is not None else ""
     return f"{prefix}{raw}" if raw else f"{prefix}{type(exc).__name__}"
 
@@ -362,6 +365,13 @@ class FullCorpusSelector:
         turn_images: Sequence[tuple[str, bytes]] = (),
         on_progress: Callable[[str, str], None] | None = None,
     ) -> DraftDecision:
+        def notify(model: str, detail: str) -> None:
+            if on_progress is not None:
+                try:
+                    on_progress(model, detail)
+                except Exception:
+                    pass
+
         t0 = time.monotonic()
         options = {"reply"} if ctx.direct else (set(ctx.options or ()) & {"reply"})
         blocked_texts = frozenset(ctx.avoid_text_hashes) | frozenset(ctx.opponent_text_hashes)
@@ -404,17 +414,19 @@ class FullCorpusSelector:
                 if hasattr(self.gateway, "proactive_gate_spec")
                 else None
             )
-            if gate_spec is not None and on_progress is not None:
-                try:
-                    on_progress(str(gate_spec.get("model") or ""), "主动插话门控判断中…")
-                except Exception:
-                    pass
+            if gate_spec is not None:
+                notify(str(gate_spec.get("model") or ""), "主动插话门控判断中…")
             worthwhile, gate_info = await self.gateway.check_proactive_worthwhile(
                 conversation_block=format_conversation_block(ctx),
                 bot_name=ctx.bot_name,
             )
             if gate_info.get("enabled"):
-                attempts.append({"tier": "proactive_gate", **gate_info})
+                gate_status = {"pass": "插话门控通过", "reject": "插话门控拒绝"}
+                notify(
+                    str(gate_info.get("model") or ""),
+                    gate_status.get(str(gate_info.get("status")), "门控不可用"),
+                )
+                attempts.append({"tier": "proactive_gate", **{k: v for k, v in gate_info.items() if k != "reply"}})
                 if not worthwhile:
                     return DraftDecision(
                         action="silent",
@@ -480,11 +492,7 @@ class FullCorpusSelector:
                         fast_mode=fast_mode,
                     )
                     t_req = time.monotonic()
-                    if on_progress is not None:
-                        try:
-                            on_progress(model, f"尝试 {tier} 层推理…")
-                        except Exception:
-                            pass
+                    notify(model, f"尝试 {tier} 层推理…")
                     try:
                         if kind == "cli_harness":
                             # Disable persistent sessions for one-off sandbox simulations so they never collide with live rooms.
@@ -527,6 +535,7 @@ class FullCorpusSelector:
                     except asyncio.CancelledError:
                         raise
                     except HarnessToolCallError:
+                        notify(model, "工具调用被拒绝")
                         req_ms = int((time.monotonic() - t_req) * 1000)
                         attempts.append(
                             {
@@ -543,6 +552,8 @@ class FullCorpusSelector:
                         req_ms = int((time.monotonic() - t_req) * 1000)
                         is_quota, skip_sec = detect_quota_exhausted(exc)
                         safe_msg = _safe_error_summary(exc)
+                        failure = "请求超时" if isinstance(exc, TimeoutError) else "请求失败"
+                        notify(model, "额度不足" if is_quota else failure)
                         if is_quota:
                             self.gateway.quota_breaker.trip(
                                 pool,
@@ -614,6 +625,7 @@ class FullCorpusSelector:
                     req_ms = int((time.monotonic() - t_req) * 1000)
                     # Never treat tool calls as valid full-corpus reply output (派经 e.3).
                     if raw_msg is not None and getattr(raw_msg, "tool_calls", None):
+                        notify(model, "工具调用被拒绝")
                         attempts.append(
                             {
                                 "tier": tier,
@@ -627,6 +639,7 @@ class FullCorpusSelector:
                         break
 
                     if not isinstance(raw_content, str) or not raw_content.strip():
+                        notify(model, "空响应")
                         attempts.append(
                             {
                                 "tier": tier,
@@ -639,6 +652,7 @@ class FullCorpusSelector:
                         last_detail = {"reason": "empty_response", "tier": tier}
                         break
 
+                    notify(model, f"模型输出结束（{len(raw_content)} 字）")
                     ver = parse_and_verify_candidates(
                         raw_content,
                         active_corpus,
@@ -669,6 +683,7 @@ class FullCorpusSelector:
                         )
 
                     if not ver.candidates:
+                        notify(model, "原话核对未通过")
                         attempts.append(
                             {
                                 "tier": tier,
@@ -682,7 +697,6 @@ class FullCorpusSelector:
                         last_detail = {
                             "reason": "no_valid_candidates",
                             "tier": tier,
-                            "text_preview": raw_content.strip()[:200],
                             "dropped_preview": ver.dropped_lines[:3],
                         }
                         break
@@ -757,6 +771,7 @@ class FullCorpusSelector:
             )
 
         # Tier 5: Local lexical matching (no model)
+        notify("", "本地匹配")
         if local_fallback_hits is not None:
             scored_local = [
                 h

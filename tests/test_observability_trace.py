@@ -192,6 +192,12 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
                     await asyncio.gather(*list(bot.jobs | bot.bg_jobs))
 
                 self.assertEqual(len(sent), 2)
+                self.assertNotIn("sending", {p["stage"] for p in dry_trace["stages"]["progress"]})
+                live = next(t for t in obs.list_traces(include_stages=True) if t["outcome"] == "sent")
+                history = live["stages"]["progress"]
+                self.assertEqual([p["event"] for p in history].count("sent"), 2)
+                self.assertIn("verifying", {p["stage"] for p in history})
+                self.assertEqual(history[-1]["at_ms"], live["elapsed_ms"])
                 metrics = obs.get_metrics_summary()
                 self.assertEqual(metrics["last_24h"]["received"], 2)
                 self.assertEqual(metrics["last_24h"]["dry_run"], 1)

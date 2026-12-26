@@ -22,6 +22,7 @@ class RoomState:
     stop_seq: int = 0
     direct_seq: int = 0
     active_direct: int = 0
+    active_trace_id: str = ""
     last_direct_ts: float = 0.0
     proactive_cancellable: set[asyncio.Task[None]] = field(default_factory=set)
     through: str | None = None

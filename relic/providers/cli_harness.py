@@ -483,6 +483,53 @@ def _event_requests_tool(
     return False
 
 
+@dataclass(slots=True)
+class _StreamProgress:
+    notify: Callable[[str], None] | None
+    chars: int = 0
+    last_update: float | None = None
+    thinking: bool = False
+
+    def report(self, obj: dict[str, Any]) -> None:
+        if self.notify is None:
+            return
+        event = str(obj.get("event") or obj.get("type") or "").strip().lower()
+        thinking = False
+        count = 0
+        if event == "step_update":
+            step = obj.get("step_update")
+            if not isinstance(step, dict):
+                return
+            kind = str(step.get("step_type") or "").strip().lower()
+            thinking = kind in ("thinking", "reasoning")
+            if kind == "agent_response" and isinstance(step.get("text_delta"), str):
+                count = len(step["text_delta"])
+        elif event == "assistant":
+            message = obj.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+                return
+            for block in message["content"]:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") in ("thinking", "reasoning"):
+                    thinking = True
+                elif block.get("type") == "text" and isinstance(block.get("text"), str):
+                    count += len(block["text"])
+        # Count only response blocks. Never forward model text or a reasoning delta.
+        try:
+            if thinking and not self.thinking:
+                self.thinking = True
+                self.notify("模型深度思考中…")
+            if count:
+                self.chars += count
+                now = time.monotonic()
+                if self.last_update is None or now - self.last_update >= 0.4:
+                    self.last_update = now
+                    self.notify(f"正在生成回复（已输出 {self.chars} 字）…")
+        except Exception:
+            pass
+
+
 def _extract_stream_response(
     events: Sequence[dict[str, Any]],
     *,
@@ -715,13 +762,6 @@ class _PersistentHarnessSession:
         if not self.alive() or self.proc.stdin is None or self.proc.stdout is None:
             raise RuntimeError("persistent_session_closed")
 
-        def _notify(msg: str) -> None:
-            if on_progress is not None:
-                try:
-                    on_progress(msg)
-                except Exception:
-                    pass
-
         written_images = _write_turn_images(self.tmpdir.name, turn_images)
         try:
             deadline = time.monotonic() + max(0.5, float(timeout))
@@ -733,12 +773,9 @@ class _PersistentHarnessSession:
             await asyncio.wait_for(self.proc.stdin.drain(), timeout=rem_write)
 
             events: list[dict[str, Any]] = []
-            gen_chars = 0
-            last_prog_ts = 0.0
-            saw_thinking = False
+            progress = _StreamProgress(on_progress)
 
             async def _read_until_result() -> None:
-                nonlocal gen_chars, last_prog_ts, saw_thinking
                 assert self.proc.stdout is not None
                 while True:
                     raw_line = await self.proc.stdout.readline()
@@ -764,35 +801,7 @@ class _PersistentHarnessSession:
                         raise HarnessToolCallError("cli_harness_tool_call_rejected")
                     events.append(obj)
                     ev = str(obj.get("event") or obj.get("type") or "").strip().lower()
-                    if ev == "step_update":
-                        su = obj.get("step_update")
-                        if isinstance(su, dict):
-                            st = str(su.get("step_type") or "").strip().lower()
-                            if st in ("thinking", "reasoning") and not saw_thinking:
-                                saw_thinking = True
-                                _notify("模型深度思考中…")
-                            elif st == "agent_response":
-                                td = su.get("text_delta")
-                                if isinstance(td, str) and td:
-                                    gen_chars += len(td)
-                                    now_m = time.monotonic()
-                                    if now_m - last_prog_ts >= 0.4:
-                                        last_prog_ts = now_m
-                                        _notify(f"正在生成回复（已输出 {gen_chars} 字）…")
-                    elif ev == "assistant":
-                        msg = obj.get("message")
-                        if isinstance(msg, dict) and isinstance(msg.get("content"), list):
-                            delta_len = sum(
-                                len(str(b.get("text") or ""))
-                                for b in msg["content"]
-                                if isinstance(b, dict) and b.get("type") == "text"
-                            )
-                            if delta_len:
-                                gen_chars += delta_len
-                                now_m = time.monotonic()
-                                if now_m - last_prog_ts >= 0.4:
-                                    last_prog_ts = now_m
-                                    _notify(f"正在生成回复（已输出 {gen_chars} 字）…")
+                    progress.report(obj)
                     if ev == "result":
                         break
 
@@ -1431,6 +1440,8 @@ class CliHarnessClient:
                             if not proc.stdin.is_closing():
                                 proc.stdin.close()
 
+                    progress = _StreamProgress(on_progress)
+
                     async def _consume_stream() -> None:
                         nonlocal conv_id
                         assert proc.stdout is not None
@@ -1452,6 +1463,7 @@ class CliHarnessClient:
                             if _event_requests_tool(obj, allowed_read_paths=written_images):
                                 await _terminate_process(proc)
                                 raise HarnessToolCallError("cli_harness_tool_call_rejected")
+                            progress.report(obj)
                             events.append(obj)
 
                     rem = max(0.5, deadline - time.monotonic())

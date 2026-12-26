@@ -7,6 +7,8 @@
 <title>Relic · 多平台纯原话记忆体控制台</title>
 <link rel="stylesheet" href="/static/styles.css">
 <link rel="stylesheet" href="/static/trace.css">
+<link rel="stylesheet" href="/static/monitor.css">
+<link rel="stylesheet" href="/static/progress.css">
 <script type="module" src="/static/js/main.js"></script>
 </head>
 <body>
@@ -37,6 +39,11 @@
   <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
   <symbol id="sendIcon" viewBox="0 0 24 24"><path d="M21 3 3 10l8 3 3 8ZM11 13 21 3"/></symbol>
+  <symbol id="trackRadio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4m8.4 0a6 6 0 0 0 0-8.4M5 5a10 10 0 0 0 0 14m14 0a10 10 0 0 0 0-14"/></symbol>
+  <symbol id="trackLoader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9"/></symbol>
+  <symbol id="trackMoon" viewBox="0 0 24 24"><path d="M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z"/></symbol>
+  <symbol id="trackMention" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></symbol>
+  <symbol id="trackReceived" viewBox="0 0 24 24"><path d="M5 3h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8l-5 3V5a2 2 0 0 1 2-2Z"/></symbol>
 </svg>
 <div id="shade"></div>
 <aside aria-label="角色导航">
@@ -53,11 +60,16 @@
   <header><div class="row bar">
     <div class="flex grow">
       <button class="square" id="menu" aria-label="打开角色导航" aria-expanded="false"><svg class="i"><use href="#menuIcon"/></svg></button>
-      <div class="grow"><div class="flex"><h1 id="roleTitle">Relic</h1><button id="renameRole" class="bare" type="button" hidden>改名</button></div><div id="identity" class="flex sub">正在载入控制台…</div></div>
+      <div class="grow"><div class="flex"><h1 id="roleTitle">Relic</h1><button id="renameRole" class="bare" type="button" hidden aria-label="改名" title="改名"><span>改名</span><svg class="i track-edit" viewBox="0 0 24 24"><path d="M14 5l5 5M4 15 16 3a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L9 20l-6 1Z"/></svg></button></div><div id="identity" class="flex sub">正在载入控制台…</div></div>
     </div>
     <div class="actions" id="roleActions" hidden>
+      <button id="monitorNapToggle" class="bare" type="button" popovertarget="nap">
+        <i class="dot"></i><span class="track-nap">NapCat</span><span class="track-hook">Webhook</span>
+        <span class="track-online">在线</span><span class="track-check">待检查</span>
+        <svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
       <div class="mode" role="group" aria-label="真实会话回复模式">
-        <button id="observe" aria-pressed="true">观察模式</button><button id="live" aria-pressed="false">正式开口</button>
+        <button id="observe" aria-pressed="true"><svg class="i track-mode-icon" viewBox="0 0 24 24"><path d="M2 12q10-16 20 0-10 16-20 0Z"/><circle cx="12" cy="12" r="3"/></svg>观察模式</button><button id="live" aria-pressed="false"><svg class="i track-mode-icon"><use href="#trackRadio"/></svg>正式开口</button>
       </div>
       <button id="toggleBot">暂停连接</button>
     </div>
@@ -82,6 +94,7 @@
 
     <div id="botView" hidden>
       <section class="card" id="nap" aria-label="平台连接状态">
+        <button type="button" class="bare track-close" popovertarget="nap" popovertargetaction="hide" aria-label="关闭平台连接状态"><svg class="i"><use href="#x"/></svg></button>
         <div class="row platform-bar">
           <div class="flex platform-status"><strong id="platformLabel">NapCat</strong><span id="napState" class="tag">正在检查…</span></div>
           <div class="actions">
@@ -109,59 +122,67 @@
         </form>
       </section>
 
-      <nav class="tabs" aria-label="角色工作区">
-        <button data-tab="monitor"><svg class="i"><use href="#pulse"/></svg>可观测性 · 实时追踪</button>
-        <button data-tab="rules"><svg class="i"><use href="#people"/></svg>白名单 &amp; 规则</button>
-        <button data-tab="memory"><svg class="i"><use href="#book"/></svg>语料 &amp; 人物记忆</button>
-        <button data-tab="stickers"><svg class="i"><use href="#smile"/></svg>表情包</button>
-        <button data-tab="sandbox"><svg class="i"><use href="#talk"/></svg>试聊沙盒</button>
-      </nav>
-
-      <section id="monitor" class="stack" hidden>
-        <div class="row wrap">
-          <h2>角色概览 · 近 24 小时</h2>
-          <div class="actions">
-            <small id="eventStreamHint" role="status"></small>
-            <label class="check"><input type="checkbox" class="toggle" id="autoStream" checked>实时推送</label>
-            <button id="refreshMonitor" class="thin"><svg class="i"><use href="#sync"/></svg>刷新</button>
-          </div>
-        </div>
-        <div class="metrics-grid" id="metricsGrid"></div>
-        <details class="card" id="policyStatus" hidden>
-          <summary></summary>
+      <div class="role-nav">
+        <nav class="tabs" aria-label="角色工作区">
+          <button data-tab="monitor"><svg class="i"><use href="#pulse"/></svg><span><span class="track-tab-prefix">可观测性 · </span>实时追踪</span></button>
+          <button data-tab="rules"><svg class="i"><use href="#people"/></svg>白名单 &amp; 规则</button>
+          <button data-tab="memory"><svg class="i"><use href="#book"/></svg>语料 &amp; 人物记忆</button>
+          <button data-tab="stickers"><svg class="i"><use href="#smile"/></svg>表情包</button>
+          <button data-tab="sandbox"><svg class="i"><use href="#talk"/></svg>试聊沙盒</button>
+        </nav>
+        <details id="policyStatus" hidden>
+          <summary title="近 1 小时用量"></summary>
           <div class="policy-rooms"></div>
         </details>
-        <section class="card stack" id="liveStageCard" hidden>
-          <div class="row wrap"><h2><svg class="i"><use href="#pulse"/></svg>正在执行的推理与队列</h2><small id="streamStatus"></small></div>
-          <div class="live-workers" id="liveWorkers"></div>
-        </section>
-        <section class="card stack">
-          <div class="row wrap">
-            <h2><svg class="i"><use href="#talk"/></svg>实时事件流</h2>
+      </div>
+
+      <section id="monitor" hidden>
+        <section class="track-feed" aria-label="实时事件流">
+          <div class="track-toolbar row">
+            <h2><svg class="i"><use href="#trackRadio"/></svg>实时事件流</h2>
+            <label class="check">实时推送<input type="checkbox" class="toggle" id="autoStream" checked></label>
+            <button class="bare" type="button" popovertarget="monitorMore" aria-label="事件操作与近 24 小时概览" title="事件操作与近 24 小时概览">
+              <svg class="i" viewBox="0 0 24 24"><path d="M4 12h.1m7.9 0h.1m7.9 0h.1" stroke-width="3.5"/></svg>
+            </button>
+          </div>
+          <div id="monitorMore" popover>
+            <div class="row wrap">
+              <h2>角色概览 · 近 24 小时</h2>
+              <button class="bare" type="button" popovertarget="monitorMore" popovertargetaction="hide" aria-label="关闭概览"><svg class="i"><use href="#x"/></svg></button>
+            </div>
+            <div class="metrics-grid" id="metricsGrid"></div>
             <div class="actions">
+              <button id="refreshMonitor" class="thin"><svg class="i"><use href="#sync"/></svg>刷新</button>
               <button id="resetFilters" class="bare">重置筛选</button>
               <button id="clearObs" class="bare danger">清空角色记录</button>
             </div>
           </div>
           <div class="monitor-filters">
+            <div class="search"><svg class="i"><use href="#searchIcon"/></svg><input type="search" id="eventSearch" placeholder="搜索昵称或消息内容" aria-label="搜索会话、昵称或消息内容"></div>
             <select id="monitorChat" aria-label="筛选会话"><option value="">全部会话</option></select>
-              <select id="eventKind" aria-label="事件类型">
-                <option value="">全部事件</option>
-                <option value="received">收到消息</option>
-                <option value="sent">已发回复</option>
-                <option value="observe">观察试跑</option>
-                <option value="silent">保持静默</option>
-                <option value="collect">自动收录</option>
-                <option value="platform">平台状态</option>
-                <option value="skip">跳过</option>
-                <option value="config">配置变更</option>
-                <option value="error">错误</option>
-              </select>
-              <input type="search" id="eventSearch" placeholder="按会话、昵称或消息内容过滤" aria-label="搜索事件">
+            <select id="eventKind" aria-label="事件类型">
+              <option value="">全部事件</option>
+              <option value="received">收到消息</option>
+              <option value="sent">已发回复</option>
+              <option value="observe">观察试跑</option>
+              <option value="silent">保持静默</option>
+              <option value="collect">自动收录</option>
+              <option value="platform">平台状态</option>
+              <option value="skip">跳过</option>
+              <option value="config">配置变更</option>
+              <option value="error">错误</option>
+            </select>
           </div>
-          <small id="chatMetrics"></small>
-          <div id="eventList"></div>
+          <small id="eventStreamHint" role="status" hidden></small>
+          <small id="chatMetrics" hidden></small>
+          <section id="liveStageCard" aria-label="正在执行的推理与队列" hidden>
+            <small id="streamStatus"></small>
+            <div id="liveWorkers"></div>
+            <div id="pendingRooms"></div>
+          </section>
+          <div id="eventList" aria-label="历史事件"></div>
         </section>
+        <section id="monitorDetail" aria-label="事件与推理详情"></section>
       </section>
 
       <section id="rules" class="stack" hidden>

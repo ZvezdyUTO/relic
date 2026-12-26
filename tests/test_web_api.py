@@ -101,7 +101,10 @@ class TestWebApi(unittest.TestCase):
                 self.assertEqual(client.get("/").status_code, 200)
                 self.assertEqual(client.get("/static/styles.css").status_code, 200)
                 self.assertEqual(client.get("/static/js/main.js").status_code, 200)
-                for asset in ("trace.css", "js/graph.js", "js/policy.js", "js/tabs/monitor.js"):
+                for asset in (
+                    "trace.css", "monitor.css", "progress.css", "js/graph.js", "js/policy.js",
+                    "js/tabs/monitor.js", "js/tabs/feed.js", "js/tabs/progress.js",
+                ):
                     self.assertEqual(client.get("/static/" + asset).status_code, 200)
                 ui_redir = client.get("/ui.js", follow_redirects=False)
                 self.assertEqual(ui_redir.status_code, 307)

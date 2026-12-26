@@ -49,3 +49,5 @@
 - **本机 NapCat 实例重启**：`POST /api/bots/{bot_id}/napcat/restart` 仅允许对本机回环地址的 `onebot_v11` 角色生效，在 `per-bot` 锁内按 `--user-data-dir` 精准清理该角色隔离实例进程并以净化环境变量重新拉起，绝不波及其他角色。
 - **乐观锁冲突**：角色设置更新接口校验 `rev`，版本不匹配时拒绝写入并返回 HTTP 409，调用方须重新拉取后重试。
 - **SSE 实时流**：`/api/bots/{bot_id}/stream` 通过 `BotLiveBus` 推送 JSON 事件帧与周期心跳。订阅队列满时丢弃最旧事件（有损实时通知）。普通暂停与重启复用已有 `BotLiveBus`，不关闭旧连接；删除角色调用 `obs_hub.remove()` 投递 `None` 哨兵关闭订阅；`stop_all()` 当前不显式关闭所有 bus。
+- **进度与完成记录**：`stage`、`stage_clear` 的 `trace_id` 和阶段数据位于帧顶层。按角色与追踪编号更新活动任务，重连时以 `snapshot` 的 `runtime.active_workers` 为准。`stage_clear` 仅表示任务退出活动列表，可能早于终态写入。收到 `trace` 或事件通知后，通过该角色的 `/traces/{trace_id}` 读取完整记录，不能从清除事件推断发送成功。
+- **可选进度信号**：活动任务的 `progress` 与完成记录的 `stages.progress` 都按时间顺序排列，`at_ms` 是从本轮起点算起的毫秒数。模型每次尝试独立计数。只有接入端实际报告输出时才有首段时间与流式字数，历史记录可能没有进度数据。

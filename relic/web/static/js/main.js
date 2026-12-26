@@ -193,6 +193,8 @@ async function overview(preferredId) {
 
 function initPlatformBar(s) {
   const isWebhook = s.bot.platform === "generic_webhook";
+  $("monitorNapToggle").title = "";
+  $("monitorNapToggle").querySelector(".track-check").textContent = "待检查";
   $("platformLabel").textContent = isWebhook ? "Webhook 通道" : "NapCat";
   $("webToggle").hidden = isWebhook;
   $("restartNap").hidden = isWebhook;
@@ -292,6 +294,10 @@ function showNap(s, data) {
   const kind = online ? "good" : data.configured ? "warn" : "";
   badge("napState", label, kind);
   $("napState").prepend(dot(kind));
+  $("monitorNapToggle").title = label;
+  $("monitorNapToggle").querySelector(".track-check").textContent = {
+    unconfigured: "未配置", unreachable: "连接失败", waiting_qr: "待扫码", offline: isWebhook ? "已暂停" : "离线",
+  }[data.state] || "检查中";
 
   const login = $("napLogin");
   login.hidden = isWebhook || online || !data.has_webui;
@@ -336,6 +342,8 @@ async function refreshNap(s, action = "status", uin) {
   } catch (e) {
     if (valid()) {
       badge("napState", "状态待确认", "warn");
+      $("monitorNapToggle").title = "状态待确认";
+      $("monitorNapToggle").querySelector(".track-check").textContent = "待确认";
       feedback("napError", e.message, "err");
     }
   } finally {
@@ -348,6 +356,10 @@ async function refreshNap(s, action = "status", uin) {
 
 function showTab(s, tab) {
   s.tab = tab;
+  const nap = $("nap");
+  if (tab === "monitor" && "popover" in nap) nap.popover = "auto";
+  else nap.removeAttribute("popover");
+  $("policyStatus").open = false;
   for (const b of document.querySelectorAll("[data-tab]")) {
     const selected = b.dataset.tab === tab;
     b.setAttribute("aria-current", selected);

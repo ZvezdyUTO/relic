@@ -89,12 +89,18 @@ class BotLiveBus:
         stage: str,
         model: str = "",
         trigger_text: str = "",
+        trigger_speaker: str = "",
         detail: str = "",
+        started_at: float | None = None,
+        progress: list[dict[str, Any]] | None = None,
+        catalog_count: int | None = None,
     ) -> None:
         now = time.time()
         with self._lock:
+            if self._closed:
+                return
             prev = self._active_stages.get(trace_id)
-            started = prev["started_at"] if prev else now
+            started = started_at if started_at is not None else (prev["started_at"] if prev else now)
             entry = {
                 "trace_id": trace_id,
                 "chat_key": chat_key,
@@ -103,6 +109,9 @@ class BotLiveBus:
                 "model": model or (prev["model"] if prev else ""),
                 "detail": detail[:120],
                 "trigger_text": (trigger_text or (prev["trigger_text"] if prev else ""))[:80],
+                "trigger_speaker": trigger_speaker[:80],
+                "progress": list(progress or ()),
+                "catalog_count": catalog_count,
                 "started_at": started,
                 "updated_at": now,
                 "elapsed_sec": round(max(0.0, now - float(started)), 2),
@@ -137,14 +146,7 @@ class BotLiveBus:
         for item in worker_vals:
             workers.append(
                 {
-                    "trace_id": item["trace_id"],
-                    "chat_key": item["chat_key"],
-                    "chat_name": item["chat_name"],
-                    "stage": item["stage"],
-                    "model": item["model"],
-                    "detail": item.get("detail", ""),
-                    "trigger_text": item["trigger_text"],
-                    "started_at": float(item["started_at"]),
+                    **item,
                     "elapsed_sec": round(max(0.0, now - float(item["started_at"])), 2),
                 }
             )

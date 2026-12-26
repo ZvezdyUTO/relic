@@ -227,6 +227,9 @@ class BotEngine:
         if self.obs is None and self.bus is None:
             return
         resolved_name = self._chat_display_name(chat_key, chat_name) if chat_key else ""
+        room = self.rooms.get(chat_key)
+        if kind == "received" and room and room.active_trace_id:
+            detail = {**(detail or {}), "during_trace_ids": [room.active_trace_id]}
         entry = EventLogEntry(
             kind=kind,
             summary=summary,
@@ -960,6 +963,7 @@ class BotEngine:
     ) -> None:
         room.active_direct += 1
         queued_stage_id = ""
+        queued_at = None
         try:
             if delay > 0:
                 await asyncio.sleep(delay)
@@ -967,13 +971,17 @@ class BotEngine:
                 self.bus.clear_pending_room(chat, pending_seq)
             if self._stopped:
                 return
-            if room.lock.locked() and self.bus is not None and corr_trace_id:
+            if room.lock.locked():
+                queued_at = (time.time(), time.monotonic())
+            if queued_at and self.bus is not None and corr_trace_id:
                 queued_stage_id = corr_trace_id
                 self.bus.set_stage(
                     queued_stage_id,
                     chat_key=chat,
                     chat_name=self._chat_display_name(chat),
                     stage="queued",
+                    started_at=queued_at[0],
+                    progress=[{"stage": "queued", "event": "stage", "at_ms": 0}],
                     model=getattr(self.engine, "model", ""),
                     detail="排队等待同群上一条回复完成…",
                 )
@@ -995,6 +1003,7 @@ class BotEngine:
                     pinned_mode=pinned_mode,
                     backfilled_quote=backfilled_quote,
                     corr_trace_id=corr_trace_id,
+                    queued_at=queued_at,
                 )
         finally:
             if queued_stage_id and self.bus is not None:
@@ -1081,6 +1090,7 @@ class BotEngine:
         pinned_mode: str = "live",
         backfilled_quote: bool = False,
         corr_trace_id: str = "",
+        queued_at: tuple[float, float] | None = None,
     ) -> None:
         private = chat_type == "private"
         is_dry_run = pinned_mode == "observe_dry_run"
@@ -1107,6 +1117,7 @@ class BotEngine:
             if tracer is None or trace_closed:
                 return
             trace_closed = True
+            room.active_trace_id = ""
             actual_sent = bubbles if bubbles is not None else sent_bubbles
             actual_planned = planned if planned is not None else planned_bubbles
             tracer.finalize(
@@ -1251,6 +1262,7 @@ class BotEngine:
                             trigger_speaker=trig_sp,
                             trigger_text=trig_txt,
                             bus=self.bus,
+                            queued_at=queued_at,
                         )
                         tracer.record_policy({**policy_trace, "decision": "direct_prob_skip"})
                         _close_trace("skipped", reason="direct_prob_skip")
@@ -1337,6 +1349,7 @@ class BotEngine:
                             trigger_speaker=trig_sp,
                             trigger_text=trig_txt,
                             bus=self.bus,
+                            queued_at=queued_at,
                         )
                         tracer.record_policy({**policy_trace, "decision": rate_reason})
                         _close_trace("skipped", reason=rate_reason)
@@ -1408,6 +1421,7 @@ class BotEngine:
                                 trigger_speaker=trig_sp,
                                 trigger_text=trig_txt,
                                 bus=self.bus,
+                                queued_at=queued_at,
                             )
                             tracer.record_policy({**policy_trace, "decision": bp_reason, "bot_peer": bp_detail})
                             _close_trace("skipped", reason=bp_reason)
@@ -1510,8 +1524,10 @@ class BotEngine:
                 trigger_speaker=rows[-1][1],
                 trigger_text=rows[-1][2],
                 bus=self.bus,
+                queued_at=queued_at,
             )
             tracer.record_policy(policy_trace)
+            room.active_trace_id = tracer.trace_id
 
             with bind_log_context(bot_id=self.bot_id, chat_key=chat, trace_id=tracer.trace_id):
                 link_request = (
@@ -1788,14 +1804,12 @@ class BotEngine:
 
                 tracer.mark_stage(
                     "sending",
-                    model=getattr(self.engine, "model", ""),
                     detail=f"拟人连发 1/{len(send_items)} 条…",
                 )
                 for i, item in enumerate(send_items):
                     if i:
                         tracer.mark_stage(
                             "sending",
-                            model=getattr(self.engine, "model", ""),
                             detail=f"拟人连发 {i + 1}/{len(send_items)} 条…",
                         )
                         if self._stopped:
@@ -1955,6 +1969,7 @@ class BotEngine:
                             self._record_rate_event(chat, "bubble", count=1, ts=room.last_sent)
                         sent_bubbles.append(saved)
                         sent_mids.append(str(mid))
+                        tracer.mark_stage("sending", event="sent", detail=f"已发送 {i + 1}/{len(send_items)} 条")
                         if self.panel:
                             try:
                                 if outgoing["action"] == "sticker" and hasattr(self.panel, "record_sticker_usage"):
