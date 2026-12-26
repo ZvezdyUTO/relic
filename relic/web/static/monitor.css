@@ -240,7 +240,7 @@ main:has(#savebar:not([hidden])) .workspace { padding-bottom:108px; }
 .message-item time { font:12px var(--mono); color:var(--muted); }
 .message-item span { min-width:0; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
 .message-sender { color:var(--muted); font-weight:550; }
-.message-item[aria-pressed=true],#monitor .has-selection:not(.is-open) .message-head { background:var(--yellow); color:var(--black); --ink:var(--black); --muted:var(--black); --tone:var(--black); }
+#monitor .message-item[aria-pressed=true],#monitor .has-selection:not(.is-open) .message-head { background:var(--yellow); color:var(--black); --ink:var(--black); --muted:var(--black); --tone:var(--black); }
 .message-item[aria-pressed=true]::before { background:var(--black); width:7px; height:7px; left:calc(var(--gutter) + 14px); top:calc(50% - 3px); }
 .has-selection:not(.is-open) .message-count { background:var(--black); color:var(--yellow); }
 @container (max-width:440px) {
