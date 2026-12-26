@@ -249,9 +249,7 @@ export function renderGraph(t) {
       }
     }
     if (stage.diagnostics) appendFields(stage.diagnostics);
-    const raw = node("details");
-    raw.append(node("summary", "节点原始数据"), node("pre", JSON.stringify(stage.data, null, 2)));
-    box.append(raw);
+    box.append(node("h3", "节点原始数据"), node("pre", JSON.stringify(stage.data, null, 2)));
     box.scrollTop = 0;
     if (scroll && box.offsetTop >= canvas.offsetTop + canvas.offsetHeight) {
       box.append(button("返回决策图 ↑", () => stage.el.scrollIntoView({ block: "center" }), "thin"));

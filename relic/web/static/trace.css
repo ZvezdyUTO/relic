@@ -26,7 +26,6 @@ decision-graph { display:grid; grid-template-columns:minmax(0,1fr) minmax(265px,
 .inspector h3 { color:var(--mint); font-size:12px; margin:18px 0 6px; }
 .inspector p,.inspector pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 .inspector pre { font:12px/1.6 var(--mono); }
-.inspector details { margin-top:24px; border-top:1px solid var(--line); padding-top:16px; }
 .candidate { margin:8px 0; background:var(--card); border:1px solid var(--line); border-radius:9px; padding:10px; }
 .candidate.chosen { border-color:#377369; }
 .candidate small { font-size:12px; margin-bottom:4px; }
