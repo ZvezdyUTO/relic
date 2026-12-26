@@ -340,7 +340,7 @@ class TestRuntimeConcurrency(unittest.IsolatedAsyncioTestCase):
             b = BotEngine(store, FakeEngine(), BlockingSend(), owner="90001", self_id="10001", name="银手")
             b.panel = p
 
-            with patch.object(bot_mod, "GROUP_PAUSE", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.0):
+            with patch.object(b, "_wait_proactive", return_value=None), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.0):
                 b.receive(
                     {
                         "post_type": "message",

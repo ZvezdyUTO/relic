@@ -2,7 +2,9 @@ import { botApi, current, request, run } from "../api.js";
 import { $, button, feedback, formData, onSubmit, toast, validRoomId, validUserId } from "../dom.js";
 import { lastRoom, rememberRoom } from "../navigation.js";
 import { initRoomRail } from "./room-rail.js";
-import { initTuning } from "./tuning.js";
+import { initTuning, MAX_INTERVAL } from "./tuning.js";
+
+const validInterval = value => Number.isInteger(value) && (value === 0 || (value >= 30 && value <= MAX_INTERVAL));
 
 export function syncPlatformFieldGroups(formEl) {
   const plat = formEl.elements.platform?.value || "onebot_v11";
@@ -147,11 +149,8 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     }
     for (const [gid, ov] of Object.entries(s.state.group_policies || {})) {
       if (ov.rate_limit_notice?.length > 200) return `群 ${gid} 限流提示不能超过 200 字`;
-      if (ov.proactive_interval !== undefined) {
-        const iv = ov.proactive_interval;
-        if (!Number.isInteger(iv) || (iv !== 0 && (iv < 30 || iv > 86400))) {
-          return `群 ${gid} 主动插话间隔需为 0 或 30–86400 秒`;
-        }
+      if (ov.proactive_interval !== undefined && !validInterval(ov.proactive_interval)) {
+        return `群 ${gid} 主动插话间隔需为 0 或 30–${MAX_INTERVAL} 秒`;
       }
       if (ov.bubble_range !== undefined) {
         const [lo, hi] = ov.bubble_range;
@@ -262,8 +261,8 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   function updateDraft() {
     const pace = s.state.proactive_interval;
     const polErr = policyError();
-    const error = targetError() || privateChatError() || botPeersError() || polErr || (Number.isInteger(pace) && (pace === 0 || (pace >= 30 && pace <= 86400))
-      ? "" : "请输入 0 或 30–86400 的整数秒数");
+    const error = targetError() || privateChatError() || botPeersError() || polErr || (validInterval(pace)
+      ? "" : `请输入 0 或 30–${MAX_INTERVAL} 的整数秒数`);
     feedback("policyMsg", polErr, polErr ? "err" : "");
     s.dirty = JSON.stringify(s.saved) !== JSON.stringify(s.state);
     $("savebar").hidden = !s.dirty;

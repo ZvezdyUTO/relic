@@ -10,6 +10,7 @@ from typing import Any
 SETTINGS_SCHEMA_VERSION = 2
 MAX_STICKERS = 800
 MAX_BUBBLE_DELAY_SECONDS = 60.0
+MAX_PROACTIVE_INTERVAL_SECONDS = 604800
 DEFAULT_BUBBLE_DELAY_RANGE = (10.0, 20.0)
 
 QQ_ID_RE = re.compile(r"^[1-9][0-9]{4,14}$")
@@ -60,7 +61,8 @@ def compute_mention_suppression(
         }
     excess = m - threshold + 1
     multiplier = min(8.0, round(1.0 + excess * strength, 4))
-    effective_interval = min(86400, int(round(base_interval * multiplier)))
+    cap = max(MAX_PROACTIVE_INTERVAL_SECONDS, base_interval)
+    effective_interval = min(cap, int(round(base_interval * multiplier)))
     proactive_pass_prob = round(1.0 / multiplier, 4)
     return {
         "active": True,
@@ -162,6 +164,10 @@ def _target_id_valid(user_id: str, platform: str) -> bool:
 
 def _is_number(value: Any) -> bool:
     return type(value) in (int, float)
+
+
+def _valid_proactive_interval(value: Any) -> bool:
+    return type(value) is int and (value == 0 or 30 <= value <= MAX_PROACTIVE_INTERVAL_SECONDS)
 
 
 def _validate_bubble_range(val: Any) -> list[int]:
@@ -269,7 +275,7 @@ def _validate_group_policies(raw: Any, platform: str) -> dict[str, dict[str, Any
         item: dict[str, Any] = {}
         if "proactive_interval" in ov and ov["proactive_interval"] is not None:
             iv = ov["proactive_interval"]
-            _require(type(iv) is int and (iv == 0 or 30 <= iv <= 86400), "分群主动插话间隔需为 0 或 30–86400 秒")
+            _require(_valid_proactive_interval(iv), f"分群主动插话间隔需为 0 或 30–{MAX_PROACTIVE_INTERVAL_SECONDS} 秒")
             item["proactive_interval"] = iv
         if "bubble_range" in ov and ov["bubble_range"] is not None:
             item["bubble_range"] = _validate_bubble_range(ov["bubble_range"])
@@ -368,10 +374,8 @@ def _normalize_group_policies(raw: Any, *, platform: str, strict: bool = False) 
         if not _room_id_valid(s, platform) or not isinstance(ov, dict):
             continue
         item: dict[str, Any] = {}
-        if type(ov.get("proactive_interval")) is int:
-            iv = ov["proactive_interval"]
-            if iv == 0 or 30 <= iv <= 86400:
-                item["proactive_interval"] = iv
+        if _valid_proactive_interval(ov.get("proactive_interval")):
+            item["proactive_interval"] = ov["proactive_interval"]
         if isinstance(ov.get("bubble_range"), list) and len(ov["bubble_range"]) == 2:
             a, b = ov["bubble_range"]
             if type(a) is int and type(b) is int and 1 <= a <= b <= 8:
@@ -488,8 +492,8 @@ def validate_settings(
 
     interval = data.get("proactive_interval", 180)
     _require(
-        type(interval) is int and (interval == 0 or 30 <= interval <= 86400),
-        "主动插话间隔需为 0（关闭）或 30–86400 秒",
+        _valid_proactive_interval(interval),
+        f"主动插话间隔需为 0（关闭）或 30–{MAX_PROACTIVE_INTERVAL_SECONDS} 秒",
     )
 
     ac = data.get("auto_collect", {"enabled": False, "targets": []})
@@ -638,7 +642,7 @@ def normalize_settings(
         base["quiet_hours"] = list(qh)
     if type(raw_data.get("proactive_interval")) is int:
         iv = raw_data["proactive_interval"]
-        base["proactive_interval"] = iv if (iv == 0 or 30 <= iv <= 86400) else 180
+        base["proactive_interval"] = iv if _valid_proactive_interval(iv) else 180
     elif isinstance(raw_data.get("profiles"), dict) and isinstance(raw_data["profiles"].get("0"), list):
         legacy_chatty = raw_data["profiles"]["0"][0]
         base["proactive_interval"] = {0: 600, 1: 180, 2: 75}.get(legacy_chatty, 180)

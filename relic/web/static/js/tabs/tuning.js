@@ -1,6 +1,7 @@
 import { $, button, icon, node, toggle } from "../dom.js";
 
 const INTERVAL = "proactive_interval";
+export const MAX_INTERVAL = 604800;
 const PROB = "direct_reply_prob";
 const NOTICE = "rate_limit_notice";
 const sections = [
@@ -8,7 +9,7 @@ const sections = [
     [PROB, "定向回复概率", "被 @ 或引用时"],
     ["bubble_range", "每轮连发条数", ""],
     ["bubble_delay_range", "句间随机间隔", ""],
-    [INTERVAL, "主动插话间隔", "最短 30 秒"],
+    [INTERVAL, "主动插话间隔", "按此间隔打包判断 · 最短 30 秒"],
     ["mention_suppress_enabled", "高频 @ 抑频", "频繁被 @ 时减少主动插话"],
   ]],
   ["clock", "小时限流", "滚动 60 分钟 · 0 表示不限", [
@@ -265,7 +266,7 @@ export function initTuning(s, { changed, savePolicy }) {
         edit(key, checked ? intervals.get(room) || global(key) || 30 : 0);
       });
       if (key === INTERVAL) {
-        const box = number(30, 86400, 1, "秒");
+        const box = number(30, MAX_INTERVAL, 1, "秒");
         const off = node("span", "已关闭");
         field.append(off);
         refresh.push(() => { box.hidden = inputs[0].disabled = !read(); off.hidden = !!read(); });

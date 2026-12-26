@@ -47,6 +47,7 @@
   <symbol id="trackMoon" viewBox="0 0 24 24"><path d="M21 13a9 9 0 1 1-10-10 7 7 0 0 0 10 10Z"/></symbol>
   <symbol id="trackMention" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></symbol>
   <symbol id="trackReceived" viewBox="0 0 24 24"><path d="M5 3h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8l-5 3V5a2 2 0 0 1 2-2Z"/></symbol>
+  <symbol id="trackBatch" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5V13"/></symbol>
 </svg>
 <div id="shade"></div>
 <aside aria-label="角色导航">
@@ -191,6 +192,7 @@
             <select id="eventKind" aria-label="事件类型">
               <option value="">全部事件</option>
               <option value="received">收到消息</option>
+              <option value="batch">打包发送</option>
               <option value="sent">已发回复</option>
               <option value="observe">观察试跑</option>
               <option value="silent">保持静默</option>

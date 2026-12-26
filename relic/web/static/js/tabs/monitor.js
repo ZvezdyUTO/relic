@@ -173,6 +173,10 @@ export async function startMonitorStream(s) {
           s.streamDisconnectedOnce = false;
           s.streamRetryMs = 1500;
           if (payload.type === "heartbeat") updateMetrics(s);
+        } else if (payload.type === "pending") {
+          s.stageRevision++;
+          s.runtime = { ...s.runtime, pending_rooms: payload.pending_rooms || [] };
+          renderWorkers(s);
         } else if (payload.type === "stage" || payload.type === "stage_clear") {
           if (!payload.trace_id) continue;
           s.stageRevision++;

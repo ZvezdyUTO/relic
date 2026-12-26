@@ -1,6 +1,6 @@
 import { button, date, format, icon as symbol, node, timeShort, toast } from "../dom.js";
 import { messageImages, senderAvatar } from "./messageMedia.js";
-import { renderGraph } from "../graph.js";
+import { batchInfo, renderGraph } from "../graph.js";
 import { reasonLabel, selectionFailure } from "../policy.js";
 
 const stages = {
@@ -17,7 +17,7 @@ const outcomes = {
 };
 const kinds = {
   received: "收到消息", collect: "自动收录", config: "配置变更", platform: "平台状态",
-  observe: "观察试跑", skip: "已跳过", ...outcomes,
+  batch: "打包发送", observe: "观察试跑", skip: "已跳过", ...outcomes,
 };
 const join = (...parts) => parts.filter(Boolean).join(" · ");
 const seconds = ms => (ms / 1000).toFixed(2) + " s";
@@ -98,6 +98,22 @@ function origin(s, turn) {
   if (images) body.append(images);
   item.append(body);
   return item;
+}
+
+function batchDetails(batch) {
+  const { subtitle, fields, messages } = batchInfo(batch);
+  const panel = node("section", null, "pp-batch");
+  const heading = node("div", null, "flex wrap");
+  heading.append(symbol("trackBatch"), node("h3", "打包发送"), node("span", subtitle));
+  const info = Object.entries(fields).filter(([, value]) => value).map(([key, value]) => key + " " + value);
+  panel.append(heading, node("small", info.join(" · ")));
+  if (messages.length) {
+    const list = node("ol");
+    list.start = Math.max(1, (batch.count || messages.length) - messages.length + 1);
+    for (const text of messages) list.append(node("li", text));
+    panel.append(list);
+  }
+  return panel;
 }
 
 function clock(start, kind = "elapsed") {
@@ -332,6 +348,8 @@ export function renderProgress({ session, worker, trace, event, onRelated }) {
   const content = node("div", null, "pp-body");
   root.append(head, content);
   content.append(origin(session, worker || trace || event));
+  const batch = trace?.stages?.batch || (event?.kind === "batch" && event.detail);
+  if (batch) content.append(batchDetails(batch));
   const related = event?.detail?.during_trace_ids;
   if (onRelated && Array.isArray(related) && related.length) {
     const controls = node("div", null, "pp-related flex wrap");

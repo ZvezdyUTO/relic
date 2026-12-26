@@ -28,8 +28,10 @@ from relic.pipeline.decision.coordinator import DEFAULT_DECISION_COORDINATOR, De
 from relic.pipeline.ingestion.text_utils import clean_text, is_usable_message, strip_leading_bot_mention
 from relic.platforms.registry import get_platform_driver
 from relic.providers.media import save_sticker_bytes, sticker_text
-from relic.runtime.room_state import RoomState
-from relic.storage.chat_state_repo import LINK_RE, LINK_TOPIC_RE, TZ, ChatStateRepo, in_active_hours
+from relic.runtime.room_state import BatchItem, ProactiveBatch, Quote, RoomState
+from relic.storage.chat_state_repo import (
+    CONTEXT_LIMIT, LINK_RE, LINK_TOPIC_RE, TZ, ChatStateRepo, in_active_hours,
+)
 from relic.storage.observability_repo import ObservabilityRepo
 
 log = get_logger("runtime.bot_engine")
@@ -158,6 +160,10 @@ class BotEngine:
     def request_stop(self) -> None:
         """Close new turn/bubble execution gates immediately while letting any single in-flight send finish bookkeeping."""
         self._stopped = True
+        for chat, room in self.rooms.items():
+            room.cancel_proactive()
+            if self.bus is not None:
+                self.bus.clear_pending_room(chat)
 
     def _epoch_ok(self) -> bool:
         return not self._stopped and (self._should_save() if self._should_save is not None else True)
@@ -418,6 +424,7 @@ class BotEngine:
         room: RoomState,
         mid: str,
         text: str,
+        speaker: str,
         reply_id: str,
         arrival_seq: int,
         pinned_mode: str,
@@ -450,47 +457,17 @@ class BotEngine:
                 if arrival_seq > max(room.latest_stop_arrival, room.latest_direct_arrival):
                     room.latest_stop_arrival = arrival_seq
                     room.latest_direct_arrival = max(room.latest_direct_arrival, arrival_seq)
-                    room.stop_seq += 1
-                    room.direct_seq += 1
-                    room.cancel_proactive()
+                    self._stop_room(chat, room)
                 return
             if arrival_seq <= room.latest_direct_arrival:
                 return
-            room.latest_direct_arrival = arrival_seq
-            room.direct_seq += 1
-            room.last_direct_ts = time.time()
-            room.cancel_proactive()
             self._safe_metric("direct", chat)
-            if not private:
-                await asyncio.to_thread(self._record_rate_event, chat, "mention")
-            p_seq = (
-                self.bus.set_pending_room(
-                    chat,
-                    chat_name=self._chat_display_name(chat),
-                    direct=True,
-                    trigger_at=time.time() + DIRECT_DELAY,
-                    preview=text[:80],
-                )
-                if self.bus is not None
-                else None
-            )
-            self._track(
-                self._respond_direct(
-                    chat_type,
-                    chat_id,
-                    chat,
-                    room,
-                    mid,
-                    (mid, parent) if parent else None,
-                    None,
-                    room.stop_seq,
-                    room.direct_seq,
-                    DIRECT_DELAY,
-                    pinned_mode=pinned_mode,
-                    backfilled_quote=True,
-                    pending_seq=p_seq,
-                    corr_trace_id=corr_trace_id,
-                )
+            if not private and pinned_mode == "live":
+                self._record_rate_event(chat, "mention")
+            self._schedule_direct(
+                chat_type, chat_id, chat, room, mid, (mid, parent) if parent else None,
+                arrival_seq=arrival_seq, preview=f"{speaker}: {text}", pinned_mode=pinned_mode,
+                corr_trace_id=corr_trace_id, backfilled_quote=True,
             )
             return
 
@@ -505,9 +482,64 @@ class BotEngine:
             room,
             mid,
             (mid, parent) if parent else None,
+            speaker=speaker, text=text, cfg=snap,
             pinned_mode=pinned_mode,
             corr_trace_id=corr_trace_id,
         )
+
+    def _suppression(self, chat: str, cfg: dict[str, Any], now: float) -> dict[str, Any]:
+        policy = cfg.get("reply_policy") or {}
+        interval = cfg.get("proactive_interval", 180)
+        mentions = 0
+        if (
+            interval > 0 and policy.get("mention_suppress_enabled", True)
+            and hasattr(self.store, "recent_mentions")
+        ):
+            window = int(policy.get("mention_suppress_window_min", 60)) * 60
+            mentions = self.store.recent_mentions(chat, window, now)
+        return compute_mention_suppression(mentions, interval, policy)
+
+    def _clear_batch_pending(self, chat: str, room: RoomState) -> None:
+        if self.bus is not None and room.proactive_pending_seq is not None:
+            self.bus.clear_pending_room(chat, room.proactive_pending_seq)
+        room.proactive_pending_seq = None
+
+    def _stop_room(self, chat: str, room: RoomState) -> None:
+        room.stop_seq += 1
+        room.direct_seq += 1
+        room.cancel_proactive()
+        room.proactive_watermark_ts = time.time()
+        if self.bus is not None:
+            self.bus.clear_pending_room(chat)
+
+    def _publish_batch_pending(self, chat: str, room: RoomState) -> None:
+        if self.bus is None or not room.proactive_batch_count:
+            return
+        _, speaker, text = room.proactive_batch_items[-1]
+        room.proactive_pending_seq = self.bus.set_pending_room(
+            chat,
+            chat_name=self._chat_display_name(chat, room.proactive_chat_name),
+            direct=False,
+            trigger_at=room.proactive_deadline,
+            preview=f"{speaker}: {text}",
+            pending_count=room.proactive_batch_count,
+            interval_sec=room.proactive_interval,
+        )
+
+    def _arm_proactive(self, chat: str, room: RoomState, interval: int) -> None:
+        deadline = max(room.proactive_batch_start_ts, room.proactive_watermark_ts) + interval
+        timer = room.proactive_timer_task
+        room.proactive_interval = interval
+        changed = abs(room.proactive_deadline - deadline) >= 0.5
+        room.proactive_deadline = deadline
+        if timer is None or timer.done() or changed:
+            if timer is not None and not timer.done():
+                timer.cancel()
+            room.generation += 1
+            room.proactive_timer_task = self._track(
+                self._respond_proactive(chat, room, room.generation, room.stop_seq, deadline)
+            )
+        self._publish_batch_pending(chat, room)
 
     def _schedule_proactive(
         self,
@@ -516,44 +548,57 @@ class BotEngine:
         chat: str,
         room: RoomState,
         mid: str,
-        quote: tuple[str, tuple[str, str, str]] | None,
+        quote: Quote,
         *,
+        speaker: str = "",
+        text: str = "",
+        chat_name: str = "",
+        cfg: dict[str, Any] | None = None,
         pinned_mode: str = "live",
         corr_trace_id: str = "",
     ) -> None:
         if self._stopped or chat_type == "private":
             return
-        room.through = mid
-        room.quote = quote
-        room.generation += 1
-        gen = room.generation
-        dseq = room.direct_seq
-        sseq = room.stop_seq
-        p_seq = (
-            self.bus.set_pending_room(
-                chat,
-                chat_name=self._chat_display_name(chat),
-                direct=False,
-                trigger_at=time.time() + GROUP_PAUSE,
-            )
-            if self.bus is not None
-            else None
-        )
-        self._track(
-            self._respond_proactive(
-                chat_type,
-                chat_id,
-                chat,
-                room,
-                gen,
-                sseq,
-                dseq,
-                GROUP_PAUSE,
-                pinned_mode=pinned_mode,
-                pending_seq=p_seq,
-                corr_trace_id=corr_trace_id,
-            )
-        )
+        now = time.time()
+        interval = self._suppression(chat, cfg or {}, now)["effective_interval"]
+        if interval <= 0:
+            return
+        if not room.proactive_batch_count and room.proactive_watermark_ts <= 0 and hasattr(
+            self.store, "last_proactive_watermark"
+        ):
+            room.proactive_watermark_ts = self.store.last_proactive_watermark(chat)
+        room.append_proactive_batch(mid, speaker, text, quote, now, pinned_mode)
+        room.proactive_chat_id = chat_id
+        room.proactive_chat_name = chat_name or room.proactive_chat_name
+        room.proactive_trace_id = corr_trace_id
+        self._arm_proactive(chat, room, interval)
+
+    def reschedule_proactive_rooms(self) -> None:
+        for chat, room in self.rooms.items():
+            if not room.proactive_batch_count:
+                continue
+            cfg = self.panel.snapshot(chat) if self.panel else {"enabled": True, "live_reply": True}
+            if (
+                self._stopped or not cfg.get("enabled") or cfg.get("proactive_interval", 180) <= 0
+                or not (cfg.get("live_reply") or cfg.get("dry_run_in_observe"))
+            ):
+                self._clear_batch_pending(chat, room)
+                room.cancel_proactive()
+                continue
+            if not cfg.get("live_reply"):
+                room.proactive_pinned_mode = "observe_dry_run"
+            self._arm_proactive(chat, room, self._suppression(chat, cfg, time.time())["effective_interval"])
+
+    async def _advance_watermark(self, chat: str, room: RoomState, stamp: float, dry_run: bool) -> None:
+        room.proactive_watermark_ts = max(stamp, room.proactive_watermark_ts)
+        if room.proactive_batch_count:
+            self._arm_proactive(chat, room, room.proactive_interval)
+        if not dry_run and hasattr(self.store, "record_proactive_watermark"):
+            try:
+                await asyncio.to_thread(self.store.record_proactive_watermark, chat, stamp)
+            except Exception as exc:
+                # Keep the in-memory cooldown and finish accounting for any delivered bubble.
+                log.warning("watermark persistence failed: %s", type(exc).__name__)
 
     def receive(self, raw_event: dict[str, Any] | IncomingEvent) -> bool:
         """Accept either a raw platform event dict or IncomingEvent. Returns True if newly accepted."""
@@ -656,10 +701,12 @@ class BotEngine:
         )
         is_bare_at = bool(self.name and text.strip().casefold() == self.name.casefold())
 
+        is_live = True if cfg is None else bool(cfg.get("live_reply", False))
+        is_dry_run = (not is_live) and bool(cfg and cfg.get("dry_run_in_observe", False))
         self._safe_metric("received", chat)
         if direct:
             self._safe_metric("direct", chat)
-            if not private and not is_mute_cmd and not is_stop_cmd:
+            if not private and not is_dry_run and not is_mute_cmd and not is_stop_cmd:
                 self._record_rate_event(chat, "mention")
 
         # Auto-collect plain text utterances from watched target accounts in enabled groups.
@@ -735,9 +782,7 @@ class BotEngine:
             )
             room.latest_stop_arrival = my_arrival
             room.latest_direct_arrival = max(room.latest_direct_arrival, my_arrival)
-            room.stop_seq += 1
-            room.direct_seq += 1
-            room.cancel_proactive()
+            self._stop_room(chat, room)
             self._safe_log_event(
                 "config",
                 f"管理员会话控制：{word}",
@@ -764,9 +809,7 @@ class BotEngine:
         if is_stop_cmd:
             room.latest_stop_arrival = my_arrival
             room.latest_direct_arrival = max(room.latest_direct_arrival, my_arrival)
-            room.stop_seq += 1
-            room.direct_seq += 1
-            room.cancel_proactive()
+            self._stop_room(chat, room)
             self._safe_log_event(
                 "received",
                 f"{speaker}: {text[:100]}",
@@ -781,8 +824,6 @@ class BotEngine:
 
         plain_share = (shared_link or ev.is_card_share) and not (named or ev.mentioned_bot)
         if not private and (ev.mentions_other or plain_share):
-            if not direct:
-                room.cancel_proactive()
             self._safe_log_event(
                 "received",
                 f"{speaker}: {text[:100]}",
@@ -795,9 +836,6 @@ class BotEngine:
             )
             return True
 
-        # Pin execution mode on ingress: live vs observe_dry_run vs silent observe
-        is_live = True if cfg is None else bool(cfg.get("live_reply", False))
-        is_dry_run = (not is_live) and bool(cfg and cfg.get("dry_run_in_observe", False))
         if not is_live and not is_dry_run:
             self._safe_log_event(
                 "received",
@@ -834,10 +872,6 @@ class BotEngine:
         unknown_parent = ev.reply_to_id if (ev.reply_to_id and not parent) else None
 
         if direct:
-            room.latest_direct_arrival = my_arrival
-            room.direct_seq += 1
-            room.last_direct_ts = time.time()
-            room.cancel_proactive()
             self._safe_log_event(
                 "received",
                 f"{speaker}: {text[:100]}",
@@ -849,33 +883,10 @@ class BotEngine:
                 trace_id=corr_trace_id,
                 detail={"disposition": "queued_direct", "mode": pinned_mode, "direct": True},
             )
-            p_seq = (
-                self.bus.set_pending_room(
-                    chat,
-                    chat_name=self._chat_display_name(chat, chat_label),
-                    direct=True,
-                    trigger_at=time.time() + DIRECT_DELAY,
-                    preview=f"{speaker}: {text}",
-                )
-                if self.bus is not None
-                else None
-            )
-            self._track(
-                self._respond_direct(
-                    chat_type,
-                    raw_chat_id,
-                    chat,
-                    room,
-                    mid,
-                    quote,
-                    unknown_parent,
-                    room.stop_seq,
-                    room.direct_seq,
-                    DIRECT_DELAY,
-                    pinned_mode=pinned_mode,
-                    pending_seq=p_seq,
-                    corr_trace_id=corr_trace_id,
-                )
+            self._schedule_direct(
+                chat_type, raw_chat_id, chat, room, mid, quote,
+                arrival_seq=my_arrival, preview=f"{speaker}: {text}", pinned_mode=pinned_mode,
+                corr_trace_id=corr_trace_id, chat_name=chat_label, unknown_parent=unknown_parent,
             )
             return True
 
@@ -899,6 +910,7 @@ class BotEngine:
                     room,
                     mid,
                     text,
+                    speaker,
                     unknown_parent,
                     my_arrival,
                     pinned_mode,
@@ -920,6 +932,17 @@ class BotEngine:
             )
             return True
 
+        self._schedule_proactive(
+            chat_type,
+            raw_chat_id,
+            chat,
+            room,
+            mid,
+            quote,
+            speaker=speaker, text=text, chat_name=chat_label, cfg=cfg,
+            pinned_mode=pinned_mode,
+            corr_trace_id=corr_trace_id,
+        )
         self._safe_log_event(
             "received",
             f"{speaker}: {text[:100]}",
@@ -929,19 +952,36 @@ class BotEngine:
             sender_name=speaker,
             message_id=mid,
             trace_id=corr_trace_id,
-            detail={"disposition": "queued_proactive", "mode": pinned_mode, "direct": False},
-        )
-        self._schedule_proactive(
-            chat_type,
-            raw_chat_id,
-            chat,
-            room,
-            mid,
-            quote,
-            pinned_mode=pinned_mode,
-            corr_trace_id=corr_trace_id,
+            detail={
+                "disposition": "batched_proactive", "mode": pinned_mode, "direct": False,
+                "batch_count": room.proactive_batch_count, "trigger_at": room.proactive_deadline,
+            },
         )
         return True
+
+    def _schedule_direct(
+        self, chat_type: str, chat_id: str, chat: str, room: RoomState, mid: str, quote: Quote,
+        *, arrival_seq: int, preview: str, pinned_mode: str, corr_trace_id: str,
+        chat_name: str = "", unknown_parent: str | None = None, backfilled_quote: bool = False,
+    ) -> None:
+        # Register synchronously: a timer already ready on this loop tick must
+        # see the direct turn before its coroutine gets a chance to start.
+        room.latest_direct_arrival = arrival_seq
+        room.active_direct += 1
+        room.direct_idle.clear()
+        room.cancel_running_proactive()
+        pending_seq = None
+        if self.bus is not None:
+            pending_seq = self.bus.set_pending_room(
+                chat, chat_name=self._chat_display_name(chat, chat_name), direct=True,
+                trigger_at=time.time() + DIRECT_DELAY, preview=preview,
+                pending_count=room.proactive_batch_count + 1,
+            )
+        self._track(self._respond_direct(
+            chat_type, chat_id, chat, room, mid, quote, unknown_parent, room.stop_seq, DIRECT_DELAY,
+            pinned_mode=pinned_mode, backfilled_quote=backfilled_quote,
+            pending_seq=pending_seq, corr_trace_id=corr_trace_id,
+        ))
 
     async def _respond_direct(
         self,
@@ -950,10 +990,9 @@ class BotEngine:
         chat: str,
         room: RoomState,
         target: str,
-        quote: tuple[str, tuple[str, str, str]] | None,
+        quote: Quote,
         unknown_parent: str | None,
         stop_seq: int,
-        direct_seq: int,
         delay: float,
         *,
         pinned_mode: str = "live",
@@ -961,7 +1000,6 @@ class BotEngine:
         pending_seq: int | None = None,
         corr_trace_id: str = "",
     ) -> None:
-        room.active_direct += 1
         queued_stage_id = ""
         queued_at = None
         try:
@@ -998,8 +1036,7 @@ class BotEngine:
                     quote=quote,
                     unknown_parent=unknown_parent,
                     stop_seq=stop_seq,
-                    direct_seq=direct_seq,
-                    generation=None,
+                    direct_seq=room.direct_seq,
                     pinned_mode=pinned_mode,
                     backfilled_quote=backfilled_quote,
                     corr_trace_id=corr_trace_id,
@@ -1010,68 +1047,81 @@ class BotEngine:
                 self.bus.clear_stage(queued_stage_id)
             if self.bus is not None:
                 self.bus.clear_pending_room(chat, pending_seq)
-            room.active_direct = max(0, room.active_direct - 1)
+            room.active_direct -= 1
+            if not room.active_direct:
+                room.direct_idle.set()
+                self._publish_batch_pending(chat, room)
+
+    async def _wait_proactive(self, deadline: float) -> None:
+        while (remaining := deadline - time.time()) > 0:
+            await asyncio.sleep(remaining)
 
     async def _respond_proactive(
-        self,
-        chat_type: str,
-        chat_id: str,
-        chat: str,
-        room: RoomState,
-        generation: int,
-        stop_seq: int,
-        direct_seq: int,
-        delay: float,
-        *,
-        pinned_mode: str = "live",
-        pending_seq: int | None = None,
-        corr_trace_id: str = "",
+        self, chat: str, room: RoomState, generation: int, stop_seq: int, deadline: float
     ) -> None:
-        cur_task = asyncio.current_task()
-        scheduled_at = time.time()
-        if cur_task is not None:
-            room.proactive_cancellable.add(cur_task)
+        task = asyncio.current_task()
         try:
-            await asyncio.sleep(delay)
-            if self.bus is not None:
-                self.bus.clear_pending_room(chat, pending_seq)
-            if self._stopped:
-                return
-            async with room.lock:
-                if (
-                    self._stopped
-                    or generation != room.generation
-                    or room.handled_generation == generation
-                    or room.direct_seq != direct_seq
-                    or room.stop_seq != stop_seq
-                ):
-                    return
-                if room.active_direct > 0 or room.last_direct_ts >= scheduled_at:
-                    return
-                room.handled_generation = generation
-                target, quote = room.through, room.quote
-                await self._execute_turn(
-                    chat_type,
-                    chat_id,
-                    chat,
-                    room,
-                    direct=False,
-                    target=target,
-                    quote=quote,
-                    unknown_parent=None,
-                    stop_seq=stop_seq,
-                    direct_seq=direct_seq,
-                    generation=generation,
-                    pinned_mode=pinned_mode,
-                    corr_trace_id=corr_trace_id,
-                )
+            await self._wait_proactive(deadline)
+            while True:
+                async with room.lock:
+                    if self._stopped or generation != room.generation or stop_seq != room.stop_seq:
+                        return
+                    if not room.active_direct and room.proactive_deadline <= deadline:
+                        mode, trace_id = room.proactive_pinned_mode, room.proactive_trace_id
+                        self._clear_batch_pending(chat, room)
+                        batch = room.take_proactive_batch()
+                        if not batch.count:
+                            return
+                        if task is not None:
+                            room.proactive_cancellable.add(task)
+                        await self._execute_turn(
+                            "group", room.proactive_chat_id, chat, room,
+                            direct=False, target=batch.target, quote=batch.quote, unknown_parent=None,
+                            stop_seq=stop_seq, direct_seq=room.direct_seq, pinned_mode=mode,
+                            corr_trace_id=trace_id, batch_info=batch,
+                        )
+                        return
+                # A direct turn may still be in its short delay. Let it take the lock
+                # and run the gates. A rejected mention leaves this timer intact.
+                if room.active_direct:
+                    await room.direct_idle.wait()
+                else:
+                    # A send advanced the watermark by less than the timer reuse tolerance.
+                    deadline = room.proactive_deadline
+                    await self._wait_proactive(deadline)
         except asyncio.CancelledError:
             pass
         finally:
-            if self.bus is not None:
-                self.bus.clear_pending_room(chat, pending_seq)
-            if cur_task is not None:
-                room.proactive_cancellable.discard(cur_task)
+            if task is not None:
+                room.proactive_cancellable.discard(task)
+
+    def _record_batch(
+        self, chat: str, tracer: TurnTraceBuilder, batch: ProactiveBatch, interval: int,
+        stamp: float, trigger: BatchItem,
+    ) -> None:
+        items, buffered, start, _, _ = batch
+        direct = tracer.trace.direct
+        count = buffered + int(direct)
+        if direct:
+            items = [*items, trigger]
+            summary = f"打包发送（被 @ 触发 · {count} 条 · 水位已重置）"
+        else:
+            summary = f"打包发送（定时主动 · {count} 条 · 间隔 {interval}s）"
+        detail = {
+            "trigger": "direct" if direct else "proactive",
+            "count": count,
+            "buffered_count": buffered,
+            "interval_sec": interval,
+            "window_sec": round(max(0.0, stamp - start), 2) if buffered else 0.0,
+            "watermark_ts": stamp,
+            "watermark_reset": True,
+            "mode": tracer.trace.mode,
+            "messages": [f"{sp}: {txt[:100]}" for _, sp, txt in items[-20:]],
+        }
+        tracer.record_batch(detail)
+        self._safe_log_event(
+            "batch", summary, chat_key=chat, message_id=trigger[0], trace_id=tracer.trace_id, detail=detail,
+        )
 
     async def _execute_turn(
         self,
@@ -1082,11 +1132,11 @@ class BotEngine:
         *,
         direct: bool,
         target: str | None,
-        quote: tuple[str, tuple[str, str, str]] | None,
+        quote: Quote,
         unknown_parent: str | None,
         stop_seq: int,
         direct_seq: int,
-        generation: int | None,
+        batch_info: ProactiveBatch | None = None,
         pinned_mode: str = "live",
         backfilled_quote: bool = False,
         corr_trace_id: str = "",
@@ -1148,15 +1198,13 @@ class BotEngine:
                     },
                 )
 
-        def _sync_ok(t: float, *, continuing: bool = False) -> bool:
+        def _sync_ok(t: float) -> bool:
             if self._stopped or not self._epoch_ok():
                 return False
             if room.stop_seq != stop_seq or t < room.mute_until:
                 return False
             # Only proactive turns yield to newer direct/@ mentions; concurrent @ mentions queue and both reply.
-            if not direct and room.direct_seq != direct_seq:
-                return False
-            if not direct and not continuing and generation != room.generation:
+            if not direct and (room.direct_seq != direct_seq or room.active_direct):
                 return False
             return True
 
@@ -1166,7 +1214,7 @@ class BotEngine:
             continuing: bool = False,
             action: dict[str, Any] | None = None,
         ) -> dict[str, Any] | None:
-            if not _sync_ok(now, continuing=continuing):
+            if not _sync_ok(now):
                 return None
             snap: dict[str, Any] | None = None
             if self.panel:
@@ -1200,7 +1248,7 @@ class BotEngine:
                             return None
                         if hasattr(self.send, "stickers"):
                             self.send.stickers = dict(snap.get("keys") or {})
-                if not _sync_ok(time.time(), continuing=continuing):
+                if not _sync_ok(time.time()):
                     return None
             return snap or {}
 
@@ -1209,7 +1257,7 @@ class BotEngine:
             config = await ready(now)
             if config is None:
                 return
-            if not is_dry_run and target and await asyncio.to_thread(self.store.answered, chat, target):
+            if target and await asyncio.to_thread(self.store.answered, chat, target):
                 return
             if not self.panel:
                 config = None
@@ -1440,17 +1488,12 @@ class BotEngine:
                         return
 
             options: set[str] | None = None
+            effective_interval = interval
             if not direct:
                 if not room.has_space(now):
                     return
                 # 3. Dynamic mention-to-proactive suppression
-                window_sec = int(policy.get("mention_suppress_window_min", 60)) * 60
-                recent_m = (
-                    await asyncio.to_thread(self.store.recent_mentions, chat, window_sec, now)
-                    if hasattr(self.store, "recent_mentions")
-                    else 0
-                )
-                suppression = compute_mention_suppression(recent_m, interval, policy)
+                suppression = await asyncio.to_thread(self._suppression, chat, config or {}, now)
                 policy_trace["mention_suppression"] = suppression
                 effective_interval = suppression["effective_interval"]
 
@@ -1483,6 +1526,21 @@ class BotEngine:
                         return
                 options = {"reply"}
 
+            if not private:
+                if direct:
+                    suppression = await asyncio.to_thread(self._suppression, chat, config or {}, time.time())
+                    effective_interval = suppression["effective_interval"]
+                if await ready(time.time()) is None:
+                    return
+                if direct:
+                    self._clear_batch_pending(chat, room)
+                    batch_info = room.take_proactive_batch()
+                    room.generation += 1
+                    room.direct_seq += 1
+                    room.cancel_running_proactive()
+                watermark = time.time()
+                await self._advance_watermark(chat, room, watermark, is_dry_run)
+
             if unknown_parent and quote is None:
                 info = await self._resolve_unknown_parent(chat, unknown_parent, private=private)
                 if info:
@@ -1491,9 +1549,21 @@ class BotEngine:
                 if await ready(time.time()) is None:
                     return
 
-            rows = await asyncio.to_thread(self.store.recent, chat, target, group=not private)
+            buffered = batch_info.count if batch_info else 0
+            limit = max(CONTEXT_LIMIT, min(buffered + 4, 30))
+            rows = await asyncio.to_thread(self.store.recent, chat, target, group=not private, limit=limit)
             if not rows or (target and rows[-1][0] != str(target)):
                 return
+            if direct and batch_info and buffered:
+                # recent() stops at the @. Include ordinary messages accepted during its
+                # delay or gate checks, keeping the direct trigger last for the selector.
+                recent_batch = batch_info.items[-(limit - 1):]
+                seen = {row[0] for row in rows}
+                if any(mid not in seen for mid, _, _ in recent_batch):
+                    packed = {row[0] for row in recent_batch}
+                    background = [row for row in rows[:-1] if row[0] not in packed]
+                    ordinary = [row for row in recent_batch if not LINK_RE.search(row[2])]
+                    rows = [*background, *ordinary, rows[-1]][-limit:]
             quoted_message = (quote[1][1], quote[1][2]) if quote else None
             quoted_context: list[tuple[str, str, str]] = []
             if quote and quote[1][0] and hasattr(self.store, "context_around"):
@@ -1532,6 +1602,8 @@ class BotEngine:
             )
             tracer.record_policy(policy_trace)
             room.active_trace_id = tracer.trace_id
+            if not private and batch_info is not None:
+                self._record_batch(chat, tracer, batch_info, effective_interval, watermark, rows[-1])
 
             with bind_log_context(bot_id=self.bot_id, chat_key=chat, trace_id=tracer.trace_id):
                 link_request = (
@@ -1832,8 +1904,10 @@ class BotEngine:
                         await asyncio.sleep(pause)
                     now = time.time()
                     if not direct:
+                        # This turn already owns the watermark. Recheck hours and quota
+                        # without treating its first bubble as another proactive decision.
                         if not room.has_space(now, len(send_items) - i) or not await asyncio.to_thread(
-                            self.store.can_interject, chat, now, i > 0, interval, quiet_hours
+                            self.store.can_interject, chat, now, True, interval, quiet_hours
                         ):
                             if sent_bubbles:
                                 self._safe_metric("sent", chat)
@@ -1972,6 +2046,8 @@ class BotEngine:
                             self._record_rate_event(chat, "bubble", count=1, ts=room.last_sent)
                         sent_bubbles.append(saved)
                         sent_mids.append(str(mid))
+                        if not private:
+                            await self._advance_watermark(chat, room, room.last_sent, False)
                         tracer.mark_stage("sending", event="sent", detail=f"已发送 {i + 1}/{len(send_items)} 条")
                         if self.panel:
                             try:
@@ -2046,8 +2122,6 @@ class BotEngine:
                 self.pending_stickers[chat].difference_update(reserved_stickers)
                 if not self.pending_stickers[chat]:
                     self.pending_stickers.pop(chat, None)
-            if not direct and generation == room.generation:
-                room.clear_proactive()
 
 
 Bot = BotEngine

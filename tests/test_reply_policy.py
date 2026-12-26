@@ -477,8 +477,6 @@ class TestReplyPolicy(unittest.TestCase):
                 panel.save(rev, st)
 
                 store = ChatStateRepo(root / "state.db")
-                # Last proactive was 80s ago (> 60s base interval, but < 120s suppressed interval!)
-                store.add("prev_pro", "88888", "机器人", "上次主动", proactive=True, ts=int(time.time()) - 80)
                 store.record_rate_event("88888", "mention")
                 store.record_rate_event("88888", "mention")
 
@@ -492,51 +490,40 @@ class TestReplyPolicy(unittest.TestCase):
                     self_id="10001",
                     name="测试角色",
                     bot_id="b1",
-                    rng=random.Random(1),
+                    rng=random.Random(2),  # First roll exceeds the suppressed pass probability of 0.5.
                 )
                 bot.panel = panel
 
-                with (
-                    patch("relic.runtime.bot_engine.GROUP_PAUSE", 0.01),
-                    patch("relic.runtime.bot_engine.BUBBLE_INTERVAL", 0.0),
-                ):
-                    bot.receive(
-                        IncomingEvent(
-                            platform="onebot_v11",
-                            self_id="10001",
-                            chat_type="group",
-                            chat_id="88888",
-                            chat_key="88888",
-                            message_id="m_bg_1",
-                            sender_id="77777",
-                            sender_name="群友",
-                            text="今天吃啥",
-                        )
-                    )
-                    await asyncio.sleep(0.08)
-                    # Suppressed because effective_interval=120s > 80s!
-                    self.assertEqual(len(sender.sent), 0)
+                with patch("relic.runtime.bot_engine.time", wraps=time) as clock:
+                    clock.time.return_value = int(time.time())
 
-                    # Disable mention suppression -> 80s > 60s passes!
-                    rev, st = panel.state()
-                    st["reply_policy"]["mention_suppress_enabled"] = False
-                    panel.save(rev, st)
+                    async def advance(deadline: float) -> None:
+                        clock.time.return_value = deadline
 
-                    bot.receive(
-                        IncomingEvent(
-                            platform="onebot_v11",
-                            self_id="10001",
-                            chat_type="group",
-                            chat_id="88888",
-                            chat_key="88888",
-                            message_id="m_bg_2",
-                            sender_id="77777",
-                            sender_name="群友",
-                            text="晚上吃火锅吗",
-                        )
-                    )
-                    await asyncio.sleep(0.08)
-                    self.assertEqual(len(sender.sent), 1)
+                    with patch.object(bot, "_wait_proactive", side_effect=advance) as wait:
+                        for i, interval in enumerate((120, 60)):
+                            if i:
+                                rev, st = panel.state()
+                                st["reply_policy"]["mention_suppress_enabled"] = False
+                                panel.save(rev, st)
+                            deadline = clock.time() + interval
+                            bot.receive(
+                                IncomingEvent(
+                                    platform="onebot_v11",
+                                    self_id="10001",
+                                    chat_type="group",
+                                    chat_id="88888",
+                                    chat_key="88888",
+                                    message_id=f"m_bg_{i}",
+                                    sender_id="77777",
+                                    sender_name="群友",
+                                    text=("今天吃啥", "晚上吃火锅吗")[i],
+                                )
+                            )
+                            await asyncio.gather(*bot.jobs, *bot.bg_jobs)
+                            wait.assert_awaited_once_with(deadline)
+                            wait.reset_mock()
+                            self.assertEqual(len(sender.sent), i)
 
                 store.close()
 

@@ -234,16 +234,20 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
         bus.clear_pending_room("g1", seq2)
         self.assertEqual(len(bus.runtime_state()["pending_rooms"]), 0)
 
+        for size in (1, 1, 0):
+            pending = await asyncio.wait_for(q.get(), timeout=1.0)
+            assert pending is not None
+            self.assertEqual(pending["type"], "pending")
+            self.assertEqual(len(pending["pending_rooms"]), size)
+
         # 2. Worker thread emit schedules safely onto the asyncio event loop
         await asyncio.to_thread(bus.emit, "event", {"summary": "来自工作线程的事件"})
-        await asyncio.sleep(0.02)
         msg = await asyncio.wait_for(q.get(), timeout=1.0)
         assert msg is not None
         self.assertEqual(msg["summary"], "来自工作线程的事件")
 
         # 3. Removing bot from ObservabilityHub pushes None sentinel so SSE generators terminate immediately
         hub.remove("b_obs")
-        await asyncio.sleep(0.02)
         end_sig = await asyncio.wait_for(q.get(), timeout=1.0)
         self.assertIsNone(end_sig)
 

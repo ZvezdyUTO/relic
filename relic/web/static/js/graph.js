@@ -141,6 +141,23 @@ function legacyStages({ plan, recall, select, critic }) {
   return rows.filter(row => present(row[0].data));
 }
 
+export function batchInfo(batch) {
+  const messages = Array.isArray(batch.messages) ? batch.messages : [];
+  const size = batch.count ?? messages.length;
+  const trigger = batch.trigger === "direct" ? "被 @ / 引用" : "定时打包";
+  const reset = batch.watermark_reset === false ? "未重置" : batch.watermark_ts ? date(batch.watermark_ts) : null;
+  return {
+    subtitle: `${trigger} · ${size} 条`, messages,
+    fields: {
+      已攒: batch.buffered_count != null && batch.buffered_count !== size ? batch.buffered_count + " 条" : null,
+      主动间隔: batch.interval_sec == null ? null : batch.interval_sec ? batch.interval_sec + " 秒" : "关闭",
+      打包窗口: batch.window_sec == null ? null : batch.window_sec + " 秒",
+      水位重置时间: reset,
+      消息预览: size > messages.length && messages.length ? `仅展示最后 ${messages.length} 条` : null,
+    },
+  };
+}
+
 function describe(t) {
   const s = t.stages || {};
   const context = s.context || {}, delivery = s.delivery || {}, select = s.select || {};
@@ -157,6 +174,13 @@ function describe(t) {
       识图耗时: context.vision_ms ? ms(context.vision_ms) : null,
     },
   }]];
+  if (present(s.batch)) {
+    const { subtitle, fields, messages } = batchInfo(s.batch);
+    rows.unshift([{
+      title: "打包发送", data: s.batch, subtitle,
+      fields: { 触发方式与条数: subtitle, ...fields, 消息列表: messages },
+    }]);
+  }
   if (present(s.policy)) rows.push([policyStage(s.policy)]);
   if (full) rows.push(...fullCorpusStages(t, s.catalog || {}, select));
   else if ([plan, recall, critic, select].some(present)) rows.push(...legacyStages({ plan, recall, select, critic }));

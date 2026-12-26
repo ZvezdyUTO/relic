@@ -4,9 +4,21 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from typing import Any, NamedTuple
 
 WINDOW_SECONDS = 300
 MAX_PER_KIND = 8
+
+BatchItem = tuple[str, str, str]
+Quote = tuple[str, BatchItem] | None
+
+
+class ProactiveBatch(NamedTuple):
+    items: list[BatchItem]
+    count: int
+    start_ts: float
+    target: str | None
+    quote: Quote
 
 
 @dataclass
@@ -18,32 +30,80 @@ class RoomState:
     latest_direct_arrival: int = 0
     latest_stop_arrival: int = 0
     generation: int = 0
-    handled_generation: int = -1
     stop_seq: int = 0
     direct_seq: int = 0
     active_direct: int = 0
     active_trace_id: str = ""
-    last_direct_ts: float = 0.0
+    direct_idle: asyncio.Event = field(default_factory=asyncio.Event)
+    proactive_watermark_ts: float = 0.0
+    proactive_batch_start_ts: float = 0.0
+    proactive_batch_count: int = 0
+    proactive_batch_items: list[BatchItem] = field(default_factory=list)
+    proactive_deadline: float = 0.0
+    proactive_timer_task: asyncio.Task[Any] | None = None
+    proactive_pending_seq: int | None = None
+    proactive_pinned_mode: str = "live"
+    proactive_trace_id: str = ""
+    proactive_interval: int = 0
+    proactive_chat_id: str = ""
+    proactive_chat_name: str = ""
     proactive_cancellable: set[asyncio.Task[None]] = field(default_factory=set)
     through: str | None = None
-    quote: tuple[str, tuple[str, str, str]] | None = None
+    quote: Quote = None
     mute_until: float = 0.0
     last_sent: float = 0.0
     last_rate_notice_ts: float = 0.0
     proactive_sent: list[float] = field(default_factory=list)
 
-    def clear_proactive(self) -> None:
+    def append_proactive_batch(
+        self, mid: str, speaker: str, text: str, quote: Quote, now: float, pinned_mode: str
+    ) -> None:
+        if not self.proactive_batch_count:
+            self.proactive_batch_start_ts = now
+            self.proactive_pinned_mode = pinned_mode
+        elif pinned_mode == "observe_dry_run":
+            # A later configuration change must never promote a queued trial to a live turn.
+            self.proactive_pinned_mode = pinned_mode
+        self.through, self.quote = mid, quote
+        self.proactive_batch_count += 1
+        self.proactive_batch_items.append((mid, speaker, text))
+        del self.proactive_batch_items[:-50]
+
+    def take_proactive_batch(self) -> ProactiveBatch:
+        batch = ProactiveBatch(
+            self.proactive_batch_items, self.proactive_batch_count, self.proactive_batch_start_ts,
+            self.through, self.quote,
+        )
+        self.clear_proactive_batch()
+        return batch
+
+    def clear_proactive_batch(self) -> None:
+        timer = self.proactive_timer_task
+        if timer is not None and not timer.done() and timer is not asyncio.current_task():
+            timer.cancel()
+        self.proactive_timer_task = None
+        self.proactive_pending_seq = None
+        self.proactive_deadline = 0.0
+        self.proactive_batch_start_ts = 0.0
+        self.proactive_batch_count = 0
+        self.proactive_batch_items = []
+        self.proactive_trace_id = ""
+        self.proactive_interval = 0
+        self.proactive_pinned_mode = "live"
         self.through = None
         self.quote = None
 
-    def cancel_proactive(self) -> None:
-        """Cancel all cancellable proactive tasks (sleep/retrieval/LLM), never mid-send bookkeeping."""
-        self.generation += 1
-        self.clear_proactive()
-        for t in list(self.proactive_cancellable):
-            if not t.done():
-                t.cancel()
+    def cancel_running_proactive(self) -> None:
+        for task in self.proactive_cancellable:
+            if not task.done():
+                task.cancel()
         self.proactive_cancellable.clear()
+
+    def cancel_proactive(self) -> None:
+        """Stop pending and interruptible work, never mid-send bookkeeping."""
+        self.generation += 1
+        self.clear_proactive_batch()
+        self.cancel_running_proactive()
 
     def has_space(self, now: float, count: int = 1) -> bool:
         self.proactive_sent[:] = [t for t in self.proactive_sent if t > now - WINDOW_SECONDS]

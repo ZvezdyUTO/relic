@@ -13,6 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from relic.domain.models import BOT_SPEAKER
+from relic.domain.settings import MAX_PROACTIVE_INTERVAL_SECONDS
 from relic.providers.media import IMAGE_ASK
 from relic.storage.migrations import Migration, current_schema_version, exec_ddl_statements, run_migrations
 
@@ -778,9 +779,24 @@ class ChatStateRepo:
             return True
         with self._lock:
             return not self.db.execute(
-                "SELECT 1 FROM messages WHERE chat=? AND proactive=1 AND ts>? AND reaction_to IS NULL LIMIT 1",
+                "SELECT 1 FROM rate_events WHERE chat=?1 AND kind='proactive_watermark' AND ts>?2 "
+                "UNION ALL SELECT 1 FROM messages WHERE chat=?1 AND proactive=1 AND ts>?2 "
+                "AND reaction_to IS NULL LIMIT 1",
                 (str(chat), now - interval),
             ).fetchone()
+
+    def last_proactive_watermark(self, chat: str) -> float:
+        with self._lock:
+            row = self.db.execute(
+                "SELECT MAX(ts) FROM ("
+                "SELECT MAX(ts) AS ts FROM rate_events WHERE chat=?1 AND kind='proactive_watermark' "
+                "UNION ALL SELECT MAX(ts) FROM messages WHERE chat=?1 AND proactive=1 AND reaction_to IS NULL)",
+                (str(chat),),
+            ).fetchone()
+            return float(row[0] or 0.0)
+
+    def record_proactive_watermark(self, chat: str, ts: float | None = None) -> None:
+        self.record_rate_event(chat, "proactive_watermark", ts=ts)
 
     # ---- Hourly rate-limit & mention-suppression ledger ----
     def record_rate_event(
@@ -797,8 +813,18 @@ class ChatStateRepo:
                 "INSERT INTO rate_events(chat, kind, count, ts) VALUES (?, ?, ?, ?)",
                 (str(chat), str(kind), max(1, int(count)), stamp),
             )
-            # Keep 24h rolling window in rate_events to avoid unbounded growth
-            self.db.execute("DELETE FROM rate_events WHERE ts < ?", (stamp - 86400.0,))
+            if kind == "proactive_watermark":
+                # A late write from an older turn must never move the cooldown backwards.
+                self.db.execute(
+                    "DELETE FROM rate_events WHERE chat=?1 AND kind='proactive_watermark' AND id != ("
+                    "SELECT id FROM rate_events WHERE chat=?1 AND kind='proactive_watermark' "
+                    "ORDER BY ts DESC, id DESC LIMIT 1)",
+                    (str(chat),),
+                )
+            self.db.execute(
+                "DELETE FROM rate_events WHERE ts < ? AND (kind != 'proactive_watermark' OR ts < ?)",
+                (stamp - 86400.0, stamp - MAX_PROACTIVE_INTERVAL_SECONDS),
+            )
 
     def hourly_usage(self, chat: str, now: float | None = None) -> dict[str, int]:
         cutoff = (float(now) if now is not None else time.time()) - 3600.0

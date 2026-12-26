@@ -160,6 +160,9 @@ class TurnTraceBuilder:
     def record_policy(self, policy_info: dict[str, Any]) -> None:
         self.trace.stages["policy"] = dict(policy_info)
 
+    def record_batch(self, batch_info: dict[str, Any]) -> None:
+        self.trace.stages["batch"] = dict(batch_info)
+
     def record_context(
         self,
         *,

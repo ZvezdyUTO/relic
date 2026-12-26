@@ -179,6 +179,9 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
                 return JSONResponse({"error": str(exc)}, status_code=409)
             if ctx.manager.epoch_for(bid) != epoch or not ctx.reg.get(bid):
                 raise HTTPException(status_code=409, detail="角色已变更")
+            rt = ctx.manager.runtimes.get(bid)
+            if rt is not None:
+                rt.bot.reschedule_proactive_rooms()
             groups = await asyncio.to_thread(store.list_rooms)
 
         try:

@@ -29,6 +29,7 @@ python3 scripts/check_docs.py --stale
 - 平台驱动（OneBot v11 / Generic Webhook）、SSRF、表情包路径穿越、引用跨群校验：`tests/test_platforms_multi.py`
 - 可插拔语料解析、全量语料双重核对、按群避重、6:3:1 抽签、六级降级与 `PostReranker` 安全护栏：`tests/test_pipeline_pluggable.py`
 - 回复策略校验、分群覆盖、小时限流、高频 @ 动态抑频：`tests/test_reply_policy.py`
+- 按群合批、直连风控、持久水位与保存后重排：`tests/test_proactive_batching.py`、`tests/test_batch_storage.py`、`tests/test_batch_web.py`
 - `BotManager` 启停与 `epoch` 守卫、并发回溯乱序、叫停与发中记账保护：`tests/test_runtime_concurrency.py`
 - 白名单隐私隔离、观察模式试跑、全链路 Trace、工作线程 SSE 投递：`tests/test_observability_trace.py`
 - 实时阶段、进度采样与隐私、模型重试及同群消息关联：`tests/test_inference_progress.py`

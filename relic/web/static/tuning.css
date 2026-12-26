@@ -27,6 +27,7 @@
   height:33px; border:1px solid var(--edge); border-radius:7px; background:var(--well); color:var(--ink);
 }
 .tc-box { width:91px; gap:6px; padding:0 8px; }
+[data-parameter=proactive_interval] .tc-box { flex:none; width:100px; }
 .tc-box span { color:var(--muted); }
 #tuning .tc-box input[type=number] {
   height:100%; padding:0; border:0; background:transparent; box-shadow:none; font-size:14px;
@@ -92,7 +93,6 @@
   .tc-pair { width:134px; }
   .tc-step button { width:29px; }
   .tc-step .tc-box { width:74px; padding-inline:6px; gap:3px; }
-  [data-parameter=proactive_interval] .tc-box { width:81px; }
 }
 @container tune-card (max-width:245px) {
   .tc-row,.tc-head { flex-wrap:wrap; }

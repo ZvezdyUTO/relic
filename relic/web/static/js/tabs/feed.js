@@ -1,21 +1,22 @@
 import { botApi, current } from "../api.js";
-import { $, button, icon, node, timeShort } from "../dom.js";
+import { $, button, date, icon, node, timeShort } from "../dom.js";
 import { reasonLabel, selectionFailure } from "../policy.js";
 import { renderProgress, tickProgress } from "./progress.js";
 
 const labels = {
-  received: "收到消息", mention: "被提及", sent: "已发送", observe: "观察试跑",
+  received: "收到消息", mention: "被提及", batch: "打包发送", sent: "已发送", observe: "观察试跑",
   silent: "静默", collect: "自动收录", platform: "平台状态", skip: "跳过", config: "配置", error: "异常",
 };
 const icons = {
   received: "trackReceived", sent: "sendIcon", working: "trackLoader", observe: "target", error: "shield",
   config: "sliders", collect: "book", skip: "clock", platform: "cable",
-  silent: "trackMoon", mention: "trackMention",
+  silent: "trackMoon", mention: "trackMention", batch: "trackBatch",
 };
 const stages = {
   queued: "排队中", preparing: "准备语料", vision: "识图中", selecting: "推理中",
   verifying: "核对原话", sending: "发送中",
 };
+const isOutcome = e => e.trace_id && e.kind !== "received" && e.kind !== "batch";
 
 function row(kind, room, label, summary, stamp, during) {
   const el = node("button", null, "track-row");
@@ -73,18 +74,18 @@ function choose(s, target) {
 function show(s, { worker, event, traceId = event?.trace_id }) {
   const panel = $("monitorDetail");
   const prev = s.selection;
-  const same = worker && worker.trace_id === prev?.worker?.trace_id;
+  const same = worker && worker.trace_id === prev?.worker?.trace_id && event === prev.event;
   if (same && prev.worker === worker) return;
   const selection = s.selection = { worker, event, traceId };
   if (!same) panel.scrollTop = 0;
   const onRelated = id => {
-    const related = s.events?.find(e => e.trace_id === id && e.kind !== "received");
+    const related = s.events?.find(e => e.trace_id === id && isOutcome(e));
     choose(s, { traceId: id, event: related });
   };
   const paint = trace => panel.replaceChildren(renderProgress({ session: s, worker, event, trace, onRelated }));
   if (worker || !traceId) return paint();
   const running = s.runtime?.active_workers?.find(w => w.trace_id === traceId);
-  if (running) return show(s, { worker: running });
+  if (running) return show(s, { worker: running, event: event?.kind === "batch" ? event : undefined });
   const load = async () => {
     panel.replaceChildren(node("div", "正在读取推理记录…", "empty"));
     try {
@@ -111,12 +112,13 @@ function reconcile(s, refreshed = false) {
   const sel = s.selection;
   const id = sel?.worker?.trace_id || sel?.traceId;
   const live = id && s.runtime?.active_workers?.find(w => w.trace_id === id);
-  if (live) return show(s, { worker: live });
-  const outcome = id && events.find(e => e.trace_id === id && e.kind !== "received");
+  const batch = sel?.event?.kind === "batch" ? sel.event : undefined;
+  if (live) return show(s, { worker: live, event: batch });
+  const outcome = id && events.find(e => e.trace_id === id && isOutcome(e));
   if (sel?.worker) {
     // stage_clear precedes persistence. Keep the pane until a fresh snapshot arrives.
     if (!refreshed && !outcome) return;
-    return show(s, { traceId: id, event: outcome || events.find(e => e.trace_id === id) });
+    return show(s, { traceId: id, event: batch || outcome || events.find(e => e.trace_id === id) });
   }
   // An interrupted turn may have a trace and only the originating message.
   if (sel?.traceId && outcome && (!sel.event || sel.event.kind === "received")) sel.event = outcome;
@@ -124,9 +126,9 @@ function reconcile(s, refreshed = false) {
   if (workers.length) return show(s, { worker: workers[0] });
   if (sel?.traceId && sel.event?.kind === "received" && events.some(e => e.id === sel.event.id)) return;
   if (events.length) {
-    const event = events.find(e => e.trace_id && e.kind !== "received") || events[0];
+    const event = events.find(isOutcome) || events[0];
     if (sel?.event?.id === event.id) return;
-    return show(s, { event, traceId: event.kind === "received" ? null : event.trace_id });
+    return show(s, { event, traceId: isOutcome(event) ? event.trace_id : null });
   }
   if (s.events) {
     s.selection = null;
@@ -161,10 +163,43 @@ export function paintEvents(s, events) {
   markSelection(s);
 }
 
+function pendingRoom(room) {
+  const card = node("div", null, "pending-room" + (room.direct ? " direct" : ""));
+  const mark = node("span", null, "track-icon");
+  mark.append(icon(room.direct ? "trackMention" : "trackBatch"));
+  const body = node("div", null, "track-copy");
+  const top = node("div", null, "track-top");
+  const time = node("time");
+  time.dataset.triggerAt = room.trigger_at ?? Date.now() / 1000 + room.remaining_sec;
+  time.title = "预计触发时间 " + date(time.dataset.triggerAt);
+  top.append(node("strong", room.chat_name || room.chat_key, "track-room"), time);
+  const info = node("div", null, "pending-info");
+  const label = !room.direct ? "定时打包" : room.chat_key?.startsWith("private:") ? "私聊待发" : "被 @ 待发";
+  info.append(node("span", label, "track-kind"),
+    node("span", `已攒 ${room.pending_count ?? 1} 条`));
+  body.append(top, info);
+  if (room.preview) body.append(node("div", "最新 · " + room.preview, "track-summary"));
+  card.append(mark, body);
+  return card;
+}
+
+function countdown(seconds) {
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor(seconds / 3600) % 24;
+  const minutes = Math.floor(seconds / 60) % 60;
+  return [days && `${days} 天`, hours && `${hours} 小时`, minutes && `${minutes} 分`, `${seconds % 60} 秒`]
+    .filter(Boolean).join(" ");
+}
+
 function tick(s) {
   const now = Date.now() / 1000;
   for (const el of $("liveWorkers").children) {
     el.querySelector("time").textContent = Math.max(0, now - Number(el.dataset.start)).toFixed(1) + " s";
+  }
+  for (const time of $("pendingRooms").querySelectorAll("time")) {
+    const remaining = Math.max(0, Math.ceil(Number(time.dataset.triggerAt) - now));
+    const text = "剩余 " + countdown(remaining);
+    if (time.textContent !== text) time.textContent = text;
   }
   if (s.selection?.worker) tickProgress($("monitorDetail"), s.selection.worker);
 }
@@ -174,8 +209,7 @@ export function renderWorkers(s, snapshot = false) {
   const pending = (s.runtime?.pending_rooms || []).filter(matches);
   $("liveStageCard").hidden = !workers.length && !pending.length;
   $("streamStatus").textContent = `执行 ${workers.length} · 等待 ${pending.length}`;
-  $("pendingRooms").replaceChildren(...pending.map(p => node("small",
-    [p.chat_name || p.chat_key, "等待触发", p.preview].filter(Boolean).join(" · "))));
+  $("pendingRooms").replaceChildren(...pending.map(pendingRoom));
   const box = $("liveWorkers");
   const old = new Map([...box.children].map(el => [el.dataset.traceId, el]));
   for (const w of workers) {
@@ -200,7 +234,8 @@ export function renderWorkers(s, snapshot = false) {
   markSelection(s);
   tick(s);
   clearInterval(s.liveTickTimer);
-  if ((workers.length || s.selection?.worker) && $("autoStream").checked && s.tab === "monitor" && !document.hidden) {
-    s.liveTickTimer = setInterval(() => tick(s), 200);
+  const running = workers.length || s.selection?.worker;
+  if ((running || pending.length) && $("autoStream").checked && s.tab === "monitor" && !document.hidden) {
+    s.liveTickTimer = setInterval(() => tick(s), running ? 200 : 1000);
   }
 }

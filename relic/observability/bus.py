@@ -57,8 +57,12 @@ class BotLiveBus:
         direct: bool = False,
         trigger_at: float | None = None,
         preview: str = "",
+        pending_count: int = 1,
+        interval_sec: int = 0,
     ) -> int:
         with self._lock:
+            if self._closed:
+                return self._pending_seq
             self._pending_seq += 1
             seq = self._pending_seq
             self._pending_rooms[chat_key] = {
@@ -66,19 +70,21 @@ class BotLiveBus:
                 "chat_key": chat_key,
                 "chat_name": chat_name or chat_key,
                 "direct": direct,
-                "trigger_at": trigger_at or time.time(),
+                "trigger_at": time.time() if trigger_at is None else trigger_at,
+                "pending_count": pending_count,
+                "interval_sec": interval_sec,
                 "preview": preview[:80],
             }
-            return seq
+        self.emit("pending", {"pending_rooms": self.runtime_state()["pending_rooms"]})
+        return seq
 
     def clear_pending_room(self, chat_key: str, seq: int | None = None) -> None:
         with self._lock:
-            if seq is None:
-                self._pending_rooms.pop(chat_key, None)
-                return
             cur = self._pending_rooms.get(chat_key)
-            if cur is not None and cur.get("seq") == seq:
-                self._pending_rooms.pop(chat_key, None)
+            if cur is None or (seq is not None and cur["seq"] != seq):
+                return
+            del self._pending_rooms[chat_key]
+        self.emit("pending", {"pending_rooms": self.runtime_state()["pending_rooms"]})
 
     def set_stage(
         self,
@@ -143,6 +149,9 @@ class BotLiveBus:
                     "chat_name": item["chat_name"],
                     "direct": item["direct"],
                     "remaining_sec": round(rem, 2),
+                    "trigger_at": item["trigger_at"],
+                    "pending_count": item["pending_count"],
+                    "interval_sec": item["interval_sec"],
                     "preview": item["preview"],
                 }
             )
