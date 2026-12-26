@@ -35,6 +35,36 @@ from relic.storage.registry_repo import RegistryRepo
 
 
 class TestPlatformsMulti(unittest.IsolatedAsyncioTestCase):
+    async def test_qq_presence_uses_only_verified_account_heartbeat(self) -> None:
+        async def idle(_bridge):
+            await asyncio.Event().wait()
+
+        with tempfile.TemporaryDirectory() as td, patch.object(OneBotBridge, "run", idle):
+            reg = RegistryRepo(Path(td))
+            reg.register("qq", "QQ", platform="onebot_v11", self_id="12345", ws_url="ws://127.0.0.1:18786")
+            mgr = BotManager(reg)
+            try:
+                await mgr.start_bot("qq")
+                bridge = mgr.runtimes["qq"].bridge
+                assert isinstance(bridge, OneBotBridge) and bridge.on_event and bridge.verify_connection
+                bridge._ws = SimpleNamespace(close=AsyncMock())
+                self.assertTrue(mgr.runtime_summary("qq")["online"])
+                heartbeat = {"post_type": "meta_event", "meta_event_type": "heartbeat", "self_id": 12345}
+                bridge.on_event({**heartbeat, "status": {"online": False}})
+                self.assertEqual(mgr.runtime_summary("qq"), {"connected": True, "online": False})
+                bridge.on_event({**heartbeat, "self_id": 67890, "status": {"online": True}})
+                bridge.on_event({**heartbeat, "status": {"online": "false"}})
+                self.assertFalse(mgr.runtime_summary("qq")["online"])
+                bridge.on_event({**heartbeat, "status": {"online": True}})
+                self.assertTrue(mgr.runtime_summary("qq")["online"])
+                bridge.on_event({**heartbeat, "status": {"online": False}})
+                self.assertTrue(await bridge.verify_connection(AsyncMock(return_value={"user_id": 12345})))
+                self.assertTrue(mgr.runtime_summary("qq")["online"])
+                bridge._ws = None
+                self.assertFalse(mgr.runtime_summary("qq")["online"])
+            finally:
+                await mgr.stop_all()
+
     def test_onebot_parser_and_qr_svg(self) -> None:
         parsed = parse_onebot_message(
             [{"type": "at", "data": {"qq": "10001"}}],

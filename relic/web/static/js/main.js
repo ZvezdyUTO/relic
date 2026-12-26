@@ -11,7 +11,8 @@ import {
   run,
   setActiveSession,
 } from "./api.js";
-import { $, badge, button, dot, feedback, first, format, formData, node, onSubmit, qqRe, toast } from "./dom.js";
+import { $, badge, button, dot, feedback, format, formData, node, onSubmit, qqRe, toast } from "./dom.js";
+import { refreshRoleAvatars, roleAvatar } from "./role-avatar.js";
 import { initMemory, paintMemoryControls } from "./tabs/memory.js";
 import { initModels, refreshHarness } from "./tabs/models.js";
 import { initMonitor, refreshMonitorAll, startMonitorStream, stopMonitorStream } from "./tabs/monitor.js";
@@ -113,7 +114,7 @@ function renderRoles() {
   const rows = bots.map((bot) => {
     const role = button(null, () => selectRole(bot.bot_id), "role");
     role.setAttribute("aria-current", session?.id === bot.bot_id);
-    role.title = `${bot.name} · ${platformShort(bot.platform)} · ${bot.status}`;
+    role.title = `${bot.name} · ${platformShort(bot.platform)} · ${bot.online === false && bot.connected ? "离线" : bot.status}`;
     const info = node("div", null, "grow");
     const ident = bot.self_id ? `${platformShort(bot.platform)} ${bot.self_id}` : `${platformShort(bot.platform)} 待绑定`;
     info.append(
@@ -121,7 +122,7 @@ function renderRoles() {
       node("small", ident, "num"),
       node("small", format(bot.enabled_group_count) + " 个会话 · " + format(bot.corpus_total) + " 条语料")
     );
-    role.append(node("span", first(bot.name), "avatar"), info, dot(tone(bot)));
+    role.append(roleAvatar(bot), info);
     return role;
   });
   $("roles").replaceChildren(...rows);
@@ -161,6 +162,7 @@ async function overview(preferredId) {
     $("serverState").textContent = "服务在线";
     $("modelDot").className = config.ready || config.harness?.enabled ? "dot good" : "dot";
     if (changed) renderRoles();
+    refreshRoleAvatars(bots);
     const session = getActiveSession();
     if (preferredId || !session || (session.view === "empty" && bots.length)) {
       const target = preferredId ? { id: preferredId } : lastView(bots);

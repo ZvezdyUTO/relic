@@ -46,7 +46,6 @@ def build_system_router(ctx: WebContext) -> APIRouter:
                     batch_info = p.list_batches()
                     mem = p.get_persona_memory()
                     extra = {
-                        "connected": rt["connected"],
                         "live_reply": st["live_reply"],
                         "dry_run_in_observe": st.get("dry_run_in_observe", False),
                         "enabled_group_count": len(st["enabled_groups"]),
@@ -55,14 +54,13 @@ def build_system_router(ctx: WebContext) -> APIRouter:
                     }
                 except Exception:
                     extra = {
-                        "connected": rt["connected"],
                         "live_reply": False,
                         "dry_run_in_observe": False,
                         "enabled_group_count": 0,
                         "corpus_total": 0,
                         "has_persona_memory": False,
                     }
-                bots.append({**card, **extra})
+                bots.append({**card, **rt, **extra})
             return {
                 "version": APP_VERSION,
                 "platforms": ctx.manager.platforms.list_descriptors(),

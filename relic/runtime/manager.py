@@ -43,6 +43,7 @@ class BotRuntime:
     sender: PlatformSender
     bot: BotEngine
     task: asyncio.Task[None]
+    account_online: bool | None = None
 
 
 class BotManager:
@@ -225,6 +226,7 @@ class BotManager:
                     if bound:
                         self.reg.status(bot_id, f"账号不匹配（期望 {bound}，实际 {uid}）")
                     return False
+                cur_rt.account_online = None
                 bot_obj = holder.get("bot")
                 if bot_obj:
                     bot_obj.self_id = uid
@@ -243,8 +245,23 @@ class BotManager:
 
         def on_raw_event(ev: dict[str, Any]) -> None:
             bot_obj = holder.get("bot")
-            if bot_obj and epoch_ok():
-                bot_obj.receive(ev)
+            if not bot_obj or not epoch_ok():
+                return
+            if (
+                platform == "onebot_v11"
+                and ev.get("post_type") == "meta_event"
+                and ev.get("meta_event_type") == "heartbeat"
+            ):
+                rt = self.runtimes.get(bot_id)
+                status = ev.get("status")
+                if (
+                    rt and rt.bot is bot_obj and bot_obj.self_id
+                    and str(ev.get("self_id")) == bot_obj.self_id
+                    and isinstance(status, dict) and isinstance(status.get("online"), bool)
+                ):
+                    rt.account_online = status["online"]
+                return
+            bot_obj.receive(ev)
 
         def on_status(st: str) -> None:
             if epoch_ok():
@@ -606,7 +623,9 @@ class BotManager:
     def runtime_summary(self, bot_id: str) -> dict[str, Any]:
         bid = self._norm_id(bot_id)
         rt = self.runtimes.get(bid)
-        return {"connected": bool(rt and rt.bridge.connected)}
+        connected = bool(rt and rt.bridge.connected)
+        # NapCat can stay connected after the QQ account itself goes offline.
+        return {"connected": connected, "online": bool(connected and rt and rt.account_online is not False)}
 
     async def stop_all(self) -> None:
         self._stopping = True

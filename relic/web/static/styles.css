@@ -103,11 +103,20 @@ aside { position:fixed; inset:0 auto 0 0; width:var(--rail); background:var(--si
 #roles { padding:0 12px; min-height:0; overflow:auto; }
 .role { position:relative; text-align:left; padding:14px 13px; width:100%; justify-content:flex-start; margin-bottom:6px; gap:11px; border:1px solid transparent; border-radius:11px; background:transparent; }
 .role[aria-current=true],#navApi[aria-current=true] { background:#16312f; border-color:#26544d; color:var(--mint); }
-.role .dot { position:absolute; top:18px; right:13px; }
-.role strong { display:block; padding-right:13px; font-size:15px; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+.role strong { display:block; font-size:15px; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
 .role small { margin-top:4px; line-height:1.45; font-size:12px; }
 .avatar { display:grid; place-items:center; background:#222d3a; color:#b1c3de; font-weight:630; font-size:16px; border:1px solid #334255; border-radius:10px; width:36px; height:36px; flex:none; }
-.role[aria-current=true] .avatar { background:#214944; color:var(--mint); border-color:#306259; }
+.role-avatar {
+  --ring:103 181 255;
+  display:grid; place-items:center; flex:none; width:42px; height:42px; padding:2px;
+  border:1.5px solid rgb(var(--ring)); border-radius:12px; background:#101722;
+  box-shadow:0 0 0 1px rgb(var(--ring) / .28), 0 0 12px rgb(var(--ring) / .38);
+  transition:border-color .2s,box-shadow .2s;
+}
+.role-avatar > img { width:100%; height:100%; border-radius:9px; object-fit:cover; min-width:0; min-height:0; }
+.role-avatar > .i { width:25px; height:25px; color:#b1c3de; }
+.role-avatar[data-online=false] { --ring:255 96 109; }
+.role-avatar[data-online=false] > * { filter:brightness(.52) saturate(.45); }
 #newRole { margin:10px 14px 16px; background:transparent; border-style:dashed; }
 .railfoot { margin-top:auto; border-top:1px solid var(--line); padding:14px; display:grid; gap:16px; }
 #navApi { justify-content:flex-start; padding:11px 12px; background:transparent; border-color:transparent; }
