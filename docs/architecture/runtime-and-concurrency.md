@@ -15,6 +15,10 @@
   - `should_save()` 回调校验 `not self._stopping`、当前 `epoch == spawn_epoch` 与角色仍在注册表中；`BotEngine._epoch_ok()` 在其基础上额外检查 `not self._stopped`。
 - **Webhook 幂等去重与 `config_rev` 守卫**：`BotManager` 按角色维护有界有序字典 `_webhook_seen`，以 `chat_key:message_id` 为键做窗口去重；入站处理在 per-bot 锁内校验 `config_rev`，若与运行时不一致则返回 HTTP 409。
 
+### 离线群聊上下文补全
+
+OneBot 建连同步群列表后，或已核验账号的心跳从离线恢复在线时，角色在后台串行补全近期群聊记录。只遍历当前角色的白名单，拉取前和写入前均复查群授权与运行代际，丢弃跨群消息。补全按群和消息 ID 去重，保留已有实时消息的回复状态。新增记录和升级为时间线消息的引用缓存均标为已答（`answered=1`），仅供后续对话读取，不触发回复、模型调用或自动收录，不推进水位或写入限流账本。
+
 ## 单会话到达序状态机
 
 `RoomState` 为每个 `chat_key` 维护单调序号与状态，解决异步引用回溯、并发直连（@ / 回复机器人）与叫停指令之间的乱序竞争：

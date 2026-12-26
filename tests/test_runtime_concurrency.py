@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from relic.domain.models import BOT_SPEAKER
 from relic.platforms.onebot.webui import NapCatWebUIClient
@@ -23,6 +23,164 @@ from tests.helpers import make_png_bytes
 
 
 class TestRuntimeConcurrency(unittest.IsolatedAsyncioTestCase):
+    def test_history_timeline_late_insert_quote_upgrade_and_rollback(self) -> None:
+        store = ChatStateRepo(":memory:")
+        self.addCleanup(store.close)
+        store.add("before", "g", "甲", "同秒先到", ts=100)
+        store.add("live", "g", "乙", "刚收到", ts=100)
+        store.cache_external_message("quote", "g", "旧昵称", "引用缓存")
+        store.cache_external_message("quote", "other", "其他群", "同一消息号")
+        record = {"mid": "old", "ts": 90, "uid": "12345", "speaker": "甲", "text": "离线消息"}
+        records = [
+            record, {**record, "mid": "quote", "ts": 91, "files": [("image", "x")]},
+            {**record, "mid": "live"}, {**record, "mid": "after", "ts": 100},
+            {**record, "mid": "future", "ts": 101}, {**record, "mid": " "},
+            {**record, "mid": "empty", "text": ""}, {**record, "mid": "zero", "ts": 0},
+            {**record, "mid": "bad", "ts": "bad"},
+        ]
+        self.assertEqual(store.backfill_messages("g", iter(records)), 4)
+        self.assertEqual(store.backfill_messages("g", records), 0)
+        context = store.recent("g", through="live")
+        self.assertEqual([r[0] for r in context], ["old", "quote", "before", "live"])
+        self.assertFalse(store.answered("g", "live"))
+        self.assertEqual(store.parent("g", "live"), ("live", "乙", "刚收到"))
+        self.assertEqual(store.recent("other"), [])
+        self.assertEqual(store.media_for("g", "quote", None, ""), ("quote", [("image", "x")]))
+        self.assertIsNone(store.media_for("other", "quote", None, ""))
+        rows = store.db.execute(
+            "SELECT speaker,text,ts,uid,answered,proactive,is_backfilled,reaction_to FROM messages "
+            "WHERE chat='g' AND mid IN ('old','quote') ORDER BY ts"
+        ).fetchall()
+        self.assertEqual(rows, [("甲", "离线消息", ts, "12345", 1, 0, 0, None) for ts in (90, 91)])
+
+        with self.assertRaises(TypeError):
+            store.backfill_messages("rollback", [records[1], {**record, "files": [object()]}])
+        self.assertFalse(store.db.in_transaction)
+        self.assertEqual(store.recent("rollback"), [])
+        self.assertIsNone(store.db.execute("SELECT 1 FROM media WHERE chat='rollback'").fetchone())
+
+    async def test_history_whitelist_revocation_failure_isolation_and_no_reply(self) -> None:
+        panel = CharacterPanel(self.enterContext(tempfile.TemporaryDirectory()))
+        panel.seen("99999", "未启用")
+        rev, state = panel.state()
+        state.update(
+            enabled_groups=["11111", "22222", "33333", "44444"], live_reply=True,
+            auto_collect={"enabled": True, "targets": ["55555"]},
+        )
+        rev = panel.save(rev, state)
+        store = ChatStateRepo(":memory:")
+        self.addCleanup(store.close)
+        sender, engine = AsyncMock(), Mock()
+        bot = BotEngine(store, engine, sender, owner="55555", self_id="12345", name="银手")
+        bot.panel = panel
+        bot.rooms["44444"].proactive_watermark_ts = 123
+        store.record_proactive_watermark("44444", 123)
+        ledger = store.db.execute("SELECT * FROM rate_events").fetchall()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def fetch(chat, **kwargs):
+            if chat == "11111":
+                started.set()
+                await release.wait()
+            if chat == "33333":
+                raise TimeoutError
+            return [{
+                "mid": "old", "uid": "55555", "speaker": "本人", "text": "银手 在吗",
+                "ts": 100, "files": [("image", "x")],
+            }]
+
+        sender.fetch_group_history.side_effect = fetch
+        with (
+            patch.object(bot, "receive") as receive,
+            patch.object(panel, "collect_live_utterance") as collect,
+        ):
+            task = asyncio.create_task(bot.backfill_enabled_groups(count=25, reason="test"))
+            await started.wait()
+            panel.save(rev, {**state, "enabled_groups": ["33333", "44444"]})
+            release.set()
+            self.assertEqual(await task, {"44444": 1})
+            calls = sender.fetch_group_history.await_args_list
+            self.assertEqual([c.args[0] for c in calls], ["11111", "33333", "44444"])
+            sender.fetch_group_history.assert_awaited_with(
+                "44444", count=25, self_id="12345", bot_name="银手", owner="55555",
+            )
+            self.assertEqual(await bot.backfill_enabled_groups(force=True), {})
+            receive.assert_not_called()
+            collect.assert_not_called()
+        sender.assert_not_awaited()
+        self.assertFalse(engine.mock_calls)
+        self.assertFalse(bot.jobs | bot.bg_jobs)
+        self.assertEqual(bot.rooms["44444"].proactive_watermark_ts, 123)
+        self.assertEqual(store.db.execute("SELECT * FROM rate_events").fetchall(), ledger)
+        messages = store.db.execute("SELECT chat, answered FROM messages").fetchall()
+        self.assertEqual(messages, [("44444", 1)])
+        self.assertEqual(store.db.execute("SELECT chat FROM media").fetchall(), [("44444",)])
+        assert bot.obs
+        events = bot.obs.list_events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["kind"], "platform")
+        self.assertEqual(events[0]["detail"], {
+            "action": "history_backfill", "reason": "test", "added": 1, "groups": {"44444": 1},
+        })
+
+    async def test_history_serialization_cooldown_cancellation_and_epoch(self) -> None:
+        store = ChatStateRepo(":memory:")
+        self.addCleanup(store.close)
+        active = True
+        sender = AsyncMock()
+        bot = BotEngine(store, object(), sender, None, "12345", should_save=lambda: active)
+        self.assertEqual(await bot.backfill_enabled_groups(), {})
+        bot.panel = Mock()
+        bot.panel.state.return_value = (1, {"enabled_groups": ["11111"]})
+        bot.panel.snapshot.return_value = {"enabled": True}
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def fetch(chat, **kwargs):
+            started.set()
+            await release.wait()
+            return []
+
+        sender.fetch_group_history.side_effect = fetch
+        with patch.object(bot_mod, "time") as clock:
+            clock.monotonic.return_value = 100
+            first = bot.schedule_history_backfill()
+            assert first is not None
+            await started.wait()
+            second = bot.schedule_history_backfill()
+            assert second is not None
+            self.assertEqual(bot.bg_jobs, {first, second})
+            clock.monotonic.return_value = 120
+            release.set()
+            self.assertEqual(await asyncio.gather(first, second), [{}, {}])
+            sender.fetch_group_history.assert_awaited_once()
+            clock.monotonic.return_value = 130
+            self.assertEqual(await bot.backfill_enabled_groups(), {})
+            self.assertEqual(sender.fetch_group_history.await_count, 2)
+
+        sender.fetch_group_history.side_effect = asyncio.CancelledError
+        with self.assertRaises(asyncio.CancelledError):
+            await bot.backfill_enabled_groups(force=True)
+
+        async def invalidate(chat, **kwargs):
+            nonlocal active
+            active = False
+            return [{"mid": "old", "text": "旧实例", "ts": 100}]
+
+        sender.fetch_group_history.side_effect = invalidate
+        self.assertEqual(await bot.backfill_enabled_groups(force=True), {})
+        self.assertFalse(store.recent("11111"))
+        sender.fetch_group_history.reset_mock()
+        self.assertEqual(await bot.backfill_enabled_groups(force=True), {})
+        sender.fetch_group_history.assert_not_awaited()
+        active = True
+        bot.send = object()
+        self.assertIsNone(bot.schedule_history_backfill())
+        self.assertEqual(await bot.backfill_enabled_groups(), {})
+        bot.send = sender
+        bot.request_stop()
+        self.assertIsNone(bot.schedule_history_backfill())
+        self.assertEqual(await bot.backfill_enabled_groups(force=True), {})
+
     def test_full_history_and_dynamic_context_window(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             store = ChatStateRepo(Path(td) / "state.db")

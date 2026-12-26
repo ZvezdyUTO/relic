@@ -7,6 +7,7 @@ import re
 import sqlite3
 import threading
 import time
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -454,6 +455,40 @@ class ChatStateRepo:
                     (str(chat), str(mid), json.dumps(files)),
                 )
 
+    def backfill_messages(self, chat: str, records: Iterable[dict[str, Any]]) -> int:
+        """Admit history to the timeline without consuming pending live messages."""
+        added = 0
+        with self._lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for record in records:
+                mid = str(record.get("mid") or "").strip()
+                text = str(record.get("text") or "").strip()
+                try:
+                    ts = int(record.get("ts") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not mid or not text or isinstance(record.get("ts"), bool) or not 0 < ts < 2**63:
+                    continue
+                speaker = str(record.get("speaker") or "")
+                uid = str(record.get("uid") or "")
+                inserted = self.db.execute(
+                    """INSERT OR IGNORE INTO messages
+                       (chat,mid,speaker,text,ts,proactive,reaction_to,answered,uid,is_backfilled)
+                       VALUES (?, ?, ?, ?, ?, 0, NULL, 1, ?, 0)""",
+                    (chat, mid, speaker, text, ts, uid),
+                ).rowcount
+                if not inserted:
+                    inserted = self.db.execute(
+                        """UPDATE messages
+                           SET speaker=?, text=?, ts=?, uid=?, is_backfilled=0, answered=1
+                           WHERE chat=? AND mid=? AND is_backfilled=1""",
+                        (speaker, text, ts, uid, chat, mid),
+                    ).rowcount
+                added += inserted
+                if files := record.get("files"):
+                    self.add_media(chat, mid, files)
+        return added
+
     def last_other_utterance(
         self,
         chat: str,
@@ -633,9 +668,9 @@ class ChatStateRepo:
                     raw_bg = self.db.execute(
                         """SELECT mid, speaker, text, ts FROM messages
                            WHERE chat=? AND reaction_to IS NULL AND is_backfilled=0 AND mid != ?
-                             AND (ts <= ? OR (ts = ? AND rowid < ?)) AND rowid <= ?
+                             AND (ts < ? OR (ts = ? AND rowid < ?))
                            ORDER BY ts DESC, rowid DESC LIMIT ?""",
-                        (str(chat), str(through), t_ts, t_ts, target_rowid, target_rowid, bg_limit),
+                        (str(chat), str(through), t_ts, t_ts, target_rowid, bg_limit),
                     ).fetchall()[::-1]
                 else:
                     raw_bg = self.db.execute(

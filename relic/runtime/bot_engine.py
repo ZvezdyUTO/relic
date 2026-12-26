@@ -145,6 +145,8 @@ class BotEngine:
         self.vision: Any = None
         self.panel: Any = None
         self._reserve_lock = asyncio.Lock()
+        self._backfill_lock = asyncio.Lock()
+        self._last_backfill_at: float = 0.0
         self.pending_replies: dict[str, set[str]] = defaultdict(set)
         self.pending_stickers: dict[str, set[str]] = defaultdict(set)
         self.coordinator = coordinator or DEFAULT_DECISION_COORDINATOR
@@ -174,6 +176,64 @@ class BotEngine:
         bucket.add(task)
         task.add_done_callback(bucket.discard)
         return task
+
+    def schedule_history_backfill(
+        self, *, reason: str = "reconnect", force: bool = False,
+    ) -> asyncio.Task[Any] | None:
+        if self._stopped or not hasattr(self.send, "fetch_group_history"):
+            return None
+        return self._track(self.backfill_enabled_groups(reason=reason, force=force), background=True)
+
+    async def backfill_enabled_groups(
+        self, *, count: int = 30, reason: str = "reconnect", force: bool = False,
+    ) -> dict[str, int]:
+        if not self._epoch_ok() or not self.panel or not hasattr(self.send, "fetch_group_history"):
+            return {}
+        async with self._backfill_lock:
+            if not self._epoch_ok():
+                return {}
+            if not force and self._last_backfill_at and time.monotonic() - self._last_backfill_at < 10:
+                return {}
+            try:
+                _, state = await asyncio.to_thread(self.panel.state)
+            except Exception as exc:
+                log.warning("history backfill settings unavailable: %s", type(exc).__name__)
+                return {}
+
+            per_group: dict[str, int] = {}
+            for chat in tuple(state.get("enabled_groups", ())):
+                if not self._epoch_ok():
+                    break
+                try:
+                    if not self.panel.snapshot(chat).get("enabled"):
+                        continue
+                    records = await self.send.fetch_group_history(
+                        chat, count=count, self_id=self.self_id, bot_name=self.name, owner=self.owner,
+                    )
+                    if not records or not self._epoch_ok():
+                        continue
+                    if not self.panel.snapshot(chat).get("enabled"):
+                        continue
+                    added = await asyncio.to_thread(self.store.backfill_messages, chat, records)
+                    if added > 0:
+                        per_group[chat] = added
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.warning("group history backfill skipped: %s", type(exc).__name__)
+
+            self._last_backfill_at = time.monotonic()
+            total_added = sum(per_group.values())
+            if total_added and self._epoch_ok():
+                self._safe_log_event(
+                    "platform",
+                    f"重连补全离线群聊记录：{len(per_group)} 个群新增 {total_added} 条上下文",
+                    detail={
+                        "action": "history_backfill", "reason": reason,
+                        "added": total_added, "groups": per_group,
+                    },
+                )
+            return per_group
 
     def _private_chat_allowed(self, uid: str, cfg: dict[str, Any] | None) -> bool:
         if self.owner and uid == self.owner:

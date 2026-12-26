@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from relic.domain.models import BOT_SPEAKER, OWNER_SPEAKER
 from relic.platforms.onebot import (
     OneBotBridge,
     OneBotSender,
@@ -35,6 +36,107 @@ from relic.storage.registry_repo import RegistryRepo
 
 
 class TestPlatformsMulti(unittest.IsolatedAsyncioTestCase):
+    async def test_history_backfill_on_connect_and_verified_account_recovery(self) -> None:
+        async def idle(_bridge):
+            await asyncio.Event().wait()
+
+        td = self.enterContext(tempfile.TemporaryDirectory())
+        with patch.object(OneBotBridge, "run", idle):
+            reg = RegistryRepo(Path(td))
+            reg.register("qq", "QQ", self_id="12345", ws_url="ws://127.0.0.1:18786")
+            mgr = BotManager(reg)
+            self.addAsyncCleanup(mgr.stop_all)
+            await mgr.start_bot("qq")
+            rt = mgr.runtimes["qq"]
+            bridge = rt.bridge
+            assert isinstance(bridge, OneBotBridge) and bridge.on_connected and bridge.on_event
+            rev, state = rt.panel.state()
+            rt.panel.save(rev, {**state, "enabled_groups": ["11111"]})
+            actions = []
+
+            async def rpc(action, params=None, **kwargs):
+                actions.append((action, params))
+                if action == "get_group_list":
+                    return [{"group_id": 22222, "group_name": "未授权"}]
+                return [{"message_id": len(actions), "user_id": 78901, "message": "旧消息", "time": 50}]
+
+            with patch.object(bridge, "call_api", rpc), patch.object(bot_mod, "time") as clock:
+                clock.monotonic.return_value = 100
+                await bridge.on_connected()
+                self.assertEqual(rt.panel.list_rooms()["22222"], "未授权")
+                self.assertEqual(len(rt.bot.bg_jobs), 1)
+                await asyncio.gather(*rt.bot.bg_jobs)
+                self.assertTrue(rt.store.answered("11111", "2"))
+                await bridge.on_connected()
+                await asyncio.gather(*rt.bot.bg_jobs)
+
+                heartbeat = {
+                    "post_type": "meta_event", "meta_event_type": "heartbeat", "self_id": 12345,
+                }
+                online = {**heartbeat, "status": {"online": True}}
+                bridge.on_event(online)
+                bridge.on_event({**heartbeat, "status": {"online": False}})
+                bridge.on_event({**online, "self_id": 54321})
+                bridge.on_event({**heartbeat, "status": {"online": 1}})
+                self.assertFalse(rt.bot.bg_jobs)
+                bridge.on_event(online)
+                bridge.on_event(online)
+                self.assertEqual(len(rt.bot.bg_jobs), 1)
+                await asyncio.gather(*rt.bot.bg_jobs)
+                self.assertTrue(rt.store.answered("11111", "4"))
+
+            history = ("get_group_msg_history", {"group_id": 11111, "count": 30})
+            self.assertEqual(actions, [("get_group_list", None), history] * 2)
+            events = rt.obs.list_events(kind="platform")
+            self.assertEqual([e["detail"]["reason"] for e in events], ["account_online", "connected"])
+
+    async def test_onebot_history_boundaries_order_and_speakers(self) -> None:
+        rpc = AsyncMock()
+        sender = OneBotSender(SimpleNamespace(call_api=rpc), ".")
+        for chat in ("", "private:11111", "group", "-1", " 11111"):
+            self.assertEqual(await sender.fetch_group_history(chat), [])
+        rpc.assert_not_awaited()
+
+        base = {
+            "message_id": 8, "message_type": "group", "group_id": 11111, "user_id": 12345,
+            "time": 10, "message": "消息",
+        }
+        invalid = [
+            {"group_id": 22222}, {"group_id": None},
+            {"message_type": "private"}, {"message_type": None},
+            {"self_id": 33333}, {"message_id": ""}, {"user_id": None}, {"time": 0}, {"time": -1},
+            {"time": "invalid"}, {"time": True}, {"message": " "},
+        ]
+        rpc.return_value = {"messages": [
+            None, *[{**base, **bad} for bad in invalid],
+            {**base, "sender": {"nickname": BOT_SPEAKER + "分身"}},
+            {**base, "message_id": "z", "message_seq": "2", "user_id": 90001},
+            {**base, "message_id": "a", "message_seq": 2, "user_id": 10001},
+            {**base, "message_id": 3, "sender": {"card": "12345678901234567", "nickname": "昵称"}},
+            {"message_id": 9, "user_id": 55555, "time": "9",
+             "raw_message": "[CQ:at,qq=10001][CQ:image,file=x]"},
+        ]}
+        records = await sender.fetch_group_history(
+            "11111", count=99, self_id="10001", bot_name="银手", owner="90001",
+        )
+        rpc.assert_awaited_once_with(
+            "get_group_msg_history", {"group_id": 11111, "count": 50}, timeout=8,
+        )
+        self.assertEqual([r["mid"] for r in records], ["9", "z", "a", "3", "8"])
+        self.assertEqual([r["speaker"] for r in records], [
+            "群友5555", OWNER_SPEAKER, BOT_SPEAKER, "1234567890123456", "群友2345",
+        ])
+        self.assertEqual(records[0], {
+            "mid": "9", "uid": "55555", "speaker": "群友5555", "ts": 9,
+            "text": "银手 [图片]", "files": [("image", "x")],
+        })
+        rpc.return_value = [base]
+        self.assertEqual((await sender.fetch_group_history("11111", count=0))[0]["mid"], "8")
+        rpc.assert_awaited_with("get_group_msg_history", {"group_id": 11111, "count": 1}, timeout=8)
+        for response in (None, "invalid", {}, {"messages": {}}):
+            rpc.return_value = response
+            self.assertEqual(await sender.fetch_group_history("11111"), [])
+
     async def test_qq_presence_uses_only_verified_account_heartbeat(self) -> None:
         async def idle(_bridge):
             await asyncio.Event().wait()

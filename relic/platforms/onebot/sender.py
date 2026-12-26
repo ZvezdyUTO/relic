@@ -29,6 +29,30 @@ DEFAULT_MEDIA_HOST_SUFFIXES = (
 )
 
 
+def _format_onebot_speaker(
+    uid: str, sender: Any, *, self_id: str = "", owner: str | None = None,
+) -> str:
+    if self_id and uid == str(self_id):
+        return BOT_SPEAKER
+    if owner and uid == str(owner):
+        return OWNER_SPEAKER
+    sender = sender if isinstance(sender, dict) else {}
+    nick = str(sender.get("card") or sender.get("nickname") or "").strip()[:16]
+    if not nick or nick.startswith((BOT_SPEAKER, OWNER_SPEAKER)):
+        return "群友" + uid[-4:]
+    return nick
+
+
+def _history_sequence(item: dict[str, Any], mid: str) -> int:
+    for value in (item.get("message_seq"), mid):
+        if value is not None:
+            try:
+                return int(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+    return 0
+
+
 def _allowed_media_suffixes() -> tuple[str, ...]:
     extra = os.getenv("RELIC_MEDIA_HOSTS") or os.getenv("TUNER_MEDIA_HOSTS") or ""
     parts = [s.strip().lower().lstrip(".") for s in re.split(r"[,;\s]+", extra) if s.strip()]
@@ -153,19 +177,7 @@ class OneBotSender:
             if msg_type != "group" or gid != chat_str:
                 return None
         uid = str(data.get("user_id") or "")
-        sender = data.get("sender") if isinstance(data.get("sender"), dict) else {}
-        if self_id and uid == str(self_id):
-            speaker = BOT_SPEAKER
-        elif owner and uid == str(owner):
-            speaker = OWNER_SPEAKER
-        else:
-            nick = str(sender.get("card") or sender.get("nickname") or "").strip()[:16]
-            if not nick or nick in (BOT_SPEAKER, OWNER_SPEAKER) or nick.startswith(
-                (BOT_SPEAKER, OWNER_SPEAKER)
-            ):
-                speaker = ("群友" + uid[-4:]) if uid else "群友"
-            else:
-                speaker = nick
+        speaker = _format_onebot_speaker(uid, data.get("sender"), self_id=self_id, owner=owner)
         parsed = parse_onebot_message(
             data.get("message") if data.get("message") is not None else data.get("raw_message"),
             self_id=self_id,
@@ -179,6 +191,61 @@ class OneBotSender:
             "files": parsed.files,
             "ts": int(data.get("time") or 0),
         }
+
+    async def fetch_group_history(
+        self,
+        chat: str,
+        *,
+        count: int = 30,
+        self_id: str = "",
+        bot_name: str = "机器人",
+        owner: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(chat, str) or not chat.isascii() or not chat.isdigit():
+            return []
+        clamped = max(1, min(count, 50))
+        data = await self.bridge.call_api(
+            "get_group_msg_history", {"group_id": int(chat), "count": clamped}, timeout=8,
+        )
+        messages = data.get("messages") if isinstance(data, dict) else data
+        if not isinstance(messages, list):
+            return []
+
+        ordered: list[tuple[int, int, int, dict[str, Any]]] = []
+        for index, item in enumerate(messages):
+            if not isinstance(item, dict) or item.get("message_type", "group") != "group":
+                continue
+            if str(item.get("group_id", chat)) != chat:
+                continue
+            if self_id and str(item.get("self_id", self_id)) != self_id:
+                continue
+            mid = str(item.get("message_id") or "").strip()
+            uid = str(item.get("user_id") or "").strip()
+            try:
+                ts = int(item.get("time") or 0)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not mid or not uid or isinstance(item.get("time"), bool) or not 0 < ts < 2**63:
+                continue
+            parsed = parse_onebot_message(
+                item.get("message") if item.get("message") is not None else item.get("raw_message"),
+                self_id=self_id,
+                bot_name=bot_name,
+            )
+            if not parsed.text:
+                continue
+            record = {
+                "mid": mid,
+                "uid": uid,
+                "speaker": _format_onebot_speaker(
+                    uid, item.get("sender"), self_id=self_id, owner=owner,
+                ),
+                "text": parsed.text,
+                "files": parsed.files,
+                "ts": ts,
+            }
+            ordered.append((ts, _history_sequence(item, mid), index, record))
+        return [record for _, _, _, record in sorted(ordered)]
 
     async def lookup(self, chat: str, mid: str) -> list[tuple[str, str]]:
         info = await self.lookup_message(chat, mid)

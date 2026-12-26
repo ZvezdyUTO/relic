@@ -249,6 +249,9 @@ class BotManager:
                     await asyncio.to_thread(panel.sync_rooms, rooms)
             except Exception as exc:
                 log.debug("[%s] sync group list skipped: %s", bot_id, type(exc).__name__)
+            bot_obj = holder.get("bot")
+            if bot_obj and epoch_ok():
+                bot_obj.schedule_history_backfill(reason="connected")
 
         def on_raw_event(ev: dict[str, Any]) -> None:
             bot_obj = holder.get("bot")
@@ -266,7 +269,10 @@ class BotManager:
                     and str(ev.get("self_id")) == bot_obj.self_id
                     and isinstance(status, dict) and isinstance(status.get("online"), bool)
                 ):
+                    prev_online = rt.account_online
                     rt.account_online = status["online"]
+                    if prev_online is False and status["online"] is True:
+                        bot_obj.schedule_history_backfill(reason="account_online", force=True)
                 return
             bot_obj.receive(ev)
 
