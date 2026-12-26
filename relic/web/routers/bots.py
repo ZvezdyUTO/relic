@@ -186,9 +186,9 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
             if ctx.manager.epoch_for(bid) == epoch and ctx.reg.get(bid):
                 obs = ctx.get_obs(bid)
                 mode_lbl = (
-                    "正式开口"
+                    "全局保险已解除"
                     if st.get("live_reply")
-                    else ("观察模式 + 试跑追踪" if st.get("dry_run_in_observe") else "观察模式")
+                    else ("全局保险已开启 · 仅试跑" if st.get("dry_run_in_observe") else "全局保险已开启 · 全部静默")
                 )
                 pc = st.get("private_chat") if isinstance(st.get("private_chat"), dict) else {}
                 priv_lbl = " · 私聊已开" if pc.get("enabled") else ""

@@ -1292,7 +1292,11 @@ class BotEngine:
                     return False
                 if for_bot_peer and reason_code == "bot_peer_blocked":
                     return False
-                room.last_rate_notice_ts = now_n
+                # Quota checks and trace collection can overlap a global mute or a room edit.
+                current = await ready(time.time())
+                if current is None or (current.get("reply_policy") or {}).get("rate_limit_notice") != notice:
+                    return False
+                room.last_rate_notice_ts = time.time()
                 try:
                     sent_mid = await self.send(
                         chat_type,
@@ -1845,18 +1849,8 @@ class BotEngine:
                         if item["type"] == "sticker"
                         else {"action": "reply", "bubbles": planned_text_bubbles}
                     )
-                    # Final fresh policy/sequence gate with ZERO awaits before self.send()!
                     fresh_cfg = await ready(time.time(), continuing=i > 0, action=item_gate_action)
-                    if fresh_cfg is None:
-                        if sent_bubbles:
-                            self._safe_metric("sent", chat)
-                        _close_trace(
-                            "sent" if sent_bubbles else "preempted",
-                            partial=bool(sent_bubbles),
-                            reason="preempted_before_bubble",
-                        )
-                        return
-                    if not private and self.panel:
+                    if fresh_cfg is not None and not private and self.panel:
                         fresh_pol = dict(fresh_cfg.get("reply_policy") or policy)
                         ok_rate, rate_reason, rate_detail = await asyncio.to_thread(
                             self._check_hourly_limits,
@@ -1885,6 +1879,17 @@ class BotEngine:
                                 detail={"reason": rate_reason, "partial": bool(sent_bubbles), **rate_detail},
                             )
                             return
+                        # A mute may have committed while the hourly usage query ran.
+                        fresh_cfg = await ready(time.time(), continuing=i > 0, action=item_gate_action)
+                    if fresh_cfg is None:
+                        if sent_bubbles:
+                            self._safe_metric("sent", chat)
+                        _close_trace(
+                            "sent" if sent_bubbles else "preempted",
+                            partial=bool(sent_bubbles),
+                            reason="preempted_before_bubble",
+                        )
+                        return
                     if not direct:
                         cur_qh = (
                             fresh_cfg.get("quiet_hours", quiet_hours) if fresh_cfg else quiet_hours
@@ -1930,10 +1935,8 @@ class BotEngine:
                         self.non_interruptible_sends.add(cur_task)
 
                     try:
-                        mid = await asyncio.wait_for(
-                            self.send(chat_type, chat_id, outgoing, line, i),
-                            timeout=18.0,
-                        )
+                        async with asyncio.timeout(18.0):
+                            mid = await self.send(chat_type, chat_id, outgoing, line, i)
                         labels_map = (fresh_cfg or config or {}).get("labels") or {}
                         saved = (
                             sticker_text(outgoing["id"], labels_map)

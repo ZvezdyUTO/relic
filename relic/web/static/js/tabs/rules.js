@@ -181,17 +181,18 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
 
   function paintSafety() {
     const silent = s.safetyStale ? !s.bot.live_reply : !s.saved.live_reply;
+    rail.updateVoiceTitle();
     const control = $("replySafety");
     control.setAttribute("aria-checked", silent);
     control.disabled = !!s.safetyStale;
-    $("safetyLabel").textContent = silent ? "全部静默" : "按规则回复";
+    $("safetyLabel").textContent = silent ? "已开启" : "已解除";
     if (s.safetyStale) {
       $("releaseSafety").close();
       control.title = "其他页面修改了保险，请刷新后操作";
       return feedback("modeHint", control.title, "warn");
     }
-    control.title = silent ? "当前角色的群聊和私聊已静默，点击解除保险" : "点击立即暂停当前角色的群聊和私聊回复";
-    feedback("modeHint", !silent ? "全局保险已解除，按白名单和私聊设置回复。"
+    control.title = silent ? "已开启，群聊和私聊全部静默。点击解除保险" : "已解除。点击立即暂停当前角色的群聊和私聊回复";
+    feedback("modeHint", !silent ? "保险已解除。只有开启回复的群和已授权的私聊可以收到回复。"
       : s.state.dry_run_in_observe ? "全部静默。试跑模型决策并写入实时追踪。"
       : "全部静默。只记录授权会话，不执行回复推理。", silent ? "good" : "");
   }
@@ -207,7 +208,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
 
   async function setSafety(silent) {
     if (await persist(state => { state.live_reply = !silent; }, true)) {
-      toast(silent ? "全局保险已开启，当前角色全部静默" : "全局保险已解除，按已保存的规则回复");
+      toast(silent ? "全局保险已开启，当前角色全部静默" : "全局保险已解除，仅在已授权的会话中回复");
     }
   }
 
@@ -216,7 +217,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     const privateScope = s.saved.private_chat.enabled ? "私聊将按已保存的权限回复。"
       : s.bot.owner ? "仍允许管理员私聊。" : "私聊未开启。";
     $("releaseInfo").textContent = "「" + s.bot.name + "」将允许在已启用的 " + s.saved.enabled_groups.length
-      + " 个群按规则回复。" + privateScope + (s.dirty ? "未保存的更改不会一起生效。" : "");
+      + " 个群回复。未开启的群仍然禁止回复。" + privateScope + (s.dirty ? "未保存的更改不会一起生效。" : "");
     $("releaseSafety").showModal();
   };
   $("keepSilent").onclick = () => $("releaseSafety").close();

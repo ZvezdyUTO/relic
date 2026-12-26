@@ -245,6 +245,50 @@ class TestReplyPolicy(unittest.TestCase):
         self.assertEqual(high["multiplier"], 2.5)
         self.assertEqual(high["effective_interval"], 450)
 
+    def test_global_safety_during_hourly_check_blocks_notice_and_unsent_bubbles(self) -> None:
+        async def scenario(stop_at: str) -> None:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                panel = CharacterPanel(root / "panel")
+                panel.apply_import_atomic("seed", "txt", [("问", "原话一", "A", 1), ("问", "原话二", "A", 2)])
+                rev, st = panel.state()
+                st.update(live_reply=True, enabled_groups=["88888"], dry_run_in_observe=True)
+                st["reply_policy"].update(bubble_range=[2, 2], bubble_delay_range=[0, 0], rate_limit_notice="歇会儿")
+                st["group_policies"] = {"88888": {"direct_reply_prob": 1.0}}
+                rev = panel.save(rev, st)
+                store = ChatStateRepo(root / "state.db")
+                sender = _RecordingSender()
+                bot = BotEngine(store, _FakeEngine([["原话一", "原话二"]]), sender, owner="99999", self_id="10001", name="测试角色", bot_id="b1")
+                bot.panel = panel
+                original = bot._check_hourly_limits
+
+                def check(chat: str, **kwargs: Any) -> tuple[bool, str, dict[str, Any]]:
+                    # Pre-inference checks omit continuing. Each outbound bubble supplies it explicitly.
+                    phase = "notice" if "continuing" not in kwargs else "second" if kwargs["continuing"] else "first"
+                    if phase == stop_at:
+                        st["live_reply"] = False
+                        panel.save(rev, st)
+                        if phase == "notice":
+                            return False, "hourly_chat_turns", {"chat_turns": 1, "limit": 1}
+                    return original(chat, **kwargs)
+
+                try:
+                    with patch.object(bot, "_check_hourly_limits", check), patch("relic.runtime.bot_engine.DIRECT_DELAY", 0):
+                        bot.receive(IncomingEvent(
+                            platform="onebot_v11", self_id="10001", chat_type="group", chat_id="88888",
+                            chat_key="88888", message_id="at", sender_id="77777", sender_name="群友",
+                            text="测试角色 在吗", mentioned_bot=True,
+                        ))
+                        await asyncio.gather(*bot.jobs)
+                    self.assertFalse(panel.state()[1]["live_reply"])
+                    self.assertEqual([item[2] for item in sender.sent], ["原话一"] if stop_at == "second" else [])
+                finally:
+                    store.close()
+
+        for phase in ("notice", "first", "second"):
+            with self.subTest(phase=phase):
+                asyncio.run(scenario(phase))
+
     def test_direct_reply_prob_and_hourly_limits_in_bot_engine(self) -> None:
         async def _run() -> None:
             with tempfile.TemporaryDirectory() as td:

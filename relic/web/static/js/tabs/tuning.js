@@ -113,11 +113,11 @@ export function initTuning(s, { changed, savePolicy }) {
     feedback.classList.toggle("tc-error", invalid);
     feedback.classList.toggle("tc-done", !!message && !invalid);
     if (message) {
-      feedback.textContent = message;
+      feedback.textContent = !s.saved.live_reply ? message + " · 保险已开启，全部静默" : message;
     } else if (s.safetyStale) {
       feedback.textContent = "其他页面修改了全局保险，请刷新后继续操作。";
     } else if (!s.saved.live_reply) {
-      feedback.replaceChildren(icon("shield"), "全局保险已开启，所有群暂停回复。各群开关仍可调整。");
+      feedback.replaceChildren(icon("shield"), "保险已开启，所有群和私聊均不回复。群开关和参数在解除后生效。");
     } else if (room) {
       feedback.replaceChildren(node("span", "开启回复", "tc-allow"), node("span", "禁止回复", "tc-block"));
       const custom = Object.keys(own()).length;

@@ -71,6 +71,12 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
     updateArrows();
   }
 
+  function updateVoiceTitle() {
+    const live = s.safetyStale ? s.bot.live_reply : s.saved.live_reply;
+    voice.title = (live ? "" : "保险已开启，当前不会回复。")
+      + (enabled.has(selectedRoom) ? "点击禁止本群回复" : "点击允许本群回复");
+  }
+
   function selectRoom(id) {
     if (id !== "" && !items.has(id)) id = order[0] || "";
     const previous = selectedRoom;
@@ -87,7 +93,7 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
       current.tab.setAttribute("aria-current", "true");
       voice.setAttribute("aria-checked", on);
       voice.setAttribute("aria-label", roomName(id) + "的回复开关");
-      voice.title = on ? "回复已开启，点击禁止回复" : "回复已禁止，点击开启回复";
+      updateVoiceTitle();
       voice.replaceChildren(replyIcon(on));
       if (voice.parentNode !== current.unit) current.unit.append(voice);
     } else {
@@ -252,5 +258,5 @@ export function initRoomRail(s, { select, changeGroup, rememberRoom, initialRoom
     list.replaceChildren();
   }, { once: true });
 
-  return { paint, selectRoom, paintGroups, refreshMarkers, reveal, resetOrder, get selectedRoom() { return selectedRoom; } };
+  return { paint, selectRoom, paintGroups, refreshMarkers, updateVoiceTitle, reveal, resetOrder, get selectedRoom() { return selectedRoom; } };
 }

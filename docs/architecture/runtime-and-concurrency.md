@@ -27,7 +27,7 @@
 
 多气泡连发期间若角色被暂停或主动任务被取消，运行时通过两层门禁尽量避免「停机后继续发下一条」或「已发气泡丢记账」：
 
-1. **发前门禁**：进入发送循环前，在 `_reserve_lock` 下对最终文字与表情包重新复核库内原话、本群在途占坑与按群避重（碰撞时自动尝试同轮次剩余合法备选候选）；随后每条气泡（含文字与表情包混合连发）进入网络发送前都重新校验 `_epoch_ok()`、`stop_seq`、`direct_seq` 与表情包启用开关（主动任务在非续发状态 `not continuing` 下还校验 `generation`；续发气泡跳过 `generation` 复查；最终 `ready()` 之后仍会执行异步限流检查）。一旦门禁失败，尚未发出的后续气泡中止；若本轮已至少发出一条，Trace 在 `stages.delivery.partial_delivery` 中标记部分发送（顶层 `outcome` 仍可能为 `sent` 或 `error`）。
+1. **发前门禁**：进入发送循环前，在 `_reserve_lock` 下对最终文字与表情包重新复核库内原话、本群在途占坑与按群避重（碰撞时自动尝试同轮次剩余合法备选候选）；随后每条气泡（含文字与表情包混合连发）进入网络发送前都重新校验 `_epoch_ok()`、`stop_seq`、`direct_seq` 与表情包启用开关（主动任务在非续发状态 `not continuing` 下还校验 `generation`；续发气泡跳过 `generation` 复查）。群聊每条气泡在异步限流查询完成后再次读取全局保险与群开关。限流提示发送前也复查保险、授权和提示语。已交给平台的消息不能撤回。一旦门禁失败，尚未发出的后续气泡中止；若本轮已至少发出一条，Trace 在 `stages.delivery.partial_delivery` 中标记部分发送（顶层 `outcome` 仍可能为 `sent` 或 `error`）。
 2. **发中有限度保护**：主动任务在进入 `self.send(...)` 前从 `proactive_cancellable` 移出并登记到 `non_interruptible_sends`，使 `cancel_proactive()` 不直接取消正在网络飞行中的单条发送。但 `BotManager.stop_bot` 最多等待 `non_interruptible_sends` 3 秒（单条网络发送超时为 18 秒），超时后仍会取消剩余任务。
 3. **落盘事务边界**：`ChatStateRepo` 在同一 SQLite 事务内原子写入触发消息的 `answered` 标记与机器人发出的消息历史；`corpus_usage` 按群避重记录（单条文字与单张表情包各自独立记账）与 `rate_events` 限流账本分别独立写入，且部分异常会被捕获并继续，三者并非单一跨库事务。
 
