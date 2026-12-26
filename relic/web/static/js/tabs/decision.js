@@ -163,7 +163,8 @@ export function renderDecision(options) {
   pane.id = "decisionDetails";
   pane.setAttribute("aria-label", "节点详情");
   content.append(path, pane);
-  root.append(head, content, foot);
+  root.append(head, content);
+  if (foot) root.append(foot);
   const key = trace.trace_id || trace.id;
   if (!key || session.decisionView?.key !== key) {
     session.decisionView = { key, open: new Set(), top: 0, graphTop: 0 };
@@ -265,12 +266,6 @@ export function renderDecision(options) {
   const initial = byId(state.selected) || all.find(n => n.active) || (eventKind === "batch" && byId("batch")) ||
     all.find(n => n.error) || byId("verify") || byId("select") || byId("gate") || byId("batch") || all.at(-1);
   if (initial) inspect(initial);
-  const model = byId("select") || byId("gate");
-  if (model && trace.outcome === "silent") {
-    const link = button("查看模型判断", () => inspect(model, true), "dg-link");
-    link.append(arrow("M4 12h16m-6-6 6 6-6 6"));
-    foot.append(link);
-  }
   // A live worker is repainted on new progress. Preserve the reader's position
   // and any explicitly selected node, otherwise follow the current stage.
   pane.onscroll = () => { if (pane.isConnected) state.top = pane.scrollTop; };

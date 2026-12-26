@@ -139,10 +139,8 @@
 .dg .pp-replies { margin:0; gap:13px; font-size:13.5px; }
 .dg .pp-quote { padding:6px 10px; min-width:0; overflow-wrap:anywhere; }
 .dg .dg-batch-foot { gap:9px; }
-.dg-batch-foot>.flex>svg { width:17px; height:17px; color:var(--purple); }
 .dg-batch-foot strong { font-size:14px; }
 .dg-batch-foot>span { font-size:13px; color:var(--muted); }
-.dg-batch-foot .dg-link { margin:0 0 0 auto; }
 
 @container (max-width:629px) {
   .dg-body { grid-template-columns:49% 51%; }

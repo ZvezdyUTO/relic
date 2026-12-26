@@ -276,14 +276,8 @@ function result(trace, label) {
     corpus.title = "打开当前角色的语料库";
   }
   panel.append(heading);
-  const gate = select.tier === "proactive_gate" && Array.isArray(select.attempts) && select.attempts.find(a => a?.tier === "proactive_gate");
-  const reason = reasonLabel(delivery.error) || selectionFailure(select) ||
-    (gate?.status === "reject" ? "主动插话判断未通过" : reasonLabel(delivery.reason));
-  if (trace.outcome === "silent") {
-    panel.classList.add("dg-batch-foot");
-    heading.replaceChildren(symbol("trackMoon"), node("strong", label));
-    panel.append(node("span", reason || "本轮未发送消息"));
-  } else if (reason || !bubbles?.length) panel.append(node("small", reason || label, "pp-message"));
+  const reason = reasonLabel(delivery.error) || selectionFailure(select) || reasonLabel(delivery.reason);
+  if (reason || !bubbles?.length) panel.append(node("small", reason || label, "pp-message"));
   if (bubbles?.length) {
     const replies = node("div", null, "pp-replies flex wrap");
     for (const text of bubbles) {
@@ -349,9 +343,9 @@ export function renderProgress({ session, worker, trace, event, relatedBatch, on
     }
     const label = status(worker, trace, event)[0];
     let foot;
-    if (trace) foot = result(record, label);
+    if (trace && trace.outcome !== "silent") foot = result(record, label);
     else if (worker?.stage === "selecting") foot = liveOutput(stages.progress);
-    if (!foot) {
+    if (!foot && !trace) {
       foot = node("div", null, "pp-foot dg-batch-foot");
       foot.append(node("strong", label), node("span", worker ? join(worker.model, worker.detail) :
         reasonLabel(batch?.reason) || "仅有打包记录，未获取到完整推理"));
