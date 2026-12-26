@@ -95,10 +95,10 @@ details>summary+* { margin-top:14px; }
 .empty { text-align:center; color:var(--muted); padding:34px 12px; font-size:13px; }
 .empty strong { display:block; color:#d2ddeb; margin-bottom:4px; font-size:14px; }
 aside { position:fixed; inset:0 auto 0 0; width:var(--rail); background:var(--sidebar); border-right:1px solid var(--line); display:flex; flex-direction:column; z-index:6; }
-.brand { display:flex; gap:12px; align-items:center; padding:26px 22px; }
-.logo { width:41px; height:41px; color:var(--mint); }
-.brand b { font:700 26px/1.1 system-ui,sans-serif; letter-spacing:-1px; }
-.brand small { font-size:11px; letter-spacing:1.4px; margin-top:4px; }
+.brand { display:flex; align-items:center; gap:13px; padding:26px 22px 24px; }
+.logo { width:46px; height:46px; color:var(--mint); }
+.wordmark { width:109px; height:auto; flex-shrink:1; min-width:0; fill:var(--ink); }
+.wordmark-dot { fill:var(--mint); }
 .role-label { padding:10px 21px; }
 #roles { padding:0 12px; min-height:0; overflow:auto; }
 .role { position:relative; text-align:left; padding:14px 13px; width:100%; justify-content:flex-start; margin-bottom:6px; gap:11px; border:1px solid transparent; border-radius:11px; background:transparent; }
