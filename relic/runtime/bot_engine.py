@@ -586,8 +586,36 @@ class BotEngine:
             interval_sec=room.proactive_interval,
         )
 
-    def _arm_proactive(self, chat: str, room: RoomState, interval: int) -> None:
-        deadline = max(room.proactive_batch_start_ts, room.proactive_watermark_ts) + interval
+    def _proactive_block_reason(
+        self, chat: str, room: RoomState, cfg: dict[str, Any] | None, now: float, deadline: float
+    ) -> str:
+        quiet_hours = cfg.get("quiet_hours") if cfg else None
+        if not all(in_active_hours(datetime.fromtimestamp(t, TZ).hour, quiet_hours) for t in (now, deadline)):
+            return "entered_quiet_hours"
+        if not room.has_space_at(deadline):
+            return "proactive_burst_limit"
+        if self.panel:
+            policy = dict((cfg or {}).get("reply_policy") or default_reply_policy_dict())
+            ok_rate, rate_reason, _ = self._check_hourly_limits(
+                chat, direct=False, private=False, policy=policy, now=deadline, planned_bubbles=1
+            )
+            if not ok_rate:
+                return rate_reason
+        return ""
+
+    def _plan_proactive(
+        self, chat: str, room: RoomState, cfg: dict[str, Any] | None, now: float, interval: int
+    ) -> tuple[float, str]:
+        """Use one deadline for prediction and arming, withdrawing a blocked pending batch."""
+        batch_start = room.proactive_batch_start_ts if room.proactive_batch_count else now
+        deadline = max(batch_start, room.proactive_watermark_ts) + interval
+        reason = self._proactive_block_reason(chat, room, cfg, now, deadline)
+        if reason and room.proactive_batch_count:
+            self._clear_batch_pending(chat, room)
+            room.cancel_proactive(pending_only=True)
+        return deadline, reason
+
+    def _arm_proactive(self, chat: str, room: RoomState, interval: int, deadline: float) -> None:
         timer = room.proactive_timer_task
         room.proactive_interval = interval
         changed = abs(room.proactive_deadline - deadline) >= 0.5
@@ -616,22 +644,26 @@ class BotEngine:
         cfg: dict[str, Any] | None = None,
         pinned_mode: str = "live",
         corr_trace_id: str = "",
-    ) -> None:
+    ) -> str:
         if self._stopped or chat_type == "private":
-            return
+            return ""
         now = time.time()
         interval = self._suppression(chat, cfg or {}, now)["effective_interval"]
         if interval <= 0:
-            return
+            return ""
         if not room.proactive_batch_count and room.proactive_watermark_ts <= 0 and hasattr(
             self.store, "last_proactive_watermark"
         ):
             room.proactive_watermark_ts = self.store.last_proactive_watermark(chat)
+        deadline, reason = self._plan_proactive(chat, room, cfg, now, interval)
+        if reason:
+            return reason
         room.append_proactive_batch(mid, speaker, text, quote, now, pinned_mode)
         room.proactive_chat_id = chat_id
         room.proactive_chat_name = chat_name or room.proactive_chat_name
         room.proactive_trace_id = corr_trace_id
-        self._arm_proactive(chat, room, interval)
+        self._arm_proactive(chat, room, interval, deadline)
+        return ""
 
     def reschedule_proactive_rooms(self) -> None:
         for chat, room in self.rooms.items():
@@ -647,12 +679,20 @@ class BotEngine:
                 continue
             if not cfg.get("live_reply"):
                 room.proactive_pinned_mode = "observe_dry_run"
-            self._arm_proactive(chat, room, self._suppression(chat, cfg, time.time())["effective_interval"])
+            now = time.time()
+            interval = self._suppression(chat, cfg, now)["effective_interval"]
+            deadline, reason = self._plan_proactive(chat, room, cfg, now, interval)
+            if not reason:
+                self._arm_proactive(chat, room, interval, deadline)
 
     async def _advance_watermark(self, chat: str, room: RoomState, stamp: float, dry_run: bool) -> None:
         room.proactive_watermark_ts = max(stamp, room.proactive_watermark_ts)
         if room.proactive_batch_count:
-            self._arm_proactive(chat, room, room.proactive_interval)
+            cfg = self.panel.snapshot(chat) if self.panel else None
+            interval = room.proactive_interval
+            deadline, reason = self._plan_proactive(chat, room, cfg, stamp, interval)
+            if not reason:
+                self._arm_proactive(chat, room, interval, deadline)
         if not dry_run and hasattr(self.store, "record_proactive_watermark"):
             try:
                 await asyncio.to_thread(self.store.record_proactive_watermark, chat, stamp)
@@ -992,7 +1032,7 @@ class BotEngine:
             )
             return True
 
-        self._schedule_proactive(
+        block_reason = self._schedule_proactive(
             chat_type,
             raw_chat_id,
             chat,
@@ -1013,6 +1053,9 @@ class BotEngine:
             message_id=mid,
             trace_id=corr_trace_id,
             detail={
+                "disposition": "stored_proactive_blocked", "reason": block_reason,
+                "mode": pinned_mode, "direct": False,
+            } if block_reason else {
                 "disposition": "batched_proactive", "mode": pinned_mode, "direct": False,
                 "batch_count": room.proactive_batch_count, "trigger_at": room.proactive_deadline,
             },

@@ -17,6 +17,7 @@ from relic.domain.events import IncomingEvent
 from relic.observability.bus import BotLiveBus
 from relic.pipeline.decision.coordinator import CharacterEngine
 from relic.runtime.bot_engine import BotEngine
+from relic.runtime.room_state import MAX_PER_KIND, WINDOW_SECONDS
 from relic.storage.chat_state_repo import TZ, ChatStateRepo
 from relic.storage.panel import CharacterPanel
 from tests.helpers import fake_text_resp
@@ -111,6 +112,209 @@ class TestProactiveBatching(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.room.proactive_batch_count, 0)
         self.assertEqual(self.room.proactive_batch_items, [])
         self.assertIsNone(self.room.through)
+
+    def assert_stored_blocked(self, mid: str, reason: str) -> None:
+        self.assertEqual(self.store.parent(GROUP, mid), (mid, "群友", f"消息{mid}"))
+        self.assert_empty_batch()
+        self.assertIsNone(self.room.proactive_pending_seq)
+        self.assertEqual(self.bus.runtime_state()["pending_rooms"], [])
+        received = self.obs.list_events(kind="received")[0]
+        self.assertEqual(received["message_id"], mid)
+        self.assertEqual(received["detail"], {
+            "disposition": "stored_proactive_blocked", "reason": reason, "mode": "live", "direct": False,
+        })
+        self.assertEqual(self.obs.list_events(kind="batch"), [])
+        self.assertEqual(self.obs.list_events(kind="skip"), [])
+        self.assertNotIn("skip_rate_limit", self.obs.get_metrics_summary()["by_chat"][GROUP])
+        self.complete.assert_not_awaited()
+
+    async def test_hourly_limits_only_store_context(self) -> None:
+        limits = ("hourly_proactive_turns", "hourly_chat_turns", "hourly_global_turns", "hourly_chat_bubbles")
+        self.store.record_rate_event(GROUP, "proactive_turn", ts=self.start)
+        self.store.record_rate_event(OTHER, "direct_turn", ts=self.start)
+        self.store.record_rate_event(GROUP, "bubble", ts=self.start)
+        for reason in limits:
+            with self.subTest(reason=reason):
+                rev, st = self.panel.state()
+                st["reply_policy"].update(dict.fromkeys(limits, 0))
+                st["reply_policy"][reason] = 2 if reason == "hourly_global_turns" else 1
+                self.panel.save(rev, st)
+                self.receive(reason)
+                self.assert_stored_blocked(reason, reason)
+
+    async def test_quiet_at_arrival_or_deadline_only_stores_context(self) -> None:
+        rev, st = self.panel.state()
+        st["quiet_hours"] = [9, 23]
+        self.panel.save(rev, st)
+        for hour in (8, 22):
+            with self.subTest(hour=hour):
+                self.clock.time.return_value = datetime(2025, 1, 1, hour, 59, 30, tzinfo=TZ).timestamp()
+                self.receive(str(hour))
+                self.assert_stored_blocked(str(hour), "entered_quiet_hours")
+
+    async def test_burst_forecast_preserves_live_window_and_allows_expiry_at_deadline(self) -> None:
+        sent = [self.start + 61 - WINDOW_SECONDS] * MAX_PER_KIND
+        self.room.proactive_sent = sent.copy()
+        self.receive("full")
+        self.assert_stored_blocked("full", "proactive_burst_limit")
+        self.clock.time.return_value += 1
+        self.receive("ready")
+        await self.timer(self.start + 61)
+        self.assertEqual(self.room.proactive_sent, sent)
+        self.assertFalse(self.room.has_space(self.start + 1))
+
+    async def test_hourly_expiry_by_deadline_allows_batch_with_stored_context(self) -> None:
+        rev, st = self.panel.state()
+        st["reply_policy"]["hourly_chat_turns"] = 1
+        self.panel.save(rev, st)
+        self.store.record_rate_event(GROUP, "direct_turn", ts=self.start + 61 - 3600)
+        self.receive("full")
+        self.assert_stored_blocked("full", "hourly_chat_turns")
+        self.clock.time.return_value += 1
+        self.assertEqual(self.store.hourly_usage(GROUP, self.start + 1)["chat_turns"], 1)
+        self.receive("ready")
+        timer = await self.timer(self.start + 61)
+        pending, = self.bus.runtime_state()["pending_rooms"]
+        self.assertEqual(pending["trigger_at"], self.start + 61)
+        received = self.obs.list_events(kind="received")[0]
+        self.assertEqual(received["detail"]["disposition"], "batched_proactive")
+        self.assertEqual(received["detail"]["trigger_at"], self.start + 61)
+        self.assertEqual(received["detail"]["batch_count"], 1)
+        with patch.object(self.bot.engine, "decide_full_corpus", wraps=self.bot.engine.decide_full_corpus) as decide:
+            await self.fire(timer)
+        args, kwargs = decide.await_args
+        rows = args[0] if args else kwargs["rows"]
+        self.assertEqual([mid for mid, _, _ in rows], ["full", "ready"])
+        event, = self.obs.list_events(kind="batch")
+        self.assertEqual(event["detail"]["message_ids"], ["ready"])
+        self.complete.assert_awaited_once()
+
+    async def test_new_message_after_quiet_hours_uses_stored_context(self) -> None:
+        rev, st = self.panel.state()
+        st["quiet_hours"] = [9, 23]
+        self.panel.save(rev, st)
+        now = datetime(2025, 1, 1, 8, 59, tzinfo=TZ).timestamp()
+        self.clock.time.return_value = now
+        self.receive("quiet")
+        self.assert_stored_blocked("quiet", "entered_quiet_hours")
+        self.clock.time.return_value += 60
+        self.receive("active")
+        await self.fire(await self.timer(now + 120))
+        self.complete.assert_awaited_once()
+        event, = self.obs.list_events(kind="batch")
+        detail = event["detail"]
+        self.assertEqual(detail["message_ids"], ["active"])
+        self.assertEqual((detail["context_count"], detail["context_batch_count"]), (2, 1))
+
+    async def test_new_arrival_rechecks_global_limit_at_original_deadline(self) -> None:
+        rev, st = self.panel.state()
+        st["reply_policy"]["hourly_global_turns"] = 2
+        self.panel.save(rev, st)
+        # This turn expires between the original deadline (+60) and a fresh timer (+70).
+        self.store.record_rate_event(GROUP, "direct_turn", ts=self.start + 65 - 3600)
+        self.receive("one")
+        task, _ = await self.timer(self.start + 60)
+        self.store.record_rate_event(OTHER, "direct_turn", ts=self.start + 1)
+        self.clock.time.return_value += 10
+        self.receive("two")
+        self.assert_stored_blocked("two", "hourly_global_turns")
+        await asyncio.wait_for(task, timeout=2)
+
+    async def test_rechecking_next_batch_does_not_cancel_current_selection(self) -> None:
+        now = datetime(2025, 1, 1, 22, 58, tzinfo=TZ).timestamp()
+        self.clock.time.return_value = now
+        selecting = asyncio.Event()
+        release_model = asyncio.Event()
+
+        async def complete(*, model, **kwargs):
+            if model == "gate":
+                return fake_text_resp("是")
+            selecting.set()
+            await release_model.wait()
+            return fake_text_resp("1: 原话一")
+
+        self.complete.side_effect = complete
+        self.receive("current")
+        task, release = await self.timer(now + 60)
+        self.clock.time.return_value += 60
+        release.set()
+        await asyncio.wait_for(selecting.wait(), timeout=2)
+        self.receive("next")
+        await self.timer(now + 120)
+        rev, st = self.panel.state()
+        st["quiet_hours"] = [9, 23]
+        self.panel.save(rev, st)
+        self.bot.reschedule_proactive_rooms()
+        self.assert_empty_batch()
+        self.assertEqual(self.bus.runtime_state()["pending_rooms"], [])
+        release_model.set()
+        await asyncio.wait_for(task, timeout=2)
+        self.send.assert_awaited_once()
+        self.assertTrue(self.store.answered(GROUP, "current"))
+        self.assertFalse(self.store.answered(GROUP, "next"))
+
+    async def test_send_filling_hourly_quota_clears_next_batch_on_watermark_advance(self) -> None:
+        rev, st = self.panel.state()
+        st["reply_policy"]["hourly_proactive_turns"] = 1
+        self.panel.save(rev, st)
+        self.complete.side_effect = [fake_text_resp("是"), fake_text_resp("1: 原话一")]
+        sending = asyncio.Event()
+        release_send = asyncio.Event()
+
+        async def send(*args):
+            sending.set()
+            await release_send.wait()
+            return "sent"
+
+        self.send.side_effect = send
+        self.receive("current")
+        task, release = await self.timer(self.start + 60)
+        self.clock.time.return_value += 60
+        release.set()
+        await asyncio.wait_for(sending.wait(), timeout=2)
+        self.receive("next")
+        await self.timer(self.start + 120)
+        self.clock.time.return_value += 5
+        release_send.set()
+        await asyncio.wait_for(task, timeout=2)
+        self.assert_empty_batch()
+        self.assertEqual(self.bus.runtime_state()["pending_rooms"], [])
+        self.assertEqual(self.store.last_proactive_watermark(GROUP), self.start + 65)
+        self.assertTrue(self.store.answered(GROUP, "current"))
+        self.assertFalse(self.store.answered(GROUP, "next"))
+        event, = self.obs.list_events(kind="batch")
+        self.assertEqual(event["detail"]["message_ids"], ["current"])
+        self.assertEqual(self.obs.list_events(kind="skip"), [])
+
+    async def test_blocked_proactive_does_not_prevent_exempt_direct(self) -> None:
+        rev, st = self.panel.state()
+        st["reply_policy"].update(hourly_chat_turns=1, hourly_direct_exempt=True)
+        self.panel.save(rev, st)
+        self.store.record_rate_event(GROUP, "direct_turn", ts=self.start)
+        self.receive("plain")
+        self.assert_stored_blocked("plain", "hourly_chat_turns")
+        self.complete.return_value = fake_text_resp("1: 原话一")
+        await self.mention("direct")
+        self.send.assert_awaited_once()
+        event, = self.obs.list_events(kind="batch")
+        self.assertEqual(event["detail"]["trigger"], "direct")
+        self.assertEqual(event["detail"]["message_ids"], ["direct"])
+
+    async def test_resolved_non_bot_quote_obeys_preflight(self) -> None:
+        rev, st = self.panel.state()
+        st["reply_policy"]["hourly_chat_turns"] = 1
+        self.panel.save(rev, st)
+        self.store.record_rate_event(GROUP, "direct_turn", ts=self.start)
+        parent = {"mid": "old", "uid": "12345", "speaker": "群友", "text": "旧消息"}
+        with patch.object(self.bot, "_resolve_unknown_parent", return_value=parent) as resolve:
+            self.receive("reply", reply_to="old")
+            await asyncio.wait_for(asyncio.gather(*self.bot.jobs), timeout=2)
+        resolve.assert_awaited_once()
+        self.assert_empty_batch()
+        self.assertEqual(self.bus.runtime_state()["pending_rooms"], [])
+        received, = self.obs.list_events(kind="received")
+        self.assertEqual(received["detail"]["disposition"], "resolving_quote")
+        self.complete.assert_not_awaited()
 
     async def test_first_message_anchors_single_timer_and_one_gate_for_the_whole_batch(self) -> None:
         self.receive("0")
@@ -381,15 +585,20 @@ class TestProactiveBatching(unittest.IsolatedAsyncioTestCase):
         self.send.assert_not_awaited()
 
     async def test_skipped_batch_distinguishes_inactive_hours_and_burst_cap(self) -> None:
+        self.receive("one")
+        timer = await self.timer(self.start + 60)
         hour = datetime.fromtimestamp(self.start + 60, TZ).hour
         rev, st = self.panel.state()
         st["quiet_hours"] = [(hour + 1) % 24, (hour + 2) % 24]
         self.panel.save(rev, st)
-        self.receive("one")
-        await self.fire(await self.timer(self.start + 60))
+        await self.fire(timer)
+        rev, st = self.panel.state()
+        st["quiet_hours"] = [0, 0]
+        self.panel.save(rev, st)
         self.receive("two")
-        with patch.object(type(self.room), "has_space", return_value=False):
-            await self.fire(await self.timer(self.start + 120))
+        timer = await self.timer(self.start + 120)
+        self.room.proactive_sent = [self.start + 61] * MAX_PER_KIND
+        await self.fire(timer)
         events = self.obs.list_events(kind="batch")
         self.assertEqual([e["detail"]["reason"] for e in events],
                          ["proactive_burst_limit", "entered_quiet_hours"])
@@ -401,9 +610,10 @@ class TestProactiveBatching(unittest.IsolatedAsyncioTestCase):
         st.update(live_reply=False, dry_run_in_observe=True)
         st["reply_policy"]["hourly_chat_turns"] = 1
         self.panel.save(rev, st)
-        self.store.record_rate_event(GROUP, "direct_turn", ts=self.start)
         self.receive("one")
-        await self.fire(await self.timer(self.start + 60))
+        timer = await self.timer(self.start + 60)
+        self.store.record_rate_event(GROUP, "direct_turn", ts=self.start + 1)
+        await self.fire(timer)
         event, = self.obs.list_events(kind="batch")
         skip, = self.obs.list_events(kind="skip")
         trace, = self.obs.list_traces(include_stages=True)

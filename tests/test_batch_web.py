@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from relic.domain.events import IncomingEvent
 from relic.domain.pipeline import CriticReport, DraftDecision
+from relic.storage.chat_state_repo import TZ
 from relic.storage.registry_repo import RegistryRepo
 from relic.web.app_factory import create_app
 from tests.helpers import MUT_HEADERS, ORIGIN
@@ -33,7 +35,7 @@ class TestBatchWeb(unittest.TestCase):
                 room = bot.rooms[chat]
                 state = client.get(base + "/state").json()
                 settings = state["state"]
-                settings.update(enabled_groups=[chat], live_reply=False, dry_run_in_observe=True)
+                settings.update(enabled_groups=[chat], live_reply=False, dry_run_in_observe=True, quiet_hours=[0, 0])
 
                 def save(interval, status=200):
                     settings["proactive_interval"] = interval
@@ -107,3 +109,23 @@ class TestBatchWeb(unittest.TestCase):
                         self.assertIsNone(room.proactive_timer_task)
                         self.assertEqual(room.proactive_batch_count, 0)
                         settings[key] = on
+
+                for rule in ("hourly_chat_turns", "quiet_hours"):
+                    with self.subTest(rule=rule):
+                        settings["reply_policy"]["hourly_chat_turns"] = 2
+                        save(90)
+                        client.portal.call(receive, rule)
+                        current, = pending()
+                        if rule == "hourly_chat_turns":
+                            bot.store.record_rate_event(chat, "direct_turn", ts=room.proactive_batch_start_ts)
+                            settings["reply_policy"]["hourly_chat_turns"] = 1
+                        else:
+                            hour = datetime.fromtimestamp(current["trigger_at"], TZ).hour
+                            settings["quiet_hours"] = [(hour + 1) % 24, (hour + 2) % 24]
+                        save(90)
+                        self.assertEqual(pending(), [])
+                        self.assertIsNone(room.proactive_timer_task)
+                        self.assertEqual(room.proactive_batch_count, 0)
+                        self.assertIsNotNone(bot.store.parent(chat, rule))
+                self.assertEqual(len(client.get(base + "/events?kind=batch").json()["events"]), 1)
+                self.assertEqual(client.get(base + "/events?kind=skip").json()["events"], [])

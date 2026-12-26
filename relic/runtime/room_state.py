@@ -99,11 +99,16 @@ class RoomState:
                 task.cancel()
         self.proactive_cancellable.clear()
 
-    def cancel_proactive(self) -> None:
-        """Stop pending and interruptible work, never mid-send bookkeeping."""
+    def cancel_proactive(self, *, pending_only: bool = False) -> None:
+        """Cancel the timer and, unless pending_only, interruptible work from earlier batches."""
         self.generation += 1
         self.clear_proactive_batch()
-        self.cancel_running_proactive()
+        if not pending_only:
+            self.cancel_running_proactive()
+
+    def has_space_at(self, at: float, count: int = 1) -> bool:
+        """Forecast capacity without expiring entries still needed by an in-flight turn."""
+        return sum(1 for t in self.proactive_sent if t > at - WINDOW_SECONDS) + count <= MAX_PER_KIND
 
     def has_space(self, now: float, count: int = 1) -> bool:
         self.proactive_sent[:] = [t for t in self.proactive_sent if t > now - WINDOW_SECONDS]
