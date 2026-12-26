@@ -41,7 +41,7 @@
 
 路由按领域拆分在 `relic/web/routers/`，统一由 `relic/web/app_factory.py` 装配并经 `relic/web/security.py` 拦截：
 
-- **角色在线状态**：角色概览与详情的 `connected` 表示传输连接状态，`online` 用于展示角色是否在线。OneBot 每次建连或重连后，只有通过账号校验且当前账号最近一次有效心跳明确给出 `status.online=true` 才显示在线。等待心跳时按离线展示，其他平台沿用连接状态。连接断开时角色一律显示离线。
+- **角色在线状态**：角色概览与详情的 `connected` 表示传输连接状态，`online` 用于展示角色是否在线。OneBot 每次建连或重连后，在通过账号校验的同一 WebSocket 上调用一次 `get_status` 获取初始状态。当前账号的有效心跳 `status.online` 优先于初始查询，旧连接的结果无效。只有明确的布尔值 `true` 才显示在线，状态未知时按离线展示，其他平台沿用连接状态。连接断开时角色一律显示离线。
 - **事件分页**：`GET /api/bots/{bot_id}/events` 按事件 ID 降序返回 `events`。不传 `before_id` 时从最新匹配事件开始。查询更早的记录时，保留原筛选条件并传入上一页最后一条已展示事件的 ID（正的 64 位有符号整数），只返回 ID 严格小于该值的事件。
 - **统一安全头**：正常响应与经 `HTTPException` 处理器返回的错误响应携带 `Cache-Control: no-store`、`Content-Security-Policy`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`（未捕获的 500 异常绕过该中间件注入）。
 - **CSRF 与鉴权门禁**：所有请求校验 `Host == expected_host`；除 Webhook 入站端点外，所有 `POST`/`PUT`/`DELETE` 要求 `X-Relic: 1` 且若带 `Origin` 则须严格等于服务 origin；启用 `RELIC_ADMIN_TOKEN` 后所有 `/api/` 端点要求 `X-Admin-Token`（恒定时间比较）。

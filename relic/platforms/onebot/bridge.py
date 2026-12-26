@@ -65,6 +65,19 @@ class OneBotBridge:
     def connected(self) -> bool:
         return self._ws is not None
 
+    async def initial_online(self) -> bool | None:
+        # Only the verified socket can attest to its account. Never fall back to HTTP here.
+        ws = self._ws
+        if ws is None or ws not in self._conn_pending:
+            return None
+        try:
+            result = await self._call_on_ws(ws, self._conn_pending[ws], "get_status", timeout=3.0)
+        except Exception as exc:
+            log.debug("initial OneBot status unavailable: %s", type(exc).__name__)
+            return None
+        online = result.get("online") if isinstance(result, dict) else None
+        return online if self._ws is ws and isinstance(online, bool) else None
+
     def _set_status(self, text: str) -> None:
         if self.on_status:
             try:

@@ -13,7 +13,7 @@ from relic.domain.settings import GENERIC_USER_ID_RE
 from relic.observability.bus import ModelMonitorBus, ObservabilityHub
 from relic.observability.logger import get_logger
 from relic.pipeline.decision.coordinator import CharacterEngine
-from relic.platforms.onebot.webui import NapCatWebUIClient
+from relic.platforms.onebot import NapCatWebUIClient, OneBotBridge
 from relic.platforms.registry import PlatformRegistry, DEFAULT_PLATFORM_REGISTRY
 from relic.providers.acp_pool import AcpHarnessPool
 from relic.providers.media import VisionRecognizer
@@ -252,6 +252,12 @@ class BotManager:
             bot_obj = holder.get("bot")
             if bot_obj and epoch_ok():
                 bot_obj.schedule_history_backfill(reason="connected")
+                rt = self.runtimes.get(bot_id)
+                if rt and isinstance(rt.bridge, OneBotBridge) and rt.account_online is None:
+                    online = await rt.bridge.initial_online()
+                    # A heartbeat received during the probe takes precedence.
+                    if epoch_ok() and rt.account_online is None:
+                        rt.account_online = online
 
         def on_raw_event(ev: dict[str, Any]) -> None:
             bot_obj = holder.get("bot")

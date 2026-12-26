@@ -137,7 +137,29 @@ class TestPlatformsMulti(unittest.IsolatedAsyncioTestCase):
             rpc.return_value = response
             self.assertEqual(await sender.fetch_group_history("11111"), [])
 
-    async def test_qq_presence_uses_only_verified_account_heartbeat(self) -> None:
+    async def test_initial_presence_is_scoped_to_the_verified_socket(self) -> None:
+        bridge = OneBotBridge("ws://127.0.0.1:9", http_url="http://127.0.0.1:9")
+        ws = bridge._ws = object()
+        bridge._conn_pending[ws] = {}
+        with patch.object(bridge, "_call_on_ws", new_callable=AsyncMock) as rpc:
+            rpc.return_value = {"online": True}
+            self.assertIs(await bridge.initial_online(), True)
+            rpc.assert_awaited_once_with(ws, {}, "get_status", timeout=3.0)
+            rpc.return_value = {"online": False}
+            self.assertIs(await bridge.initial_online(), False)
+            rpc.return_value = {"online": "false"}
+            self.assertIsNone(await bridge.initial_online())
+            rpc.side_effect = TimeoutError()
+            self.assertIsNone(await bridge.initial_online())
+
+            async def replaced(*args, **kwargs):
+                bridge._ws = object()
+                return {"online": True}
+
+            rpc.side_effect = replaced
+            self.assertIsNone(await bridge.initial_online())
+
+    async def test_qq_presence_uses_verified_status_then_account_heartbeat(self) -> None:
         async def idle(_bridge):
             await asyncio.Event().wait()
 
@@ -152,7 +174,20 @@ class TestPlatformsMulti(unittest.IsolatedAsyncioTestCase):
                 bridge._ws = SimpleNamespace(close=AsyncMock())
                 self.assertEqual(mgr.runtime_summary("qq"), {"connected": True, "online": False})
                 heartbeat = {"post_type": "meta_event", "meta_event_type": "heartbeat", "self_id": 12345}
-                bridge.on_event({**heartbeat, "status": {"online": False}})
+                assert bridge.on_connected
+                with patch.object(bridge, "initial_online", AsyncMock(return_value=True)), patch.object(
+                    mgr.runtimes["qq"].sender, "get_group_list", AsyncMock(return_value=[])
+                ):
+                    await bridge.on_connected()
+                    self.assertTrue(mgr.runtime_summary("qq")["online"])
+                    self.assertTrue(await bridge.verify_connection(AsyncMock(return_value={"user_id": 12345})))
+
+                    async def heartbeat_during_probe():
+                        bridge.on_event({**heartbeat, "status": {"online": False}})
+                        return True
+
+                    bridge.initial_online.side_effect = heartbeat_during_probe
+                    await bridge.on_connected()
                 self.assertEqual(mgr.runtime_summary("qq"), {"connected": True, "online": False})
                 bridge.on_event({**heartbeat, "self_id": 67890, "status": {"online": True}})
                 bridge.on_event({**heartbeat, "status": {"online": "false"}})
