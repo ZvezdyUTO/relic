@@ -1291,6 +1291,76 @@ class BotEngine:
                     )
                     return
 
+            # 2.5. Bot-peer anti-loop rate-limit (applies to BOTH direct @ and proactive turns; never exempt!)
+            is_bot_peer_turn = False
+            if not private and config and config.get("bot_peer_accounts"):
+                bp_accounts = config.get("bot_peer_accounts") or ()
+                trig_uid_early = ""
+                if target and hasattr(self.store, "message_uid"):
+                    trig_uid_early = await asyncio.to_thread(self.store.message_uid, chat, str(target))
+                if not trig_uid_early:
+                    rows_chk = await asyncio.to_thread(self.store.recent, chat, target, group=True, limit=1)
+                    if rows_chk and hasattr(self.store, "message_uid"):
+                        trig_uid_early = await asyncio.to_thread(self.store.message_uid, chat, rows_chk[-1][0])
+                if trig_uid_early and str(trig_uid_early) in bp_accounts:
+                    is_bot_peer_turn = True
+                    bp_limit = int(config.get("bot_peer_hourly_limit", 3))
+                    bp_cd = int(config.get("bot_peer_cooldown_sec", 300))
+                    bp_reason = ""
+                    bp_msg = ""
+                    bp_detail: dict[str, Any] = {
+                        "peer_uid": str(trig_uid_early),
+                        "hourly_limit": bp_limit,
+                        "cooldown_sec": bp_cd,
+                    }
+                    if bp_limit <= 0:
+                        bp_reason = "bot_peer_blocked"
+                        bp_msg = f"触发者 {trig_uid_early} 为已标注机器人账号，已禁止回复"
+                    elif hasattr(self.store, "bot_peer_usage"):
+                        bp_used, bp_last = await asyncio.to_thread(self.store.bot_peer_usage, chat, now)
+                        bp_detail["hourly_used"] = bp_used
+                        if bp_used >= bp_limit:
+                            bp_reason = "bot_peer_hourly_limit"
+                            bp_msg = f"本群近 1 小时回复机器人账号已达上限（{bp_used}/{bp_limit}）"
+                        elif bp_cd > 0 and bp_last > 0 and (now - bp_last) < bp_cd:
+                            rem_s = max(1, int(bp_cd - (now - bp_last)))
+                            bp_detail["remaining_sec"] = rem_s
+                            bp_reason = "bot_peer_cooldown"
+                            bp_msg = f"机器人防互刷冷却中（还剩 {rem_s} 秒）"
+                    if bp_reason:
+                        self._safe_metric("skip_rate_limit", chat)
+                        if direct or is_dry_run:
+                            rows_preview = await asyncio.to_thread(
+                                self.store.recent, chat, target, group=True, limit=1
+                            )
+                            trig_sp = rows_preview[-1][1] if rows_preview else ""
+                            trig_txt = rows_preview[-1][2] if rows_preview else ""
+                            trig_mid = rows_preview[-1][0] if rows_preview else str(target or "")
+                            tracer = TurnTraceBuilder(
+                                trace_id=corr_trace_id,
+                                bot_id=self.bot_id,
+                                platform=self.platform,
+                                chat_key=chat,
+                                chat_name=self._chat_display_name(chat),
+                                mode=pinned_mode,
+                                direct=direct,
+                                trigger_mid=trig_mid,
+                                trigger_uid=str(trig_uid_early),
+                                trigger_speaker=trig_sp,
+                                trigger_text=trig_txt,
+                                bus=self.bus,
+                            )
+                            tracer.record_policy({**policy_trace, "decision": bp_reason, "bot_peer": bp_detail})
+                            _close_trace("skipped", reason=bp_reason)
+                        self._safe_log_event(
+                            "skip",
+                            bp_msg,
+                            chat_key=chat,
+                            trace_id=tracer.trace_id if tracer else "",
+                            detail={"reason": bp_reason, **bp_detail},
+                        )
+                        return
+
             options: set[str] | None = None
             if not direct:
                 if not room.has_space(now):
@@ -1776,6 +1846,8 @@ class BotEngine:
                                     "direct_turn" if direct else "proactive_turn",
                                     ts=room.last_sent,
                                 )
+                                if is_bot_peer_turn:
+                                    self._record_rate_event(chat, "bot_peer_reply", ts=room.last_sent)
                             self._record_rate_event(chat, "bubble", count=1, ts=room.last_sent)
                         sent_bubbles.append(saved)
                         sent_mids.append(str(mid))

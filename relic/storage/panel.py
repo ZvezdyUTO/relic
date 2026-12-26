@@ -389,6 +389,7 @@ class CharacterPanel:
                 )
                 ac = data["auto_collect"]
                 pc = data.get("private_chat") or {}
+                bp = data.get("bot_peers") or {}
                 mem_text = self.persona.get_profile().format_prompt_block()
                 cached = (
                     (int(rev), mem_ts),
@@ -405,6 +406,9 @@ class CharacterPanel:
                     frozenset(ac.get("targets") or ()),
                     bool(pc.get("enabled", False)),
                     frozenset(pc.get("whitelist") or ()),
+                    frozenset(bp.get("accounts") or ()),
+                    int(bp.get("hourly_limit", 3)),
+                    int(bp.get("cooldown_sec", 300)),
                     mem_text,
                     dict(data.get("reply_policy") or {}),
                     dict(data.get("group_policies") or {}),
@@ -426,6 +430,9 @@ class CharacterPanel:
             auto_collect_targets,
             private_chat_enabled,
             private_chat_whitelist,
+            bot_peer_accounts,
+            bot_peer_hourly_limit,
+            bot_peer_cooldown_sec,
             persona_memory,
             base_reply_policy,
             group_policies,
@@ -457,6 +464,9 @@ class CharacterPanel:
             auto_collect_targets=auto_collect_targets,
             private_chat_enabled=private_chat_enabled,
             private_chat_whitelist=private_chat_whitelist,
+            bot_peer_accounts=bot_peer_accounts,
+            bot_peer_hourly_limit=bot_peer_hourly_limit,
+            bot_peer_cooldown_sec=bot_peer_cooldown_sec,
             reply_policy=eff_policy,
             tone=tone,
         )

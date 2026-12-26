@@ -95,6 +95,14 @@ def effective_reply_policy(
     return merged, eff_interval
 
 
+def default_bot_peers_dict() -> dict[str, Any]:
+    return {
+        "accounts": [],
+        "hourly_limit": 3,
+        "cooldown_sec": 300,
+    }
+
+
 def default_settings_dict() -> dict[str, Any]:
     return {
         "schema_version": SETTINGS_SCHEMA_VERSION,
@@ -108,6 +116,7 @@ def default_settings_dict() -> dict[str, Any]:
         "quiet_hours": [9, 23],
         "proactive_interval": 180,
         "auto_collect": {"enabled": False, "targets": []},
+        "bot_peers": default_bot_peers_dict(),
         "reply_policy": default_reply_policy_dict(),
         "group_policies": {},
     }
@@ -384,6 +393,7 @@ def validate_settings(
         "quiet_hours",
         "proactive_interval",
         "auto_collect",
+        "bot_peers",
         "reply_policy",
         "group_policies",
     }
@@ -475,6 +485,28 @@ def validate_settings(
         if s not in cleaned_private_wl:
             cleaned_private_wl.append(s)
 
+    bp = data.get("bot_peers", default_bot_peers_dict())
+    _require(
+        type(bp) is dict and set(bp.keys()).issubset({"accounts", "hourly_limit", "cooldown_sec"}),
+        "机器人防互刷设置格式有误",
+    )
+    raw_bp_accounts = bp.get("accounts", [])
+    _require(type(raw_bp_accounts) is list and len(raw_bp_accounts) <= 100, "标注的机器人账号最多 100 个")
+    cleaned_bp_accounts: list[str] = []
+    for u in raw_bp_accounts:
+        _require(isinstance(u, str))
+        s = u.strip()
+        _require(
+            _target_id_valid(s, platform),
+            "机器人账号必须为合法 QQ 号" if platform == "onebot_v11" else "机器人账号格式不正确",
+        )
+        if s not in cleaned_bp_accounts:
+            cleaned_bp_accounts.append(s)
+    bp_hourly = bp.get("hourly_limit", 3)
+    _require(type(bp_hourly) is int and 0 <= bp_hourly <= 60, "机器人每小时回复上限须为 0–60 的整数")
+    bp_cooldown = bp.get("cooldown_sec", 300)
+    _require(type(bp_cooldown) is int and 0 <= bp_cooldown <= 3600, "机器人冷却间隔须为 0–3600 秒的整数")
+
     reply_policy = _validate_reply_policy(data.get("reply_policy"))
     group_policies = _validate_group_policies(data.get("group_policies"), platform)
 
@@ -490,6 +522,11 @@ def validate_settings(
         "quiet_hours": list(quiet),
         "proactive_interval": interval,
         "auto_collect": {"enabled": ac["enabled"], "targets": cleaned_targets},
+        "bot_peers": {
+            "accounts": cleaned_bp_accounts,
+            "hourly_limit": bp_hourly,
+            "cooldown_sec": bp_cooldown,
+        },
         "reply_policy": reply_policy,
         "group_policies": group_policies,
     }
@@ -592,6 +629,18 @@ def normalize_settings(
             ),
             "whitelist": dedup_wl[:500],
         }
+    bp = raw_data.get("bot_peers")
+    if isinstance(bp, dict):
+        dedup_bp: list[str] = []
+        for x in bp.get("accounts") or []:
+            s = str(x).strip()
+            if _target_id_valid(s, platform) and s not in dedup_bp:
+                dedup_bp.append(s)
+        hl_raw = bp.get("hourly_limit", 3)
+        cd_raw = bp.get("cooldown_sec", 300)
+        hl = int(hl_raw) if (type(hl_raw) is int and 0 <= hl_raw <= 60) else 3
+        cd = int(cd_raw) if (type(cd_raw) is int and 0 <= cd_raw <= 3600) else 300
+        base["bot_peers"] = {"accounts": dedup_bp[:100], "hourly_limit": hl, "cooldown_sec": cd}
     base["reply_policy"] = _normalize_reply_policy(raw_data.get("reply_policy"), strict=strict)
     base["group_policies"] = _normalize_group_policies(
         raw_data.get("group_policies"), platform=platform, strict=strict
@@ -618,6 +667,9 @@ class BotSettings:
     auto_collect_targets: frozenset[str] = field(default_factory=frozenset)
     private_chat_enabled: bool = False
     private_chat_whitelist: frozenset[str] = field(default_factory=frozenset)
+    bot_peer_accounts: frozenset[str] = field(default_factory=frozenset)
+    bot_peer_hourly_limit: int = 3
+    bot_peer_cooldown_sec: int = 300
     reply_policy: dict[str, Any] = field(default_factory=default_reply_policy_dict)
     tone: str = "语气自然轻松，短句连发像真人在群里聊天。"
 
@@ -638,6 +690,9 @@ class BotSettings:
             "auto_collect_targets": self.auto_collect_targets,
             "private_chat_enabled": self.private_chat_enabled,
             "private_chat_whitelist": self.private_chat_whitelist,
+            "bot_peer_accounts": self.bot_peer_accounts,
+            "bot_peer_hourly_limit": self.bot_peer_hourly_limit,
+            "bot_peer_cooldown_sec": self.bot_peer_cooldown_sec,
             "reply_policy": dict(self.reply_policy),
             "tone": self.tone,
         }

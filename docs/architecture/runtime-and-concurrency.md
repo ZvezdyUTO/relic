@@ -39,5 +39,6 @@
 - **群聊与私聊授权分离**：群聊受 `enabled_groups` 白名单与分群策略约束；私聊由 `private_chat`（总开关与可选账号白名单，已配置 `owner` 始终可用）控制，并跟随角色「正式开口 / 观察模式」总开关；私聊仅在收到消息时直连回复、绝不主动发言，且跳过概率略过、活跃时段、动态抑频与小时限流（也不计入 `rate_events`）。
 - **分群覆盖继承**：单群 `group_policies[chat]` 中为 `null` 或省略的字段自动继承角色默认 `reply_policy` / `proactive_interval`。
 - **滚动 60 分钟限流**：按全角色轮数、单群总轮数、单群主动轮数与单群气泡数四个维度在 `rate_events` 上做滚动窗口计数；直连消息是否豁免小时上限由 `hourly_direct_exempt` 控制，豁免不绕过 `direct_reply_prob` 概率掷骰。
+- **机器人账号防互刷限流（`bot_peers`）**：可将群内其他机器人账号标注进 `bot_peers.accounts`，按单群每小时回复上限（`hourly_limit`，`0` 表示完全不回）与最小冷却间隔（`cooldown_sec`）在 LLM 推理前独立拦截，且**对被 @ 直连与主动插话同时生效、不受 `hourly_direct_exempt` 豁免**，复用 `rate_events`（`kind='bot_peer_reply'`）记账，杜绝多机器人死循环互刷。
 - **高频 @ 动态抑频**：当配置时间窗内某群被 @ 次数达到阈值时，`compute_mention_suppression` 按超额次数线性放大主动间隔（倍率上限 8x、有效间隔上限 86400 秒）并按倒数压低主动通过率。
 - **早退与 Trace 边界**：主动插话在创建 `TurnTraceBuilder` 之前可能因活跃时段、间隔或抑频直接返回，不产生完整 `decision_traces`；进入决策后的策略快照记录在 Trace 的策略节点中。

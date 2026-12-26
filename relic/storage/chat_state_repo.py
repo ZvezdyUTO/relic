@@ -785,6 +785,19 @@ class ChatStateRepo:
                 ).fetchone()[0]
             )
 
+    def bot_peer_usage(self, chat: str, now: float | None = None) -> tuple[int, float]:
+        """Return (replies_last_hour, last_reply_ts) for bot-peer triggered replies in this chat."""
+        now_f = float(now) if now is not None else time.time()
+        cutoff = now_f - 3600.0
+        chat_str = str(chat)
+        with self._lock:
+            row = self.db.execute(
+                "SELECT COALESCE(SUM(count), 0), COALESCE(MAX(ts), 0.0) FROM rate_events "
+                "WHERE chat=? AND kind='bot_peer_reply' AND ts > ?",
+                (chat_str, cutoff),
+            ).fetchone()
+            return int(row[0] or 0), float(row[1] or 0.0)
+
     def rate_snapshot(
         self,
         *,

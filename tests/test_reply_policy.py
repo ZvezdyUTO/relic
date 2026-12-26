@@ -657,6 +657,137 @@ class TestReplyPolicy(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_bot_peer_anti_loop_rate_limit_and_cooldown(self) -> None:
+        # 1. Validation & normalization checks
+        bad = default_settings_dict()
+        bad["bot_peers"] = {"accounts": ["not_qq"], "hourly_limit": 2, "cooldown_sec": 60}
+        with self.assertRaises(ValueError):
+            validate_settings(bad, set(), platform="onebot_v11")
+        bad2 = default_settings_dict()
+        bad2["bot_peers"] = {"accounts": ["999888"], "hourly_limit": 99, "cooldown_sec": 60}
+        with self.assertRaises(ValueError):
+            validate_settings(bad2, set(), platform="onebot_v11")
+
+        # 2. Runtime enforcement: hourly_limit, cooldown_sec, and hourly_limit=0 (never exempt by hourly_direct_exempt)
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as td:
+                panel = CharacterPanel(Path(td), platform="onebot_v11")
+                panel.apply_import_atomic(
+                    "seed.jsonl",
+                    "jsonl",
+                    [("a", "在呢", "u1", 1000), ("b", "摸鱼中", "u1", 1005), ("c", "刚吃饱", "u1", 1010)],
+                )
+                rev, st = panel.state()
+                st["live_reply"] = True
+                st["enabled_groups"] = ["100001"]
+                st["reply_policy"]["bubble_range"] = [1, 1]
+                st["reply_policy"]["hourly_direct_exempt"] = True
+                st["bot_peers"] = {"accounts": ["999888"], "hourly_limit": 1, "cooldown_sec": 0}
+                rev = panel.save(rev, st)
+
+                store = ChatStateRepo(Path(td) / "state.db")
+                sent: list[str] = []
+
+                async def fake_send(_ct, _cid, _act, line=None, index=0):
+                    sent.append(line or "")
+                    return f"s_{len(sent)}"
+
+                eng = _FakeEngine([["在呢"], ["摸鱼中"], ["刚吃饱"]])
+                bot = BotEngine(
+                    store=store,
+                    engine=eng,
+                    send=fake_send,
+                    owner="88888",
+                    self_id="10001",
+                    name="测试角色",
+                    bot_id="b_peer",
+                    rng=random.Random(3),
+                )
+                bot.panel = panel
+
+                with (
+                    patch("relic.runtime.bot_engine.DIRECT_DELAY", 0.0),
+                    patch("relic.runtime.bot_engine.BUBBLE_INTERVAL", 0.0),
+                ):
+                    # First @ from bot peer 999888 succeeds (1/1)
+                    bot.receive(
+                        IncomingEvent(
+                            platform="onebot_v11",
+                            self_id="10001",
+                            chat_type="group",
+                            chat_id="100001",
+                            chat_key="100001",
+                            message_id="bp_1",
+                            sender_id="999888",
+                            sender_name="别家机器人",
+                            text="@测试角色 你好",
+                            mentioned_bot=True,
+                        )
+                    )
+                    await asyncio.gather(*list(bot.jobs), return_exceptions=True)
+                    self.assertEqual(len(sent), 1)
+                    self.assertEqual(store.bot_peer_usage("100001")[0], 1)
+
+                    # Second @ from bot peer 999888 is blocked pre-LLM even with hourly_direct_exempt=True!
+                    bot.receive(
+                        IncomingEvent(
+                            platform="onebot_v11",
+                            self_id="10001",
+                            chat_type="group",
+                            chat_id="100001",
+                            chat_key="100001",
+                            message_id="bp_2",
+                            sender_id="999888",
+                            sender_name="别家机器人",
+                            text="@测试角色 再来一句",
+                            mentioned_bot=True,
+                        )
+                    )
+                    await asyncio.gather(*list(bot.jobs), return_exceptions=True)
+                    self.assertEqual(len(sent), 1)
+
+                    # Cooldown check: raise hourly_limit=5, cooldown_sec=600 -> still blocked by cooldown!
+                    st["bot_peers"] = {"accounts": ["999888"], "hourly_limit": 5, "cooldown_sec": 600}
+                    rev = panel.save(rev, st)
+                    bot.receive(
+                        IncomingEvent(
+                            platform="onebot_v11",
+                            self_id="10001",
+                            chat_type="group",
+                            chat_id="100001",
+                            chat_key="100001",
+                            message_id="bp_3",
+                            sender_id="999888",
+                            sender_name="别家机器人",
+                            text="@测试角色 冷却测试",
+                            mentioned_bot=True,
+                        )
+                    )
+                    await asyncio.gather(*list(bot.jobs), return_exceptions=True)
+                    self.assertEqual(len(sent), 1)
+
+                    # Normal human user 777666 is completely unaffected!
+                    bot.receive(
+                        IncomingEvent(
+                            platform="onebot_v11",
+                            self_id="10001",
+                            chat_type="group",
+                            chat_id="100001",
+                            chat_key="100001",
+                            message_id="hu_1",
+                            sender_id="777666",
+                            sender_name="真人",
+                            text="@测试角色 在吗",
+                            mentioned_bot=True,
+                        )
+                    )
+                    await asyncio.gather(*list(bot.jobs), return_exceptions=True)
+                    self.assertEqual(len(sent), 2)
+
+                store.close()
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

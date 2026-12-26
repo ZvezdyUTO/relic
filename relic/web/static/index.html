@@ -260,6 +260,19 @@
                 <p id="privateChatMsg" class="notice" role="status"></p>
               </section>
               <section class="card stack">
+                <div class="row"><h2><svg class="i"><use href="#sliders"/></svg>机器人账号防互刷</h2><span id="botPeerCount" class="num"></span></div>
+                <p class="sub">把群里其他机器人（包括自家其他角色）的 QQ 号标在这里，限制单群每小时回复次数和冷却间隔，防止两个机器人互相 @ 或接话死循环；即使被 @ 也不会豁免。</p>
+                <label class="field">标注的机器人账号（最多 100 个）
+                  <textarea id="botPeerAccounts" rows="2" maxlength="2000" placeholder="输入其他机器人的 QQ 号或账号 ID，多个用逗号、空格或换行分隔" spellcheck="false"></textarea>
+                </label>
+                <div id="botPeerList" class="tags"></div>
+                <div class="pair">
+                  <label class="field">单群每小时最多回复次数（0 = 完全不回）<input type="number" id="botPeerHourlyLimit" min="0" max="60" step="1"></label>
+                  <label class="field">两次回复最小冷却（秒，0 = 不限）<input type="number" id="botPeerCooldownSec" min="0" max="3600" step="1"></label>
+                </div>
+                <p id="botPeerMsg" class="notice" role="status"></p>
+              </section>
+              <section class="card stack">
                 <div class="row"><h2><svg class="i"><use href="#target"/></svg>自动收集目标账号</h2><input type="checkbox" class="toggle" id="collect" aria-label="自动收集目标账号发言"></div>
                 <p class="sub">只收集白名单会话内的纯文字，跳过图片和卡片。可能保留一条前文，请先征得相关成员同意。</p>
                 <label class="field">目标账号 <span id="targetCount" class="num"></span>

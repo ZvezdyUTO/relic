@@ -81,11 +81,24 @@ function ensurePrivateChat(st) {
   return st.private_chat;
 }
 
+function ensureBotPeers(st) {
+  const raw = st.bot_peers && typeof st.bot_peers === "object" ? st.bot_peers : {};
+  const hl = Number.isInteger(raw.hourly_limit) ? raw.hourly_limit : 3;
+  const cd = Number.isInteger(raw.cooldown_sec) ? raw.cooldown_sec : 300;
+  st.bot_peers = {
+    accounts: Array.isArray(raw.accounts) ? [...raw.accounts] : [],
+    hourly_limit: hl,
+    cooldown_sec: cd,
+  };
+  return st.bot_peers;
+}
+
 export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, overview, paintStickers, chatHint }) {
   const supportsPolicy = !!s.saved.reply_policy;
   $("replyPolicyCard").hidden = !supportsPolicy;
   ensurePolicy(s.saved);
   ensurePrivateChat(s.saved);
+  ensureBotPeers(s.saved);
   const platform = () => s.bot.platform || "onebot_v11";
 
   function policyError() {
@@ -183,10 +196,25 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     return "";
   }
 
+  function botPeersError() {
+    const bp = ensureBotPeers(s.state);
+    if (bp.accounts.length > 100) return "标注的机器人账号最多添加 100 个";
+    if (bp.accounts.some((id) => !validUserId(id, platform()))) {
+      return platform() === "onebot_v11" ? "机器人 QQ 号应为 5–15 位数字，首位不能为 0" : "机器人账号 ID 格式无效";
+    }
+    if (!Number.isInteger(bp.hourly_limit) || bp.hourly_limit < 0 || bp.hourly_limit > 60) {
+      return "机器人每小时回复上限应为 0–60 的整数";
+    }
+    if (!Number.isInteger(bp.cooldown_sec) || bp.cooldown_sec < 0 || bp.cooldown_sec > 3600) {
+      return "机器人冷却间隔应为 0–3600 秒的整数";
+    }
+    return "";
+  }
+
   function updateDraft() {
     const pace = s.state.proactive_interval;
     const polErr = policyError();
-    const error = targetError() || privateChatError() || polErr || (Number.isInteger(pace) && (pace === 0 || (pace >= 30 && pace <= 86400))
+    const error = targetError() || privateChatError() || botPeersError() || polErr || (Number.isInteger(pace) && (pace === 0 || (pace >= 30 && pace <= 86400))
       ? "" : "请输入 0 或 30–86400 的整数秒数");
     feedback("policyMsg", polErr, polErr ? "err" : "");
     s.dirty = JSON.stringify(s.saved) !== JSON.stringify(s.state);
@@ -228,6 +256,37 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
       );
     } else {
       feedback("privateChatMsg", "已关闭：仅管理员私聊可用，普通私聊不会记录或回复。", "");
+    }
+    updateDraft();
+  }
+
+  function paintBotPeers() {
+    const bp = ensureBotPeers(s.state);
+    const error = botPeersError();
+    $("botPeerCount").textContent = bp.accounts.length ? "已标注 " + bp.accounts.length + " 个" : "未标注";
+    $("botPeerList").hidden = !bp.accounts.length;
+    $("botPeerList").replaceChildren(...bp.accounts.slice(0, 50).map((id) => {
+      const item = button(id + " ×", () => {
+        s.state.bot_peers.accounts = bp.accounts.filter((u) => u !== id);
+        $("botPeerAccounts").value = s.state.bot_peers.accounts.join(", ");
+        paintBotPeers();
+      }, "chip");
+      item.setAttribute("aria-label", "移除机器人账号 " + id);
+      return item;
+    }));
+    if (error) {
+      feedback("botPeerMsg", error, "err");
+    } else if (!bp.accounts.length) {
+      feedback("botPeerMsg", "未标注任何机器人账号。", "");
+    } else if (bp.hourly_limit === 0) {
+      feedback("botPeerMsg", "已生效：群内完全忽略这 " + bp.accounts.length + " 个机器人账号的消息。", "good");
+    } else {
+      feedback(
+        "botPeerMsg",
+        "已生效：单群每小时最多回复这 " + bp.accounts.length + " 个机器人 " + bp.hourly_limit + " 次" +
+          (bp.cooldown_sec > 0 ? "，且间隔至少 " + bp.cooldown_sec + " 秒。" : "。"),
+        "good",
+      );
     }
     updateDraft();
   }
@@ -521,6 +580,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     const st = s.state;
     ensurePolicy(st);
     ensurePrivateChat(st);
+    ensureBotPeers(st);
     for (const id of [...st.enabled_groups, ...Object.keys(st.group_policies)]) if (!s.rooms.has(id)) s.rooms.set(id, id);
     $("dryRunObserve").checked = !!st.dry_run_in_observe;
     $("pace").value = [0, 75, 180, 600].includes(st.proactive_interval) ? String(st.proactive_interval) : "custom";
@@ -529,9 +589,13 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     [$("startHour").value, $("endHour").value] = st.quiet_hours;
     $("persona").value = st.persona;
     $("privateWhitelist").value = st.private_chat.whitelist.join(", ");
+    $("botPeerAccounts").value = st.bot_peers.accounts.join(", ");
+    $("botPeerHourlyLimit").value = st.bot_peers.hourly_limit;
+    $("botPeerCooldownSec").value = st.bot_peers.cooldown_sec;
     $("targets").value = st.auto_collect.targets.join(", ");
     paintPolicy();
     paintPrivateChat();
+    paintBotPeers();
     paintTargets();
     setMode(st.live_reply);
   }
@@ -676,6 +740,23 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
   };
   $("privateWhitelist").onblur = () => {
     $("privateWhitelist").value = ensurePrivateChat(s.state).whitelist.join(", ");
+  };
+  $("botPeerAccounts").oninput = () => {
+    ensureBotPeers(s.state).accounts = [...new Set($("botPeerAccounts").value.split(/[,，\s\r\n]+/).map((v) => v.trim()).filter(Boolean))];
+    paintBotPeers();
+  };
+  $("botPeerAccounts").onblur = () => {
+    $("botPeerAccounts").value = ensureBotPeers(s.state).accounts.join(", ");
+  };
+  $("botPeerHourlyLimit").oninput = () => {
+    const raw = $("botPeerHourlyLimit").value.trim();
+    ensureBotPeers(s.state).hourly_limit = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    paintBotPeers();
+  };
+  $("botPeerCooldownSec").oninput = () => {
+    const raw = $("botPeerCooldownSec").value.trim();
+    ensureBotPeers(s.state).cooldown_sec = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    paintBotPeers();
   };
   $("collect").onchange = () => { s.state.auto_collect.enabled = $("collect").checked; paintTargets(); };
   $("targets").oninput = () => {
