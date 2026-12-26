@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 import re
 import time
@@ -13,7 +14,11 @@ from typing import Any, Callable
 from relic.domain.events import IncomingEvent
 from relic.domain.models import BOT_SPEAKER, OWNER_SPEAKER
 from relic.domain.ports import PlatformDriver
-from relic.domain.settings import compute_mention_suppression, default_reply_policy_dict
+from relic.domain.settings import (
+    DEFAULT_BUBBLE_DELAY_RANGE,
+    compute_mention_suppression,
+    default_reply_policy_dict,
+)
 from relic.domain.trace import EventLogEntry
 from relic.observability.bus import BotLiveBus
 from relic.observability.logger import bind_log_context, get_logger
@@ -71,15 +76,29 @@ def _normalize_outbound_items(
     return out
 
 
-def _bubble_pause_seconds(item: dict[str, Any]) -> float:
-    """Compute human-like typing pause before subsequent messages, scaling with BUBBLE_INTERVAL."""
+def _bubble_pause_seconds(
+    item: dict[str, Any],
+    *,
+    delay_range: list[float] | tuple[float, float] | None = None,
+    rng: random.Random | None = None,
+) -> float:
+    """Sample a pause for the upcoming bubble, with longer text favoring longer pauses."""
     if BUBBLE_INTERVAL <= 0:
         return 0.0
-    if item.get("type") == "sticker":
-        return round(BUBBLE_INTERVAL * 0.85, 3)
-    text_len = len(str(item.get("text") or ""))
-    factor = 0.65 + min(1.75, text_len * 0.065)
-    return round(BUBBLE_INTERVAL * factor, 3)
+    lo, hi = DEFAULT_BUBBLE_DELAY_RANGE
+    if isinstance(delay_range, (list, tuple)) and len(delay_range) == 2:
+        if all(type(x) is int or (type(x) is float and math.isfinite(x)) for x in delay_range):
+            lo = float(max(0.0, min(15.0, delay_range[0])))
+            hi = float(max(lo, min(15.0, delay_range[1])))
+    if hi <= 0:
+        return 0.0
+    if lo == hi:
+        return round(lo, 3)
+
+    length = 0 if item.get("type") == "sticker" else len(str(item.get("text") or ""))
+    mode = lo + (hi - lo) * (0.2 + 0.6 * min(length / 30, 1.0))
+    pause = (rng or random).triangular(lo, hi, mode)
+    return max(lo, min(hi, round(pause, 3)))
 
 
 class BotEngine:
@@ -1192,19 +1211,17 @@ class BotEngine:
             if config and hasattr(self.send, "stickers") and not is_dry_run:
                 self.send.stickers = dict(config.get("keys") or {})
 
+            policy_trace: dict[str, Any] = {
+                "bubble_range": list(policy.get("bubble_range") or [2, 5]),
+                "bubble_delay_range": list(policy.get("bubble_delay_range") or DEFAULT_BUBBLE_DELAY_RANGE),
+            }
             if private:
-                policy_trace: dict[str, Any] = {
-                    "bubble_range": list(policy.get("bubble_range") or [2, 5]),
-                    "direct_reply_prob": 1.0,
-                    "rate_limit_exempt": True,
-                    "private_chat": True,
-                }
+                policy_trace.update(direct_reply_prob=1.0, rate_limit_exempt=True, private_chat=True)
             else:
-                policy_trace = {
-                    "bubble_range": list(policy.get("bubble_range") or [2, 5]),
-                    "direct_reply_prob": float(policy.get("direct_reply_prob", 1.0)),
-                    "hourly_direct_exempt": bool(policy.get("hourly_direct_exempt", False)),
-                }
+                policy_trace.update(
+                    direct_reply_prob=float(policy.get("direct_reply_prob", 1.0)),
+                    hourly_direct_exempt=bool(policy.get("hourly_direct_exempt", False)),
+                )
 
             # 1. Group direct/@ probabilistic reply gate
             if direct and not private:
@@ -1749,7 +1766,10 @@ class BotEngine:
                             return
                         if not direct and cur_task is not None:
                             room.proactive_cancellable.add(cur_task)
-                        await asyncio.sleep(_bubble_pause_seconds(item))
+                        pause = _bubble_pause_seconds(
+                            item, delay_range=policy.get("bubble_delay_range"), rng=self.rng
+                        )
+                        await asyncio.sleep(pause)
                     now = time.time()
                     if not direct:
                         if not room.has_space(now, len(send_items) - i) or not await asyncio.to_thread(

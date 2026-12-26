@@ -27,7 +27,7 @@
 
 多气泡连发期间若角色被暂停或主动任务被取消，运行时通过两层门禁尽量避免「停机后继续发下一条」或「已发气泡丢记账」：
 
-1. **发前门禁**：进入发送循环前，在 `_reserve_lock` 下对最终文字与表情包重新复核库内原话、本群在途占坑与按群避重（碰撞时自动尝试同轮次剩余合法备选候选）；随后每条气泡（含文字与表情包混合连发，后续气泡按字数模拟打字停顿）进入网络发送前都重新校验 `_epoch_ok()`、`stop_seq`、`direct_seq` 与表情包启用开关（主动任务在非续发状态 `not continuing` 下还校验 `generation`；续发气泡跳过 `generation` 复查；最终 `ready()` 之后仍会执行异步限流检查）。一旦门禁失败，尚未发出的后续气泡中止；若本轮已至少发出一条，Trace 在 `stages.delivery.partial_delivery` 中标记部分发送（顶层 `outcome` 仍可能为 `sent` 或 `error`）。
+1. **发前门禁**：进入发送循环前，在 `_reserve_lock` 下对最终文字与表情包重新复核库内原话、本群在途占坑与按群避重（碰撞时自动尝试同轮次剩余合法备选候选）；随后每条气泡（含文字与表情包混合连发）进入网络发送前都重新校验 `_epoch_ok()`、`stop_seq`、`direct_seq` 与表情包启用开关（主动任务在非续发状态 `not continuing` 下还校验 `generation`；续发气泡跳过 `generation` 复查；最终 `ready()` 之后仍会执行异步限流检查）。一旦门禁失败，尚未发出的后续气泡中止；若本轮已至少发出一条，Trace 在 `stages.delivery.partial_delivery` 中标记部分发送（顶层 `outcome` 仍可能为 `sent` 或 `error`）。
 2. **发中有限度保护**：主动任务在进入 `self.send(...)` 前从 `proactive_cancellable` 移出并登记到 `non_interruptible_sends`，使 `cancel_proactive()` 不直接取消正在网络飞行中的单条发送。但 `BotManager.stop_bot` 最多等待 `non_interruptible_sends` 3 秒（单条网络发送超时为 18 秒），超时后仍会取消剩余任务。
 3. **落盘事务边界**：`ChatStateRepo` 在同一 SQLite 事务内原子写入触发消息的 `answered` 标记与机器人发出的消息历史；`corpus_usage` 按群避重记录（单条文字与单张表情包各自独立记账）与 `rate_events` 限流账本分别独立写入，且部分异常会被捕获并继续，三者并非单一跨库事务。
 
@@ -38,6 +38,7 @@
 - **活跃时段（`quiet_hours`）**：尽管字段名为 `quiet_hours`，语义上定义的是 **Asia/Shanghai 时区下允许主动插话的时段**（例如 `[9, 23]` 表示 09:00–23:00 允许主动插话）。
 - **群聊与私聊授权分离**：群聊受 `enabled_groups` 白名单与分群策略约束；私聊由 `private_chat`（总开关与可选账号白名单，已配置 `owner` 始终可用）控制，并跟随角色「正式开口 / 观察模式」总开关；私聊仅在收到消息时直连回复、绝不主动发言，且跳过概率略过、活跃时段、动态抑频与小时限流（也不计入 `rate_events`）。
 - **分群覆盖继承**：单群 `group_policies[chat]` 中为 `null` 或省略的字段自动继承角色默认 `reply_policy` / `proactive_interval`。
+- **连发句间间隔**：首条消息不额外等待。后续每条在本轮生效的 `bubble_delay_range` 范围内独立抽取等待秒数，长句倾向较长间隔，短句和表情包倾向较短间隔。两端相等时使用固定间隔，`[0, 0]` 关闭等待。等待结束后仍须通过发前门禁。
 - **滚动 60 分钟限流**：按全角色轮数、单群总轮数、单群主动轮数与单群气泡数四个维度在 `rate_events` 上做滚动窗口计数；直连消息是否豁免小时上限由 `hourly_direct_exempt` 控制，豁免不绕过 `direct_reply_prob` 概率掷骰。
 - **机器人账号防互刷限流（`bot_peers`）**：可将群内其他机器人账号标注进 `bot_peers.accounts`，按单群每小时回复上限（`hourly_limit`，`0` 表示完全不回）与最小冷却间隔（`cooldown_sec`）在 LLM 推理前独立拦截，且**对被 @ 直连与主动插话同时生效、不受 `hourly_direct_exempt` 豁免**，复用 `rate_events`（`kind='bot_peer_reply'`）记账，杜绝多机器人死循环互刷。
 - **高频 @ 动态抑频**：当配置时间窗内某群被 @ 次数达到阈值时，`compute_mention_suppression` 按超额次数线性放大主动间隔（倍率上限 8x、有效间隔上限 86400 秒）并按倒数压低主动通过率。

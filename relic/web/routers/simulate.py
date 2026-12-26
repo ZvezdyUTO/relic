@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from relic.domain.models import OWNER_SPEAKER
+from relic.domain.settings import DEFAULT_BUBBLE_DELAY_RANGE
 from relic.observability.tracer import TurnTraceBuilder
 from relic.pipeline.decision.coordinator import CharacterEngine, DEFAULT_DECISION_COORDINATOR
 from relic.web.deps import WebContext
@@ -71,6 +72,7 @@ def build_simulate_router(ctx: WebContext) -> APIRouter:
         tracer.record_policy(
             {
                 "bubble_range": list(pol.get("bubble_range") or [2, 5]),
+                "bubble_delay_range": list(pol.get("bubble_delay_range") or DEFAULT_BUBBLE_DELAY_RANGE),
                 "direct_reply_prob": float(pol.get("direct_reply_prob", 1.0)),
                 "hourly_direct_exempt": bool(pol.get("hourly_direct_exempt", False)),
             }

@@ -172,7 +172,7 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
                 # 3. Switch to Live mode -> sends bubbles AND records `sent` trace + telemetry metrics!
                 st["live_reply"] = True
                 rev = panel.save(rev, st)
-                with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.01):
+                with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.0):
                     bot.receive(
                         {
                             "post_type": "message",
@@ -486,7 +486,7 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
                 obs_repo=obs,
             )
             bot.panel = panel
-            with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.01):
+            with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.0):
                 bot.receive(
                     {
                         "post_type": "message",

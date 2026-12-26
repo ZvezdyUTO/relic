@@ -41,6 +41,7 @@ def _build_policy_status(ctx: WebContext, bid: str) -> dict[str, Any]:
                 "hourly_chat_bubbles": eff_pol.get("hourly_chat_bubbles", 0),
                 "direct_reply_prob": eff_pol.get("direct_reply_prob", 1.0),
                 "bubble_range": eff_pol.get("bubble_range", [2, 5]),
+                "bubble_delay_range": eff_pol["bubble_delay_range"],
                 "hourly_direct_exempt": eff_pol.get("hourly_direct_exempt", False),
             },
         }

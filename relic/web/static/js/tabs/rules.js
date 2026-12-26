@@ -49,6 +49,7 @@ export function validateConnectionForm(raw) {
 
 const DEFAULT_REPLY_POLICY = {
   bubble_range: [2, 5],
+  bubble_delay_range: [1.2, 3.2],
   direct_reply_prob: 1.0,
   hourly_chat_turns: 15,
   hourly_proactive_turns: 6,
@@ -64,13 +65,20 @@ const DEFAULT_REPLY_POLICY = {
 
 function ensurePolicy(st) {
   st.reply_policy = { ...DEFAULT_REPLY_POLICY, ...(st.reply_policy || {}) };
-  if (!Array.isArray(st.reply_policy.bubble_range) || st.reply_policy.bubble_range.length !== 2) {
-    st.reply_policy.bubble_range = [2, 5];
+  for (const key of ["bubble_range", "bubble_delay_range"]) {
+    if (!Array.isArray(st.reply_policy[key]) || st.reply_policy[key].length !== 2) {
+      st.reply_policy[key] = [...DEFAULT_REPLY_POLICY[key]];
+    }
   }
   if (!st.group_policies || typeof st.group_policies !== "object") {
     st.group_policies = {};
   }
   return st.reply_policy;
+}
+
+function validDelayRange(range) {
+  return Array.isArray(range) && range.length === 2 && range.every(Number.isFinite)
+    && range[0] >= 0 && range[0] <= range[1] && range[1] <= 15;
 }
 
 function ensurePrivateChat(st) {
@@ -109,6 +117,8 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     if (!Number.isInteger(bMin) || !Number.isInteger(bMax) || bMin < 1 || bMax > 8 || bMin > bMax) {
       return "连发条数需为 1–8 的整数，且最小值不大于最大值";
     }
+    const delayError = "连发句间间隔需在 0–15 秒之间，且最短间隔不大于最长间隔";
+    if (!validDelayRange(pol.bubble_delay_range)) return delayError;
     const prob = Number(pol.direct_reply_prob);
     if (!Number.isFinite(prob) || prob < 0 || prob > 1) {
       return "被 @ 回复概率需在 0%–100% 之间";
@@ -145,6 +155,9 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
         if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < 1 || hi > 8 || lo > hi) {
           return `群 ${gid} 连发条数需为 1–8 且最小值不大于最大值`;
         }
+      }
+      if (ov.bubble_delay_range !== undefined && !validDelayRange(ov.bubble_delay_range)) {
+        return `群 ${gid} ${delayError}`;
       }
       if (ov.direct_reply_prob !== undefined) {
         const p = Number(ov.direct_reply_prob);
@@ -524,7 +537,9 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     const p = s.state.reply_policy;
     for (const [key, val] of Object.entries({
       ovInterval: s.state.proactive_interval, ovDirectProb: Number((p.direct_reply_prob * 100).toFixed(2)),
-      ovBubbleMin: p.bubble_range[0], ovBubbleMax: p.bubble_range[1], ovChatTurns: p.hourly_chat_turns,
+      ovBubbleMin: p.bubble_range[0], ovBubbleMax: p.bubble_range[1],
+      ovDelayMin: p.bubble_delay_range[0], ovDelayMax: p.bubble_delay_range[1],
+      ovChatTurns: p.hourly_chat_turns,
       ovProactiveTurns: p.hourly_proactive_turns, ovChatBubbles: p.hourly_chat_bubbles,
     })) $(key).placeholder = Number.isFinite(val) ? String(val) : "未设置";
     $("ovProbSlider").value = (ov.direct_reply_prob ?? p.direct_reply_prob) * 100;
@@ -536,6 +551,8 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     $("ovDirectProb").value = ov.direct_reply_prob !== undefined ? Number((ov.direct_reply_prob * 100).toFixed(2)) : "";
     $("ovBubbleMin").value = ov.bubble_range ? ov.bubble_range[0] : "";
     $("ovBubbleMax").value = ov.bubble_range ? ov.bubble_range[1] : "";
+    $("ovDelayMin").value = ov.bubble_delay_range?.[0] ?? "";
+    $("ovDelayMax").value = ov.bubble_delay_range?.[1] ?? "";
     $("ovChatTurns").value = ov.hourly_chat_turns ?? "";
     $("ovProactiveTurns").value = ov.hourly_proactive_turns ?? "";
     $("ovChatBubbles").value = ov.hourly_chat_bubbles ?? "";
@@ -567,20 +584,17 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     if ($("ovExempt").value) next.hourly_direct_exempt = $("ovExempt").value === "true";
     if ($("ovSuppress").value) next.mention_suppress_enabled = $("ovSuppress").value === "true";
     const numOrNull = (id) => {
-      const raw = $(id).value.trim();
-      return raw === "" ? null : Number(raw);
+      const input = $(id);
+      return input.value === "" && !input.validity.badInput ? null : input.valueAsNumber;
     };
     const iv = numOrNull("ovInterval");
     if (iv !== null) next.proactive_interval = iv;
     const dp = numOrNull("ovDirectProb");
     if (dp !== null) next.direct_reply_prob = Math.round(dp * 100) / 10000;
-    const bMin = numOrNull("ovBubbleMin");
-    const bMax = numOrNull("ovBubbleMax");
-    if (bMin !== null || bMax !== null) {
-      next.bubble_range = [
-        bMin !== null ? bMin : pol.bubble_range[0],
-        bMax !== null ? bMax : pol.bubble_range[1],
-      ];
+    for (const [key, prefix] of [["bubble_range", "ovBubble"], ["bubble_delay_range", "ovDelay"]]) {
+      const lo = numOrNull(prefix + "Min");
+      const hi = numOrNull(prefix + "Max");
+      if (lo !== null || hi !== null) next[key] = [lo ?? pol[key][0], hi ?? pol[key][1]];
     }
     const ct = numOrNull("ovChatTurns");
     if (ct !== null) next.hourly_chat_turns = ct;
@@ -597,6 +611,8 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     const pol = ensurePolicy(s.state);
     $("bubbleMin").value = pol.bubble_range[0];
     $("bubbleMax").value = pol.bubble_range[1];
+    $("polDelayMin").value = pol.bubble_delay_range[0];
+    $("polDelayMax").value = pol.bubble_delay_range[1];
     $("directProb").value = Math.round(Number(pol.direct_reply_prob) * 100);
     $("hourlyChatTurns").value = pol.hourly_chat_turns;
     $("hourlyProactiveTurns").value = pol.hourly_proactive_turns;
@@ -729,6 +745,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
   const onPolicyChange = (event) => {
     const pol = ensurePolicy(s.state);
     pol.bubble_range = [$("bubbleMin").valueAsNumber, $("bubbleMax").valueAsNumber];
+    pol.bubble_delay_range = [$("polDelayMin").valueAsNumber, $("polDelayMax").valueAsNumber];
     if (event.target.id === "directProb") pol.direct_reply_prob = $("directProb").valueAsNumber / 100;
     pol.hourly_chat_turns = $("hourlyChatTurns").valueAsNumber;
     pol.hourly_proactive_turns = $("hourlyProactiveTurns").valueAsNumber;
@@ -743,7 +760,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     updateDraft();
   };
   for (const id of [
-    "bubbleMin", "bubbleMax", "directProb",
+    "bubbleMin", "bubbleMax", "polDelayMin", "polDelayMax", "directProb",
     "hourlyChatTurns", "hourlyProactiveTurns", "hourlyGlobalTurns", "hourlyChatBubbles",
     "mentionSuppressWindow", "mentionSuppressThreshold", "mentionSuppressStrength",
   ]) {
@@ -776,7 +793,10 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     $("ovDirectProb").value = $("ovProbSlider").value;
     writeOverrideFromInputs();
   };
-  for (const id of ["ovInterval", "ovDirectProb", "ovBubbleMin", "ovBubbleMax", "ovChatTurns", "ovProactiveTurns", "ovChatBubbles"]) {
+  for (const id of [
+    "ovInterval", "ovDirectProb", "ovBubbleMin", "ovBubbleMax", "ovDelayMin", "ovDelayMax",
+    "ovChatTurns", "ovProactiveTurns", "ovChatBubbles",
+  ]) {
     $(id).oninput = writeOverrideFromInputs;
   }
   $("clearGroupOverride").onclick = () => {

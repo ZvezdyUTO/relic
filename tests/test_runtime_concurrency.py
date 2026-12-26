@@ -216,7 +216,7 @@ class TestRuntimeConcurrency(unittest.IsolatedAsyncioTestCase):
             st["live_reply"] = True
             rev = p.save(rev, st)
 
-            with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.01):
+            with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.0):
                 b.receive(
                     {
                         "post_type": "message",
@@ -258,7 +258,7 @@ class TestRuntimeConcurrency(unittest.IsolatedAsyncioTestCase):
             seen_decide.clear()
             with p.db() as db:
                 db.execute("DELETE FROM corpus_usage")
-            with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.01):
+            with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.0):
                 b.receive(
                     {
                         "post_type": "message",
@@ -336,7 +336,7 @@ class TestRuntimeConcurrency(unittest.IsolatedAsyncioTestCase):
             b = BotEngine(store, FakeEngine(), BlockingSend(), owner="90001", self_id="10001", name="银手")
             b.panel = p
 
-            with patch.object(bot_mod, "GROUP_PAUSE", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.05):
+            with patch.object(bot_mod, "GROUP_PAUSE", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.0):
                 b.receive(
                     {
                         "post_type": "message",
@@ -479,7 +479,7 @@ class TestRuntimeConcurrency(unittest.IsolatedAsyncioTestCase):
 
                 b = BotEngine(store, FakeEngine(), FakeSend(), owner="90001", self_id="10001", name="银手")
                 b.panel = p
-                with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.01):
+                with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.0):
                     b.receive({"post_type": "message", "message_type": "group", "self_id": 10001, "group_id": 111111, "user_id": 601, "message_id": "m_a", "message": [{"type": "reply", "data": {"id": "q_a"}}, {"type": "text", "data": {"text": a_text}}]})
                     b.receive({"post_type": "message", "message_type": "group", "self_id": 10001, "group_id": 111111, "user_id": 602, "message_id": "m_b", "message": [{"type": "reply", "data": {"id": "q_b"}}, {"type": "text", "data": {"text": b_text}}]})
                     if release_order == "a_first":
@@ -617,7 +617,7 @@ class TestRuntimeConcurrency(unittest.IsolatedAsyncioTestCase):
                 rt.bot.engine = TwoBubbleEngine()
                 rt.eng = rt.bot.engine  # type: ignore[assignment]
 
-                with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.02):
+                with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.0):
                     await mgr.ingest_webhook_event(
                         "multi_stop",
                         {

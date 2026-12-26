@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
 SETTINGS_SCHEMA_VERSION = 2
 MAX_STICKERS = 800
+DEFAULT_BUBBLE_DELAY_RANGE = (1.2, 3.2)
 
 QQ_ID_RE = re.compile(r"^[1-9][0-9]{4,14}$")
 GENERIC_ROOM_ID_RE = re.compile(r"^[a-zA-Z0-9_:@#-][a-zA-Z0-9_:@#.-]{0,63}$")
@@ -18,6 +20,7 @@ BOT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
 def default_reply_policy_dict() -> dict[str, Any]:
     return {
         "bubble_range": [2, 5],
+        "bubble_delay_range": list(DEFAULT_BUBBLE_DELAY_RANGE),
         "direct_reply_prob": 1.0,
         "hourly_chat_turns": 15,
         "hourly_proactive_turns": 6,
@@ -79,8 +82,6 @@ def effective_reply_policy(
     merged = default_reply_policy_dict()
     if isinstance(base_policy, dict):
         merged.update(base_policy)
-        if "bubble_range" in merged:
-            merged["bubble_range"] = list(merged["bubble_range"])
     eff_interval = int(base_proactive_interval)
     ov = (group_policies or {}).get(str(chat))
     if isinstance(ov, dict):
@@ -89,10 +90,10 @@ def effective_reply_policy(
                 continue
             if k == "proactive_interval":
                 eff_interval = int(v)
-            elif k == "bubble_range":
-                merged["bubble_range"] = list(v)
             elif k in merged:
                 merged[k] = v
+    for key in ("bubble_range", "bubble_delay_range"):
+        merged[key] = list(merged[key])
     return merged, eff_interval
 
 
@@ -173,6 +174,17 @@ def _validate_bubble_range(val: Any) -> list[int]:
     return [int(val[0]), int(val[1])]
 
 
+def _validate_bubble_delay_range(val: Any) -> list[float]:
+    _require(
+        isinstance(val, (list, tuple))
+        and len(val) == 2
+        and all(_is_number(x) for x in val)
+        and 0.0 <= val[0] <= val[1] <= 15.0,
+        "连发句间间隔需在 0–15 秒之间，且最小值不大于最大值",
+    )
+    return [round(float(x), 2) for x in val]
+
+
 def _validate_reply_policy(raw: Any) -> dict[str, Any]:
     base = default_reply_policy_dict()
     if raw is None:
@@ -182,6 +194,8 @@ def _validate_reply_policy(raw: Any) -> dict[str, Any]:
     out = dict(base)
     if "bubble_range" in raw:
         out["bubble_range"] = _validate_bubble_range(raw["bubble_range"])
+    if "bubble_delay_range" in raw:
+        out["bubble_delay_range"] = _validate_bubble_delay_range(raw["bubble_delay_range"])
     if "direct_reply_prob" in raw:
         p = raw["direct_reply_prob"]
         _require(_is_number(p) and 0.0 <= float(p) <= 1.0, "被 @ 回复概率需在 0–1 之间")
@@ -230,6 +244,7 @@ def _validate_reply_policy(raw: Any) -> dict[str, Any]:
 GROUP_POLICY_ALLOWED_KEYS = {
     "proactive_interval",
     "bubble_range",
+    "bubble_delay_range",
     "direct_reply_prob",
     "hourly_chat_turns",
     "hourly_proactive_turns",
@@ -257,6 +272,8 @@ def _validate_group_policies(raw: Any, platform: str) -> dict[str, dict[str, Any
             item["proactive_interval"] = iv
         if "bubble_range" in ov and ov["bubble_range"] is not None:
             item["bubble_range"] = _validate_bubble_range(ov["bubble_range"])
+        if ov.get("bubble_delay_range") is not None:
+            item["bubble_delay_range"] = _validate_bubble_delay_range(ov["bubble_delay_range"])
         if "direct_reply_prob" in ov and ov["direct_reply_prob"] is not None:
             p = ov["direct_reply_prob"]
             _require(_is_number(p) and 0.0 <= float(p) <= 1.0, "分群被 @ 回复概率需在 0–1 之间")
@@ -296,6 +313,9 @@ def _normalize_reply_policy(raw: Any, *, strict: bool = False) -> dict[str, Any]
         a, b = raw["bubble_range"]
         if type(a) is int and type(b) is int and 1 <= a <= b <= 8:
             base["bubble_range"] = [a, b]
+    if "bubble_delay_range" in raw:
+        with suppress(ValueError):
+            base["bubble_delay_range"] = _validate_bubble_delay_range(raw["bubble_delay_range"])
     if _is_number(raw.get("direct_reply_prob")):
         p = float(raw["direct_reply_prob"])
         if 0.0 <= p <= 1.0:
@@ -355,6 +375,9 @@ def _normalize_group_policies(raw: Any, *, platform: str, strict: bool = False) 
             a, b = ov["bubble_range"]
             if type(a) is int and type(b) is int and 1 <= a <= b <= 8:
                 item["bubble_range"] = [a, b]
+        if ov.get("bubble_delay_range") is not None:
+            with suppress(ValueError):
+                item["bubble_delay_range"] = _validate_bubble_delay_range(ov["bubble_delay_range"])
         if _is_number(ov.get("direct_reply_prob")):
             p = float(ov["direct_reply_prob"])
             if 0.0 <= p <= 1.0:

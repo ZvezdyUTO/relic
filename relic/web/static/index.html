@@ -206,6 +206,11 @@
                 <label class="field">最少连发条数<input type="number" id="ovBubbleMin" min="1" max="8"></label>
                 <label class="field">最多连发条数<input type="number" id="ovBubbleMax" min="1" max="8"></label>
               </div>
+              <h3 id="ovDelayLabel">连发句间随机间隔（秒）</h3>
+              <div class="pair" role="group" aria-labelledby="ovDelayLabel">
+                <label class="field">最短间隔<input type="number" id="ovDelayMin" min="0" max="15" step="0.1"></label>
+                <label class="field">最长间隔<input type="number" id="ovDelayMax" min="0" max="15" step="0.1"></label>
+              </div>
               <label class="field">主动插话间隔（秒）<input type="number" id="ovInterval" min="0" max="86400"><small>填 0 仅回应被 @ 或引用的消息，开启时至少间隔 30 秒。</small></label>
               <label class="field">高频 @ 动态抑频
                 <select id="ovSuppress"><option value="">继承角色设置</option><option value="true">开启</option><option value="false">关闭</option></select>
@@ -230,7 +235,7 @@
                 <small id="ovNoticeHint">清空后沿用角色默认提示，同群 60 秒内最多发一次。</small>
               </div>
             </section>
-            <small class="inherit-hint">灰色占位内容来自角色默认设置。清空即可恢复继承，连发范围按一组保存。</small>
+            <small class="inherit-hint">灰色占位内容来自角色默认设置。连发条数和句间间隔分别成对保存，清空一对即可恢复该项继承。</small>
           </div>
         </div>
         <div id="defaultSettings" class="stack">
@@ -295,6 +300,12 @@
                 </label>
               </div>
               <small id="bubbleHint">每次回复按顺序连发 2–5 条原话。</small>
+              <h3 id="polDelayLabel">连发句间随机间隔（秒）</h3>
+              <div class="pair" role="group" aria-labelledby="polDelayLabel">
+                <label class="field">最短间隔<input type="number" id="polDelayMin" min="0" max="15" step="0.1" value="1.2"></label>
+                <label class="field">最长间隔<input type="number" id="polDelayMax" min="0" max="15" step="0.1" value="3.2"></label>
+              </div>
+              <small>长句通常多等一会儿，短句和表情包更快。两项相同则固定间隔，都填 0 则不等待。</small>
               <label class="field">
                 <span class="row"><span>被 @ / 引用回复概率</span><strong id="directProbLabel" class="num">100%</strong></span>
                 <input type="range" aria-label="被 @ 回复概率" id="directProb" min="0" max="100" step="1" value="100">

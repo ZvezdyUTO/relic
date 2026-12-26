@@ -169,7 +169,7 @@ class TestPlatformsMulti(unittest.IsolatedAsyncioTestCase):
             )
             bot.panel = panel
 
-            with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.01):
+            with patch.object(bot_mod, "DIRECT_DELAY", 0.01), patch.object(bot_mod, "BUBBLE_INTERVAL", 0.0):
                 ev = webhook_event_to_incoming(
                     {
                         "self_id": "bot_acct_01",

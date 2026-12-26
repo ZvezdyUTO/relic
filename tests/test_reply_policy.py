@@ -29,7 +29,7 @@ from relic.pipeline.decision import (
     local_fallback_select,
     parse_and_verify_candidates,
 )
-from relic.runtime.bot_engine import BotEngine
+from relic.runtime.bot_engine import BotEngine, _bubble_pause_seconds
 from relic.runtime.manager import BotManager
 from relic.storage.chat_state_repo import ChatStateRepo
 from relic.storage.panel import CharacterPanel
@@ -69,6 +69,73 @@ class _RecordingSender:
 
 
 class TestReplyPolicy(unittest.TestCase):
+    def test_bubble_delay_validation_and_normalization(self) -> None:
+        st = default_settings_dict()
+        self.assertEqual(st["reply_policy"].pop("bubble_delay_range"), [1.2, 3.2])
+        self.assertEqual(normalize_settings(st)["reply_policy"]["bubble_delay_range"], [1.2, 3.2])
+        st["reply_policy"]["bubble_delay_range"] = (0.126, 3.214)
+        st["group_policies"] = {
+            "123456": {"bubble_delay_range": [0, 15]},
+            "234567": {"bubble_delay_range": None},
+        }
+        for result in (validate_settings(st, set()), normalize_settings(st, strict=True)):
+            self.assertEqual(result["reply_policy"]["bubble_delay_range"], [0.13, 3.21])
+            self.assertEqual(result["group_policies"], {"123456": {"bubble_delay_range": [0.0, 15.0]}})
+
+        for invalid in (
+            [], [1], [1, 2, 3], "12", [True, 2], [0, False], ["1", 2], [1, None],
+            [-0.001, 1], [2, 1], [0, 15.001], [float("nan"), 2], [1, float("inf")],
+        ):
+            with self.subTest(invalid=invalid):
+                bad = default_settings_dict()
+                bad["reply_policy"]["bubble_delay_range"] = invalid
+                with self.assertRaises(ValueError):
+                    validate_settings(bad, set())
+                self.assertEqual(normalize_settings(bad)["reply_policy"]["bubble_delay_range"], [1.2, 3.2])
+                bad["reply_policy"]["bubble_delay_range"] = [0, 0]
+                bad["group_policies"] = {"123456": {"bubble_delay_range": invalid}}
+                with self.assertRaises(ValueError):
+                    validate_settings(bad, set())
+                self.assertEqual(normalize_settings(bad)["group_policies"], {})
+
+    def test_bubble_delay_overrides_and_inheritance_copy_ranges(self) -> None:
+        base = {"bubble_delay_range": [0.5, 2.5]}
+        groups = {"123456": {"bubble_delay_range": [0, 0]}, "234567": {"bubble_delay_range": None}}
+        for chat, expected in (("123456", [0, 0]), ("234567", [0.5, 2.5]), ("345678", [0.5, 2.5])):
+            policy, _ = effective_reply_policy(base, groups, chat, 180)
+            self.assertEqual(policy["bubble_delay_range"], expected)
+            policy["bubble_delay_range"][0] = 10
+        self.assertEqual(groups["123456"]["bubble_delay_range"], [0, 0])
+        self.assertEqual(base["bubble_delay_range"], [0.5, 2.5])
+
+    def test_bubble_pause_seeded_range_and_length_bias(self) -> None:
+        def samples(item: dict[str, str]) -> list[float]:
+            rng = random.Random(42)
+            return [_bubble_pause_seconds(item, delay_range=[0.25, 4.5], rng=rng) for _ in range(50)]
+
+        short = {"type": "text", "text": "嗯"}
+        brief = samples(short)
+        long = samples({"type": "text", "text": "话" * 60})
+        stickers = samples({"type": "sticker", "id": "s1"})
+        self.assertEqual(brief, samples(short))
+        for values in (brief, long, stickers):
+            self.assertTrue(all(0.25 <= value <= 4.5 for value in values))
+            self.assertGreater(len(set(values)), 1)
+        self.assertGreater(sum(long), sum(brief))
+        self.assertGreater(sum(long), sum(stickers))
+
+    def test_bubble_pause_defaults_clamping_and_disabled_guard(self) -> None:
+        item = {"type": "text", "text": "好"}
+        rng = random.Random(11)
+        self.assertTrue(1.2 <= _bubble_pause_seconds(item, rng=rng) <= 3.2)
+        state = rng.getstate()
+        for bounds, expected in (([0, 0], 0.0), ([-3, -1], 0.0), ([16, 17], 15.0), ([2.3456] * 2, 2.346)):
+            self.assertEqual(_bubble_pause_seconds(item, delay_range=bounds, rng=rng), expected)
+        for interval in (0.0, -1.0):
+            with patch("relic.runtime.bot_engine.BUBBLE_INTERVAL", interval):
+                self.assertEqual(_bubble_pause_seconds(item, delay_range=[2, 5], rng=rng), 0.0)
+        self.assertEqual(rng.getstate(), state)
+
     def test_settings_validation_and_group_override_resolution(self) -> None:
         st = default_settings_dict()
         st["enabled_groups"] = ["123456"]
@@ -194,6 +261,7 @@ class TestReplyPolicy(unittest.TestCase):
                 st["quiet_hours"] = [0, 0]
                 st["reply_policy"]["direct_reply_prob"] = 0.0
                 st["reply_policy"]["bubble_range"] = [1, 2]
+                st["group_policies"] = {"88888": {"bubble_delay_range": [0.5, 1.5]}}
                 panel.save(rev, st)
 
                 store = ChatStateRepo(root / "state.db")
@@ -218,8 +286,11 @@ class TestReplyPolicy(unittest.TestCase):
                 bot.panel = panel
 
                 with (
-                    patch("relic.runtime.bot_engine.DIRECT_DELAY", 0.01),
-                    patch("relic.runtime.bot_engine.BUBBLE_INTERVAL", 0.01),
+                    patch("relic.runtime.bot_engine.DIRECT_DELAY", 0.0),
+                    patch("relic.runtime.bot_engine.BUBBLE_INTERVAL", 0.0),
+                    patch(
+                        "relic.runtime.bot_engine._bubble_pause_seconds", wraps=_bubble_pause_seconds
+                    ) as pause,
                 ):
                     # 1. Group @ skipped when direct_reply_prob=0.0
                     bot.receive(
@@ -236,7 +307,7 @@ class TestReplyPolicy(unittest.TestCase):
                             mentioned_bot=True,
                         )
                     )
-                    await asyncio.sleep(0.08)
+                    await asyncio.gather(*bot.jobs)
                     self.assertEqual(len(sender.sent), 0)
                     # Mention was still recorded in rate_events!
                     self.assertEqual(store.recent_mentions("88888", 3600), 1)
@@ -255,9 +326,13 @@ class TestReplyPolicy(unittest.TestCase):
                             text="私聊测试",
                         )
                     )
-                    await asyncio.sleep(0.08)
+                    await asyncio.gather(*bot.jobs)
                     # Bubble range max=2 clamped the 3 bubbles from fake engine to 2
                     self.assertEqual(len(sender.sent), 2)
+                    pause.assert_called_once_with(
+                        {"type": "text", "text": "原话2"}, delay_range=[1.2, 3.2], rng=bot.rng
+                    )
+                    pause.reset_mock()
 
                     # 3. Enable direct_reply_prob=1.0 and set hourly_chat_turns=1
                     rev, st = panel.state()
@@ -281,8 +356,19 @@ class TestReplyPolicy(unittest.TestCase):
                             mentioned_bot=True,
                         )
                     )
-                    await asyncio.sleep(0.08)
+                    await asyncio.gather(*bot.jobs)
                     self.assertEqual(len(sender.sent), 2)
+                    pause.assert_called_once_with(
+                        {"type": "text", "text": "原话5"}, delay_range=[0.5, 1.5], rng=bot.rng
+                    )
+                    await asyncio.gather(*bot.bg_jobs)
+                    assert bot.obs is not None
+                    delays = {
+                        t["trigger_mid"]: t["stages"]["policy"]["bubble_delay_range"]
+                        for t in bot.obs.list_traces(include_stages=True)
+                    }
+                    self.assertEqual(delays["m_priv_1"], [1.2, 3.2])
+                    self.assertEqual(delays["m_at_2"], [0.5, 1.5])
 
                     # Second @ in same hour is rate-limited!
                     bot.receive(
@@ -299,7 +385,7 @@ class TestReplyPolicy(unittest.TestCase):
                             mentioned_bot=True,
                         )
                     )
-                    await asyncio.sleep(0.08)
+                    await asyncio.gather(*bot.jobs)
                     self.assertEqual(len(sender.sent), 2)
 
                     # 4. Exempt direct from hourly limit -> now passes!
@@ -320,9 +406,11 @@ class TestReplyPolicy(unittest.TestCase):
                             mentioned_bot=True,
                         )
                     )
-                    await asyncio.sleep(0.08)
+                    await asyncio.gather(*bot.jobs)
                     self.assertEqual(len(sender.sent), 4)
 
+                await asyncio.gather(*bot.bg_jobs)
+                bot.obs.close()
                 store.close()
 
         asyncio.run(_run())
@@ -366,7 +454,7 @@ class TestReplyPolicy(unittest.TestCase):
 
                 with (
                     patch("relic.runtime.bot_engine.GROUP_PAUSE", 0.01),
-                    patch("relic.runtime.bot_engine.BUBBLE_INTERVAL", 0.01),
+                    patch("relic.runtime.bot_engine.BUBBLE_INTERVAL", 0.0),
                 ):
                     bot.receive(
                         IncomingEvent(
@@ -423,15 +511,26 @@ class TestReplyPolicy(unittest.TestCase):
                 rev = body["rev"]
                 st = body["state"]
                 self.assertEqual(st["reply_policy"]["bubble_range"], [2, 5])
+                self.assertEqual(st["reply_policy"]["bubble_delay_range"], [1.2, 3.2])
 
                 st["enabled_groups"] = ["555555"]
                 st["reply_policy"]["bubble_range"] = [1, 4]
+                st["reply_policy"]["bubble_delay_range"] = [1.1, 2.7]
                 st["reply_policy"]["direct_reply_prob"] = 0.65
                 st["reply_policy"]["hourly_chat_turns"] = 12
                 st["group_policies"] = {"555555": {"direct_reply_prob": 0.4, "hourly_chat_bubbles": 20}}
+                st["group_policies"]["555555"]["bubble_delay_range"] = [0, 0]
 
                 sr = client.post("/api/bots/pol_bot/save", json={"rev": rev, "state": st}, headers=MUT_HEADERS)
                 self.assertEqual(sr.status_code, 200)
+                saved = client.get("/api/bots/pol_bot/state").json()["state"]
+                self.assertEqual(saved["reply_policy"]["bubble_delay_range"], [1.1, 2.7])
+                preview = client.post(
+                    "/api/bots/pol_bot/simulate",
+                    json={"message": "你好", "use_model": False, "record_trace": False},
+                    headers=MUT_HEADERS,
+                )
+                self.assertEqual(preview.json()["trace"]["stages"]["policy"]["bubble_delay_range"], [1.1, 2.7])
 
                 store = app.state.manager.get_observability_repo("pol_bot")._chat_repo
                 for kind in ["mention"] * 4 + ["direct_turn", "proactive_turn", "bubble"]:
@@ -443,6 +542,7 @@ class TestReplyPolicy(unittest.TestCase):
                 self.assertIn("555555", ps["by_chat"])
                 self.assertEqual(ps["global_turns"], 2)
                 room = ps["by_chat"]["555555"]
+                self.assertEqual(room["limits"]["bubble_delay_range"], [0.0, 0.0])
                 self.assertEqual(room["chat_turns"], 2)
                 self.assertEqual(room["chat_proactive_turns"], 1)
                 self.assertEqual(room["chat_bubbles"], 1)

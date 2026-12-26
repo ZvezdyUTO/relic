@@ -98,12 +98,14 @@ function suppressionText(info) {
 export function policyStage(p) {
   const u = p.hourly_usage;
   const range = Array.isArray(p.bubble_range) ? p.bubble_range.join("–") : "";
+  const [lo, hi] = Array.isArray(p.bubble_delay_range) ? p.bubble_delay_range : [];
   return {
     title: "回复策略", data: p,
     subtitle: [range && range + " 条", p.direct_reply_prob != null && "被 @ 回复 " + pct(p.direct_reply_prob)].filter(Boolean).join(" · "),
     fields: {
       判定: reasonLabel(p.decision),
       连发条数: range,
+      连发句间间隔: lo == null || hi == null ? null : lo === hi ? `${lo} 秒` : `${lo}–${hi} 秒`,
       "被 @ 回复概率": pct(p.direct_reply_prob),
       "被 @ 抽样值": pct(p.direct_prob_roll),
       "被 @ 豁免限流": p.hourly_direct_exempt == null ? null : p.hourly_direct_exempt ? "是" : "否",
