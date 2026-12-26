@@ -24,6 +24,8 @@
   display:grid; place-items:center; position:relative; font-size:26px; font-weight:650;
 }
 .pm-face svg { position:absolute; inset:0; width:100%; }
+#personaAvatar { position:absolute; inset:0; width:100%; height:100%; border-radius:inherit; object-fit:cover; }
+#personaAvatar:not([src]), #personaAvatar[src] ~ * { display:none; }
 #personaNameSlot { flex:1; align-items:end; gap:8px; margin:0; }
 #personaNameSlot button { height:41px; flex:none; }
 #personaNameSlot input, #persona, #memoryEditor textarea, #targets {

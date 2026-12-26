@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import {
-  lastRoom, lastTab, lastView, rememberApi, rememberRoom, rememberTab,
+  lastRoom, lastTab, lastView, onlineFirst, rememberApi, rememberRoom, rememberTab,
 } from "../relic/web/static/js/navigation.js";
 
 function storage() {
@@ -63,4 +63,21 @@ test("all five settings pages restore their own tab after a reload", () => {
     rememberTab("alpha", page);
     assert.equal(lastTab("alpha", tabs), page);
   }
+});
+
+test("sidebar follows account presence without changing selection or reordering peers", () => {
+  const roles = [
+    { bot_id: "offline", online: false, connected: true },
+    { bot_id: "first", online: true },
+    { bot_id: "paused", connected: false },
+    { bot_id: "second", connected: true },
+  ];
+  rememberTab("offline", "memory");
+  const ids = rows => rows.map(row => row.bot_id);
+  const ranked = onlineFirst(roles);
+  assert.deepEqual(ids(ranked), ["first", "second", "offline", "paused"]);
+  assert.deepEqual(lastView(ranked), { view: "role", id: "offline" });
+  roles[0].online = true;
+  assert.deepEqual(ids(onlineFirst(roles)), ["offline", "first", "second", "paused"]);
+  assert.deepEqual(ids(roles), ["offline", "first", "paused", "second"]);
 });

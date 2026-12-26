@@ -309,6 +309,16 @@ export function initMemory(s, { getConfig, patchRole }) {
     paintMemoryControls(s, getConfig());
   }
 
+  s.refreshMemory = () => run(s, null, null, async () => {
+    if (s.building || $("memoryDialog").open) return;
+    const before = s.persona_memory;
+    const latest = await botApi(s, "/persona-memory");
+    if (s.building || $("memoryDialog").open || before !== s.persona_memory) return;
+    if (JSON.stringify(before) === JSON.stringify(latest)) return;
+    s.persona_memory = latest;
+    paintMemory();
+  });
+
   async function buildMemory() {
     if (!current(s) || s.building) return;
     let pending = builds.get(s.id);

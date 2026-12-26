@@ -1,4 +1,4 @@
-import { lastTab, lastView, panelId, rememberApi, rememberTab } from "./navigation.js";
+import { lastTab, lastView, onlineFirst, panelId, rememberApi, rememberTab, roleOnline } from "./navigation.js";
 import {
   authCancelled,
   botApi,
@@ -12,7 +12,7 @@ import {
   setActiveSession,
 } from "./api.js";
 import { $, badge, button, dot, feedback, format, formData, node, onSubmit, qqRe, toast } from "./dom.js";
-import { refreshRoleAvatars, roleAvatar } from "./role-avatar.js";
+import { refreshRoleAvatars, roleAvatar, syncPersonaAvatar } from "./role-avatar.js";
 import { initMemory, paintMemoryControls } from "./tabs/memory.js";
 import { initModels, refreshHarness, startModelStream, stopModelStream } from "./tabs/models.js";
 import { initMonitor, refreshMonitorAll, startMonitorStream, stopMonitorStream } from "./tabs/monitor.js";
@@ -104,7 +104,8 @@ function problem(text, retry) {
   }, "thin"));
 }
 
-const tone = (bot) => bot.connected ? "good" : bot.active ? "warn" : "";
+const tone = (bot) => roleOnline(bot) ? "good" : bot.active ? "warn" : "";
+const roleStatus = (bot) => bot.connected && !roleOnline(bot) ? "离线" : bot.status;
 const platformShort = (p) => p === "generic_webhook" ? "Webhook" : "QQ";
 
 function renderRoles() {
@@ -112,10 +113,10 @@ function renderRoles() {
   $("roleCount").textContent = String(bots.length).padStart(2, "0");
   $("navApi").setAttribute("aria-current", session?.view === "api");
   $("modelDot").className = config.ready || config.harness?.enabled ? "dot good" : "dot";
-  const rows = bots.map((bot) => {
+  const rows = onlineFirst(bots).map((bot) => {
     const role = button(null, () => selectRole(bot.bot_id), "role");
     role.setAttribute("aria-current", session?.id === bot.bot_id);
-    role.title = `${bot.name} · ${platformShort(bot.platform)} · ${bot.online === false && bot.connected ? "离线" : bot.status}`;
+    role.title = `${bot.name} · ${platformShort(bot.platform)} · ${roleStatus(bot)}`;
     const info = node("div", null, "grow");
     const ident = bot.self_id ? `${platformShort(bot.platform)} ${bot.self_id}` : `${platformShort(bot.platform)} 待绑定`;
     info.append(
@@ -133,10 +134,11 @@ function header(s) {
   const bot = s.bot;
   $("roleTitle").textContent = bot.name;
   s.refreshPersonaName?.();
+  syncPersonaAvatar(bot);
   const plat = platformShort(bot.platform);
   $("identity").replaceChildren(
     dot(tone(bot)),
-    node("span", [bot.status, bot.self_id ? `${plat} ${bot.self_id}` : `${plat} 待识别`, s.id].join(" · "))
+    node("span", [roleStatus(bot), bot.self_id ? `${plat} ${bot.self_id}` : `${plat} 待识别`, s.id].join(" · "))
   );
   $("toggleBot").textContent = bot.active ? "暂停连接" : "启动连接";
 }
@@ -176,7 +178,11 @@ async function overview(preferredId) {
     } else if (session.bot) {
       const bot = bots.find((item) => item.bot_id === session.id);
       if (bot) {
+        const bindingChanged = session.bot.self_id !== bot.self_id;
+        const cameOnline = !roleOnline(session.bot) && roleOnline(bot);
         Object.assign(session.bot, bot);
+        if (bindingChanged && !session.connectionDirty) session.fillConnection();
+        if (cameOnline) session.invalidateRooms();
         header(session);
         session.refreshSafety?.();
         if (session.tab === "rules") session.refreshRooms?.();
@@ -350,6 +356,24 @@ function showNap(s, data) {
   }
 }
 
+function handleNapLogin(s, data) {
+  if (s.bot.platform !== "onebot_v11") return;
+  if (data.state === "waiting_qr" || data.state === "offline") {
+    s.awaitingNapLogin = true;
+    return;
+  }
+  if (!s.awaitingNapLogin || !(data.online || data.state === "online")) return;
+  if (data.uin && s.bot.self_id && String(data.uin) !== s.bot.self_id) return;
+
+  // WebUI 可能先于角色连接上线。保留当前工作区和草稿，账号绑定以服务端概览为准。
+  s.awaitingNapLogin = false;
+  s.invalidateRooms();
+  overview();
+  syncPersonaAvatar(s.bot, true);
+  s.refreshMemory();
+  if (s.tab === "monitor") refreshMonitorAll(s);
+}
+
 async function refreshNap(s, action = "status", uin) {
   if (!current(s) || s.napBusy) return;
   clearTimeout(s.napTimer);
@@ -366,6 +390,7 @@ async function refreshNap(s, action = "status", uin) {
       if (!valid()) return;
     }
     showNap(s, data);
+    handleNapLogin(s, data);
     delay = (data.online || !data.configured) ? 5000 : 3000;
   } catch (e) {
     if (valid()) {

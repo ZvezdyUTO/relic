@@ -1,5 +1,6 @@
 import { request } from "./api.js";
-import { icon, node, qqRe } from "./dom.js";
+import { roleOnline } from "./navigation.js";
+import { $, icon, node, qqRe } from "./dom.js";
 
 const portraits = new Map();
 const refreshAfter = 5 * 60_000;
@@ -14,26 +15,42 @@ const visibility = new IntersectionObserver(entries => {
   }
 });
 
-async function refresh(item) {
-  if (!item.visible || document.hidden || item.loading || Date.now() < item.next) return;
-  item.loading = true;
+function personaFor(item) {
+  const face = $("personaAvatar");
+  return face.dataset.path === item.path ? face : null;
+}
+
+async function refresh(item, force = false) {
+  if (!item.path || (!item.visible && !personaFor(item))) return;
+  // A scan can trigger a fresh request before the pre-login response arrives.
+  if (force) {
+    item.next = 0;
+    item.loading = null;
+  }
+  if (document.hidden || item.loading || Date.now() < item.next) return;
+  const ticket = Symbol();
+  item.loading = ticket;
   item.lastAttempt = Date.now();
   try {
     const src = await request(item.path, { image: true, promptAuth: false });
+    if (item.loading !== ticket) return;
     if (item.frame.firstElementChild?.src !== src) {
       const img = node("img");
       img.alt = "";
       img.draggable = false;
       img.src = src;
       await img.decode();
+      if (item.loading !== ticket || portraits.get(item.frame.dataset.role) !== item) return;
       item.frame.replaceChildren(img);
+      const face = personaFor(item);
+      if (face) face.src = src;
     }
     item.next = Date.now() + refreshAfter;
   } catch {
     // Keep the last successful portrait through temporary QQ or network outages.
-    item.next = Date.now() + retryAfter;
+    if (item.loading === ticket) item.next = Date.now() + retryAfter;
   } finally {
-    item.loading = false;
+    if (item.loading === ticket) item.loading = null;
   }
 }
 
@@ -47,9 +64,8 @@ export function refreshRoleAvatars(bots) {
   }
 }
 
-export function roleAvatar(bot) {
+function portrait(bot) {
   const id = bot.bot_id;
-  const online = bot.online ?? bot.connected;
   const path = bot.platform === "onebot_v11" && qqRe.test(bot.self_id)
     ? "bots/" + encodeURIComponent(id) + "/platform/avatar/" + bot.self_id : "";
   let item = portraits.get(id);
@@ -62,7 +78,23 @@ export function roleAvatar(bot) {
     portraits.set(id, item);
     if (path) visibility.observe(frame);
   }
+  return item;
+}
+
+export function syncPersonaAvatar(bot, force = false) {
+  const item = portrait(bot);
+  const face = $("personaAvatar");
+  face.dataset.path = item.path;
+  const src = item.frame.firstElementChild?.src;
+  if (!src) face.removeAttribute("src");
+  else if (face.src !== src) face.src = src;
+  refresh(item, force);
+}
+
+export function roleAvatar(bot) {
+  const item = portrait(bot);
   const { frame } = item;
+  const online = roleOnline(bot);
   if (online && frame.dataset.online === "false") item.next = item.lastAttempt + retryAfter;
   frame.dataset.online = String(online);
   frame.setAttribute("role", "img");

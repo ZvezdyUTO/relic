@@ -452,6 +452,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   s.revealRoom = () => rail.reveal();
 
   let nextSync = 0, syncing = false;
+  s.invalidateRooms = () => { nextSync = 0; };
   s.refreshRooms = async () => {
     if (document.hidden || syncing || s.saving || Date.now() < nextSync) return;
     syncing = true;

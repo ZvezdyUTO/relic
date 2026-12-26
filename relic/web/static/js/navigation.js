@@ -15,6 +15,12 @@ function write(key, value) {
   }
 }
 
+export const roleOnline = bot => Boolean(bot.online ?? bot.connected);
+
+export function onlineFirst(bots) {
+  return [...bots].sort((a, b) => Number(roleOnline(b)) - Number(roleOnline(a)));
+}
+
 export function lastView(bots) {
   const view = read("view");
   if (view === "api") return { view };
