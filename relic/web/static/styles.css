@@ -125,15 +125,34 @@ header { position:sticky; top:0; z-index:3; background:#10141bf5; backdrop-filte
 #observe[aria-pressed=true] { color:var(--mint); background:#173530; border-color:#22534c; }
 #live[aria-pressed=true] { color:var(--gold); background:var(--amber); border-color:#5d4927; }
 #menu,#closeMenu,#shade { display:none; }
-#nap { padding:13px 17px; border-radius:12px; }
+#nap { container-type:inline-size; padding:12px 16px; border-radius:12px; }
 #nap .sub { font-size:12px; }
+.platform-status strong,.platform-bar .actions { flex:none; }
+.platform-status .tag { min-width:0; }
+.platform-status .dot { flex:none; }
+.platform-bar .actions { gap:7px; }
+.platform-bar button { min-height:34px; padding:6px 11px; gap:6px; border-radius:8px; white-space:nowrap; }
+.platform-bar .i { width:15px; height:15px; }
+#webToggle[aria-expanded=true] { background:var(--teal); color:var(--mint); border-color:#30615b; }
+#restartNap { border-color:#603b47; background:#2a2029; }
+#restartNap:hover:not(:disabled) { border-color:#96505e; background:#42242e; }
+@container (max-width:620px) {
+  .platform-bar { flex-direction:column; align-items:stretch; }
+  .platform-status { justify-content:space-between; }
+  .platform-bar .actions { border-top:1px solid var(--line); padding-top:10px; }
+  .platform-bar button { flex:auto; padding-inline:7px; }
+}
+@container (max-width:360px) {
+  .platform-bar .actions { gap:5px; }
+  .platform-bar button { font-size:12px; padding-inline:4px; min-height:36px; }
+  .platform-bar .i { display:none; }
+}
 #napLogin { margin-top:14px; gap:22px; }
 #qr { flex:none; border:8px solid white; background:white; width:196px; height:196px; object-fit:contain; border-radius:12px; }
 #webForm,#napError { margin-top:13px; }
 .tabs { display:flex; gap:clamp(14px,2.2vw,30px); border-bottom:1px solid var(--line); margin:12px 0 20px; overflow-x:auto; }
 .tabs button { flex:none; padding:13px 2px; border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; font-size:14px; color:var(--muted); white-space:nowrap; }
 .tabs button:is([aria-current=true],:hover:not(:disabled)) { color:var(--mint); border-color:var(--mint); background:transparent; }
-.rules { grid-template-columns:minmax(0,1.14fr) minmax(0,1fr); }
 #groupTools { display:flex; gap:8px; }
 #groupTools button { flex:none; }
 .search { position:relative; }
@@ -147,7 +166,6 @@ header { position:sticky; top:0; z-index:3; background:#10141bf5; backdrop-filte
 #groups .item small { font-family:var(--mono); margin-top:2px; }
 .time { display:grid; grid-template-columns:1fr auto 1fr; gap:6px; align-items:center; margin-top:6px; }
 .time select { padding-inline:6px; }
-#rhythm { grid-template-columns:minmax(128px,1fr) minmax(190px,1.15fr); }
 #settings summary { font-size:15px; }
 #settings summary small { margin-left:auto; }
 #settings summary::after { margin-left:0; }
@@ -258,7 +276,6 @@ dialog::backdrop { background:#04070dbd; backdrop-filter:blur(5px); }
   :root { --rail:222px; --space:22px; }
   .card { padding:17px; }
   .cols { gap:14px; }
-  #rhythm { grid-template-columns:minmax(0,1fr); }
 }
 @media(max-width:970px) {
   :root { --rail:0px; }
@@ -292,9 +309,47 @@ dialog::backdrop { background:#04070dbd; backdrop-filter:blur(5px); }
 #policyStatus summary { flex-wrap:wrap; }
 .policy-rooms { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:12px; max-height:360px; overflow:auto; }
 .policy-room { display:grid; gap:8px; padding:12px; background:var(--well); border-radius:10px; align-content:start; }
-#replyPolicyCard input[type=range] { padding:0; height:30px; cursor:pointer; accent-color:var(--mint); }
+/* Role and group policies */
+#rules,#defaultSettings,#roomSettings,.rules,.rules > .stack,.account-rules,#overrideFields { gap:14px; }
+#rules .card.stack { container-type:inline-size; padding:clamp(15px,1.5vw,20px); gap:12px; }
+#rules h2 { font-size:16px; gap:8px; }
+#rules h2 .i { width:18px; height:18px; }
+#rules :is(small,.sub) { font-size:12px; line-height:1.65; }
+#rules .notice { padding:8px 11px; font-size:12px; }
+#rules .card.stack :where(input:not([type=checkbox],[type=range],#ovDirectProb),select,textarea) {
+  padding:7px 10px; border-radius:8px; font-size:13px;
+}
+#rules input[type=number] { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+#rules :is(input,select,textarea,button) { scroll-margin-block:150px 100px; }
+#rules .card.stack .pair { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 12px; }
+#rules .field .row span.num,#noticeLength { font:12px var(--mono); color:var(--muted); flex:none; }
+#rules .check small { margin-top:3px; }
+#rules .tags { max-height:106px; overflow:auto; padding:3px; margin:-3px; }
+#rules .chip { font:12px var(--mono); }
+#rules .chip:hover { color:var(--red); }
+#replyPolicyCard .sep { padding-top:14px; gap:12px; }
+#rules #rhythm { grid-template-columns:minmax(0,1fr) minmax(180px,1.15fr); }
+#rules .card.stack .time select { padding-inline:5px; }
+#rules #mentionSuppressFields { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.rules:has(#replyPolicyCard[hidden]) { grid-template-columns:minmax(0,1fr); }
+.account-rules { align-items:stretch; }
+#replyPolicyCard,#botPeersCard { background:linear-gradient(120deg,#18323566,transparent 230px),var(--card); border-color:#2b444a; }
+#policySummaryTag,#fillBotPeers { color:var(--mint); background:var(--teal); }
+#fillBotPeers { font-size:12px; gap:4px; padding:4px 8px; min-height:29px; border-color:#2a564f; }
+#fillBotPeers:hover:not(:disabled) { background:#204640; border-color:#488c80; }
+#fillBotPeers .i { width:14px; height:14px; }
+.notice-field,.accounts-field { display:grid; gap:6px; min-width:0; grid-template-columns:minmax(0,1fr); }
+.notice-field .row,.accounts-field .row { min-height:26px; gap:6px; }
+#resetRateLimitNotice { padding:2px 5px; min-height:26px; font-size:12px; color:var(--mint); flex:none; }
+.inherit-hint { grid-column:1/-1; padding-inline:3px; }
+#replyPolicyCard input[type=range] { padding:0; height:24px; cursor:pointer; accent-color:var(--mint); }
+#replyPolicyCard .pair + small { margin-top:-6px; }
 #directProbLabel { color:var(--mint); }
-#replyPolicyCard .pair { grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)); gap:12px; }
+@container (max-width:345px) {
+  #rules #rhythm { grid-template-columns:minmax(0,1fr); }
+  #rules #mentionSuppressFields { gap:6px; }
+  #mentionSuppressFields label { font-size:12px; }
+}
 
 /* Group navigation and per-room settings */
 .room-bar { display:flex; align-items:center; gap:5px; min-width:0; padding:6px; background:var(--sidebar); border:1px solid var(--line); border-radius:13px; }
@@ -318,8 +373,6 @@ dialog::backdrop { background:#04070dbd; backdrop-filter:blur(5px); }
 #roomState { font-weight:600; }
 .room-heading .check { border-left:1px solid var(--edge); padding-left:16px; }
 #overrideFields { align-items:stretch; }
-#overrideFields .card { gap:19px; }
-#overrideFields .pair { grid-template-columns:repeat(2,minmax(0,1fr)); }
 #overrideFields input::placeholder { color:var(--muted); }
 .percent { display:flex; align-items:center; color:var(--mint); font:600 14px var(--mono); }
 #ovDirectProb { width:80px; text-align:right; font:inherit; padding:5px 7px; color:inherit; margin-right:5px; }

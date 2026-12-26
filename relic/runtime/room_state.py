@@ -28,6 +28,7 @@ class RoomState:
     quote: tuple[str, tuple[str, str, str]] | None = None
     mute_until: float = 0.0
     last_sent: float = 0.0
+    last_rate_notice_ts: float = 0.0
     proactive_sent: list[float] = field(default_factory=list)
 
     def clear_proactive(self) -> None:

@@ -784,6 +784,47 @@ class TestReplyPolicy(unittest.TestCase):
                     await asyncio.gather(*list(bot.jobs), return_exceptions=True)
                     self.assertEqual(len(sent), 2)
 
+                    # Custom rate_limit_notice: when hourly limit hits on @, replies with custom notice once per 60s!
+                    st["reply_policy"]["hourly_chat_turns"] = 1
+                    st["reply_policy"]["hourly_direct_exempt"] = False
+                    st["reply_policy"]["rate_limit_notice"] = "本小时话太多了，歇会儿再聊～"
+                    rev = panel.save(rev, st)
+                    bot.receive(
+                        IncomingEvent(
+                            platform="onebot_v11",
+                            self_id="10001",
+                            chat_type="group",
+                            chat_id="100001",
+                            chat_key="100001",
+                            message_id="hu_rl_1",
+                            sender_id="777666",
+                            sender_name="真人",
+                            text="@测试角色 再说一句",
+                            mentioned_bot=True,
+                        )
+                    )
+                    await asyncio.gather(*list(bot.jobs), return_exceptions=True)
+                    self.assertEqual(len(sent), 3)
+                    self.assertEqual(sent[-1], "本小时话太多了，歇会儿再聊～")
+
+                    # Anti-spam cooldown: immediate second @ within 60s does NOT spam the notice again!
+                    bot.receive(
+                        IncomingEvent(
+                            platform="onebot_v11",
+                            self_id="10001",
+                            chat_type="group",
+                            chat_id="100001",
+                            chat_key="100001",
+                            message_id="hu_rl_2",
+                            sender_id="777666",
+                            sender_name="真人",
+                            text="@测试角色 怎么不理我",
+                            mentioned_bot=True,
+                        )
+                    )
+                    await asyncio.gather(*list(bot.jobs), return_exceptions=True)
+                    self.assertEqual(len(sent), 3)
+
                 store.close()
 
         asyncio.run(_run())

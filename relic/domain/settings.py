@@ -28,6 +28,7 @@ def default_reply_policy_dict() -> dict[str, Any]:
         "mention_suppress_window_min": 60,
         "mention_suppress_threshold": 3,
         "mention_suppress_strength": 0.5,
+        "rate_limit_notice": "",
     }
 
 
@@ -219,6 +220,10 @@ def _validate_reply_policy(raw: Any) -> dict[str, Any]:
         v = raw["mention_suppress_strength"]
         _require(_is_number(v) and 0.1 <= float(v) <= 3.0, "动态抑频衰减强度需在 0.1–3.0 之间")
         out["mention_suppress_strength"] = round(float(v), 4)
+    if "rate_limit_notice" in raw:
+        val = raw["rate_limit_notice"]
+        _require(isinstance(val, str) and len(val.strip()) <= 200, "限流提示文案须为不超过 200 字的文本")
+        out["rate_limit_notice"] = val.strip()
     return out
 
 
@@ -231,6 +236,7 @@ GROUP_POLICY_ALLOWED_KEYS = {
     "hourly_chat_bubbles",
     "hourly_direct_exempt",
     "mention_suppress_enabled",
+    "rate_limit_notice",
 }
 
 
@@ -273,6 +279,10 @@ def _validate_group_policies(raw: Any, platform: str) -> dict[str, dict[str, Any
         if "mention_suppress_enabled" in ov and ov["mention_suppress_enabled"] is not None:
             _require(type(ov["mention_suppress_enabled"]) is bool, "分群动态抑频开关须为布尔值")
             item["mention_suppress_enabled"] = ov["mention_suppress_enabled"]
+        if "rate_limit_notice" in ov and ov["rate_limit_notice"] is not None:
+            val = ov["rate_limit_notice"]
+            _require(isinstance(val, str) and len(val.strip()) <= 200, "分群限流提示文案须为不超过 200 字的文本")
+            item["rate_limit_notice"] = val.strip()
         if item:
             cleaned[s] = item
     return cleaned
@@ -322,6 +332,9 @@ def _normalize_reply_policy(raw: Any, *, strict: bool = False) -> dict[str, Any]
     st = raw.get("mention_suppress_strength")
     if _is_number(st) and 0.1 <= float(st) <= 3.0:
         base["mention_suppress_strength"] = round(float(st), 4)
+    rln = raw.get("rate_limit_notice")
+    if isinstance(rln, str):
+        base["rate_limit_notice"] = rln.strip()[:200]
     return base
 
 
@@ -368,6 +381,8 @@ def _normalize_group_policies(raw: Any, *, platform: str, strict: bool = False) 
                 strict=strict,
                 field_name=f"group_policies.{s}.mention_suppress_enabled",
             )
+        if isinstance(ov.get("rate_limit_notice"), str):
+            item["rate_limit_notice"] = ov["rate_limit_notice"].strip()[:200]
         if item:
             out[s] = item
     return out

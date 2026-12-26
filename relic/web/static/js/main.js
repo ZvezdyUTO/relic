@@ -174,6 +174,7 @@ async function overview(preferredId) {
       if (bot) {
         Object.assign(session.bot, bot);
         header(session);
+        if (changed) session.refreshPeerShortcut();
         paintMemoryControls(session, config);
         updateJobControls(session, config);
       } else {
@@ -399,6 +400,7 @@ async function selectRole(id, force = false) {
       refreshJob: (sess) => refreshJob(sess, () => config),
       navigate,
       overview,
+      getBots: () => bots,
       paintStickers,
       chatHint,
     });

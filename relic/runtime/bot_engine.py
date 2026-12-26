@@ -1245,6 +1245,46 @@ class BotEngine:
                         )
                         return
 
+            async def _maybe_send_rate_limit_notice(
+                reason_code: str,
+                *,
+                for_bot_peer: bool = False,
+            ) -> bool:
+                """Send optional operator-configured rate-limit notice on direct @ mentions with 60s anti-spam cooldown."""
+                if not direct or private or is_dry_run or self._stopped:
+                    return False
+                notice = str(policy.get("rate_limit_notice") or "").strip()
+                if not notice:
+                    return False
+                now_n = time.time()
+                # Anti-spam & anti-loop guard: at most 1 notice per 60s in a group (never ping-pong notices!).
+                if room.last_rate_notice_ts > 0 and (now_n - room.last_rate_notice_ts) < 60.0:
+                    return False
+                if for_bot_peer and reason_code == "bot_peer_blocked":
+                    return False
+                room.last_rate_notice_ts = now_n
+                try:
+                    sent_mid = await self.send(
+                        chat_type,
+                        chat_id,
+                        {"action": "reply", "bubbles": [notice], "source": "system_notice"},
+                        notice,
+                        0,
+                    )
+                    if target and hasattr(self.store, "mark_answered"):
+                        await asyncio.to_thread(self.store.mark_answered, chat, str(target))
+                    self._safe_log_event(
+                        "sent",
+                        f"已回复自定义限流提示：{notice[:100]}",
+                        chat_key=chat,
+                        trace_id=tracer.trace_id if tracer else "",
+                        detail={"reason": reason_code, "rate_limit_notice": notice, "message_id": str(sent_mid or "")},
+                    )
+                    return True
+                except Exception as exc:
+                    log.debug("rate_limit_notice send failed: %s", type(exc).__name__)
+                    return False
+
             # 2. Pre-LLM hourly rate-limit check
             if not private and self.panel:
                 ok_rate, rate_reason, rate_detail = await asyncio.to_thread(
@@ -1289,6 +1329,7 @@ class BotEngine:
                         trace_id=tracer.trace_id if tracer else "",
                         detail={"reason": rate_reason, **rate_detail},
                     )
+                    await _maybe_send_rate_limit_notice(rate_reason)
                     return
 
             # 2.5. Bot-peer anti-loop rate-limit (applies to BOTH direct @ and proactive turns; never exempt!)
@@ -1359,6 +1400,7 @@ class BotEngine:
                             trace_id=tracer.trace_id if tracer else "",
                             detail={"reason": bp_reason, **bp_detail},
                         )
+                        await _maybe_send_rate_limit_notice(bp_reason, for_bot_peer=True)
                         return
 
             options: set[str] | None = None

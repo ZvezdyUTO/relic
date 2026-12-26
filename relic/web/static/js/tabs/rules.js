@@ -55,6 +55,7 @@ const DEFAULT_REPLY_POLICY = {
   hourly_global_turns: 60,
   hourly_chat_bubbles: 45,
   hourly_direct_exempt: false,
+  rate_limit_notice: "",
   mention_suppress_enabled: true,
   mention_suppress_window_min: 60,
   mention_suppress_threshold: 3,
@@ -93,7 +94,7 @@ function ensureBotPeers(st) {
   return st.bot_peers;
 }
 
-export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, overview, paintStickers, chatHint }) {
+export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, overview, getBots = () => [], paintStickers, chatHint }) {
   const supportsPolicy = !!s.saved.reply_policy;
   $("replyPolicyCard").hidden = !supportsPolicy;
   ensurePolicy(s.saved);
@@ -103,6 +104,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
 
   function policyError() {
     const pol = ensurePolicy(s.state);
+    if (pol.rate_limit_notice.length > 200) return "限流提示不能超过 200 字";
     const [bMin, bMax] = pol.bubble_range;
     if (!Number.isInteger(bMin) || !Number.isInteger(bMax) || bMin < 1 || bMax > 8 || bMin > bMax) {
       return "连发条数需为 1–8 的整数，且最小值不大于最大值";
@@ -131,6 +133,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
       return "动态抑频强度需在 0.1–3.0 之间";
     }
     for (const [gid, ov] of Object.entries(s.state.group_policies || {})) {
+      if (ov.rate_limit_notice?.length > 200) return `群 ${gid} 限流提示不能超过 200 字`;
       if (ov.proactive_interval !== undefined) {
         const iv = ov.proactive_interval;
         if (!Number.isInteger(iv) || (iv !== 0 && (iv < 30 || iv > 86400))) {
@@ -224,7 +227,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     $("saveHint").textContent = error || (s.uploading ? "正在上传表情包…" : s.saved.live_reply !== s.state.live_reply
       ? s.state.live_reply ? "保存后正式开口" : "保存后进入观察模式" : "保存后应用到 " + s.bot.name);
     $("groupCount").textContent = "已启用 " + s.state.enabled_groups.length + " / " + s.rooms.size;
-    $("personaLength").textContent = " · " + s.state.persona.length + " / 600";
+    $("personaLength").textContent = s.state.persona.length + " / 600";
     chatHint(s);
   }
   s.updateDraft = updateDraft;
@@ -233,7 +236,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     const pc = ensurePrivateChat(s.state);
     const error = privateChatError();
     $("privateChatEnabled").checked = pc.enabled;
-    $("privateWhitelistCount").textContent = pc.whitelist.length ? " · " + pc.whitelist.length + " / 500" : " · 不限";
+    $("privateWhitelistCount").textContent = pc.whitelist.length ? pc.whitelist.length + " / 500" : "不限";
     $("privateWhitelistList").hidden = !pc.whitelist.length;
     $("privateWhitelistList").replaceChildren(...pc.whitelist.slice(0, 50).map((id) => {
       const item = button(id + " ×", () => {
@@ -260,10 +263,27 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     updateDraft();
   }
 
+  function siblingAccounts() {
+    const accounts = new Set();
+    for (const bot of getBots()) {
+      if (bot.bot_id === s.id || (bot.platform || "onebot_v11") !== platform()) continue;
+      const id = String(bot.self_id ?? "").trim();
+      if (id !== String(s.bot.self_id) && validUserId(id, platform())) accounts.add(id);
+    }
+    return [...accounts];
+  }
+
+  s.refreshPeerShortcut = () => {
+    const siblings = siblingAccounts();
+    $("fillBotPeers").hidden = !siblings.length;
+    $("fillBotPeers").disabled = siblings.every(id => s.state.bot_peers.accounts.includes(id));
+  };
+
   function paintBotPeers() {
     const bp = ensureBotPeers(s.state);
     const error = botPeersError();
-    $("botPeerCount").textContent = bp.accounts.length ? "已标注 " + bp.accounts.length + " 个" : "未标注";
+    s.refreshPeerShortcut();
+    $("botPeerCount").textContent = bp.accounts.length + " / 100";
     $("botPeerList").hidden = !bp.accounts.length;
     $("botPeerList").replaceChildren(...bp.accounts.slice(0, 50).map((id) => {
       const item = button(id + " ×", () => {
@@ -277,14 +297,14 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     if (error) {
       feedback("botPeerMsg", error, "err");
     } else if (!bp.accounts.length) {
-      feedback("botPeerMsg", "未标注任何机器人账号。", "");
+      feedback("botPeerMsg");
     } else if (bp.hourly_limit === 0) {
-      feedback("botPeerMsg", "已生效：群内完全忽略这 " + bp.accounts.length + " 个机器人账号的消息。", "good");
+      feedback("botPeerMsg", "不回复群内已标注的机器人账号。", "good");
     } else {
       feedback(
         "botPeerMsg",
-        "已生效：单群每小时最多回复这 " + bp.accounts.length + " 个机器人 " + bp.hourly_limit + " 次" +
-          (bp.cooldown_sec > 0 ? "，且间隔至少 " + bp.cooldown_sec + " 秒。" : "。"),
+        "每群每小时合计最多回复 " + bp.hourly_limit + " 次" +
+          (bp.cooldown_sec > 0 ? "，间隔至少 " + bp.cooldown_sec + " 秒。" : "，不限间隔。"),
         "good",
       );
     }
@@ -295,7 +315,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     const { targets, enabled } = s.state.auto_collect;
     const error = targetError();
     $("collect").checked = enabled;
-    $("targetCount").textContent = " · " + targets.length + " / 20";
+    $("targetCount").textContent = targets.length + " / 20";
     $("targetList").hidden = !targets.length;
     $("targetList").replaceChildren(...targets.slice(0, 20).map((id) => {
       const item = button(id + " ×", () => {
@@ -519,6 +539,22 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     $("ovChatTurns").value = ov.hourly_chat_turns ?? "";
     $("ovProactiveTurns").value = ov.hourly_proactive_turns ?? "";
     $("ovChatBubbles").value = ov.hourly_chat_bubbles ?? "";
+    $("ovRateLimitNotice").value = ov.rate_limit_notice ?? "";
+    paintNoticeOverride(ov);
+  }
+
+  function paintNoticeOverride(ov) {
+    const inherited = s.state.reply_policy.rate_limit_notice || "角色默认 · 保持静默";
+    $("ovRateLimitNotice").placeholder = ov.rate_limit_notice === "" ? "本群保持静默" : inherited;
+    $("resetRateLimitNotice").hidden = ov.rate_limit_notice === undefined;
+  }
+
+  function setGroupOverride(gid, next) {
+    if (Object.keys(next).length) s.state.group_policies = { ...s.state.group_policies, [gid]: next };
+    else delete s.state.group_policies[gid];
+    paintNoticeOverride(next);
+    paintRoomHeader();
+    updateDraft();
   }
 
   function writeOverrideFromInputs() {
@@ -526,6 +562,8 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     if (!gid) return;
     const pol = ensurePolicy(s.state);
     const next = {};
+    const notice = s.state.group_policies[gid]?.rate_limit_notice;
+    if (notice !== undefined) next.rate_limit_notice = notice;
     if ($("ovExempt").value) next.hourly_direct_exempt = $("ovExempt").value === "true";
     if ($("ovSuppress").value) next.mention_suppress_enabled = $("ovSuppress").value === "true";
     const numOrNull = (id) => {
@@ -551,11 +589,8 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     const cb = numOrNull("ovChatBubbles");
     if (cb !== null) next.hourly_chat_bubbles = cb;
 
-    if (Object.keys(next).length) s.state.group_policies = { ...s.state.group_policies, [gid]: next };
-    else delete s.state.group_policies[gid];
     $("ovProbSlider").value = (next.direct_reply_prob ?? pol.direct_reply_prob) * 100;
-    paintRoomHeader();
-    updateDraft();
+    setGroupOverride(gid, next);
   }
 
   function paintPolicy() {
@@ -568,6 +603,8 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     $("hourlyGlobalTurns").value = pol.hourly_global_turns;
     $("hourlyChatBubbles").value = pol.hourly_chat_bubbles;
     $("hourlyDirectExempt").checked = !!pol.hourly_direct_exempt;
+    $("polRateLimitNotice").value = pol.rate_limit_notice;
+    $("noticeLength").textContent = pol.rate_limit_notice.length + " / 200";
     $("mentionSuppressEnabled").checked = !!pol.mention_suppress_enabled;
     $("mentionSuppressWindow").value = pol.mention_suppress_window_min;
     $("mentionSuppressThreshold").value = pol.mention_suppress_threshold;
@@ -713,9 +750,28 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     $(id).oninput = onPolicyChange;
   }
   $("hourlyDirectExempt").onchange = onPolicyChange;
+  $("polRateLimitNotice").oninput = () => {
+    const value = $("polRateLimitNotice").value;
+    s.state.reply_policy.rate_limit_notice = value.trim();
+    $("noticeLength").textContent = value.length + " / 200";
+    updateDraft();
+  };
   $("mentionSuppressEnabled").onchange = onPolicyChange;
 
   $("ovExempt").onchange = $("ovSuppress").onchange = writeOverrideFromInputs;
+  $("ovRateLimitNotice").oninput = () => {
+    if (!selectedRoom) return;
+    const ov = { ...s.state.group_policies[selectedRoom] };
+    const notice = $("ovRateLimitNotice").value.trim();
+    if (notice) ov.rate_limit_notice = notice;
+    else delete ov.rate_limit_notice;
+    setGroupOverride(selectedRoom, ov);
+  };
+  $("resetRateLimitNotice").onclick = () => {
+    $("ovRateLimitNotice").value = "";
+    $("ovRateLimitNotice").oninput();
+    $("ovRateLimitNotice").focus();
+  };
   $("ovProbSlider").oninput = () => {
     $("ovDirectProb").value = $("ovProbSlider").value;
     writeOverrideFromInputs();
@@ -740,6 +796,13 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
   };
   $("privateWhitelist").onblur = () => {
     $("privateWhitelist").value = ensurePrivateChat(s.state).whitelist.join(", ");
+  };
+  $("fillBotPeers").onclick = () => {
+    const accounts = [...new Set([...s.state.bot_peers.accounts, ...siblingAccounts()])];
+    if (accounts.length > 100) return toast("合并后超过 100 个账号，请手动添加。");
+    s.state.bot_peers.accounts = accounts;
+    $("botPeerAccounts").value = accounts.join(", ");
+    paintBotPeers();
   };
   $("botPeerAccounts").oninput = () => {
     ensureBotPeers(s.state).accounts = [...new Set($("botPeerAccounts").value.split(/[,，\s\r\n]+/).map((v) => v.trim()).filter(Boolean))];
