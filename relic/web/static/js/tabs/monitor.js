@@ -50,7 +50,7 @@ function paintMetrics(s, metrics, runtime) {
     ["静默", format(day.silent)],
     ["自动收录原话", format(day.auto_collect || 0)],
     ["决策记录 / 异常", `${format(day.traces)} / ${format(day.error)}`],
-    ["平均 / P95 耗时", lat.samples ? `${lat.avg_ms} / ${lat.p95_ms} ms` : "—"],
+    ["平均 / P95 耗时（ms）", lat.samples ? `${lat.avg_ms} / ${lat.p95_ms}` : "—"],
   ];
 
   $("metricsGrid").replaceChildren(...cards.map(([label, val]) => {
