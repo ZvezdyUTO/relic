@@ -1,0 +1,80 @@
+/* 弹层与下拉菜单用同一套纸面、边线和实色投影。 */
+dialog[open], #monitorMore[popover], #nap[popover], .control-options {
+  background:var(--bg); color:var(--ink); border:var(--keyline); border-radius:0;
+  box-shadow:4px 4px 0 var(--black); overscroll-behavior:contain;
+}
+dialog::backdrop,#monitorMore::backdrop { background:#10100e80; backdrop-filter:none; }
+.night dialog::backdrop,.night #monitorMore::backdrop { background:#050506a8; }
+dialog[open]:not(.pp-viewer):not(.action-dialog), #roomPicker[open],
+:is(#corpus,#memory) dialog[open] { padding:var(--gutter); }
+dialog[open] > h2:first-child,
+dialog[open] > .stack > :first-child:is(h2,.row:has(h2)),
+dialog[open] > .action-head {
+  display:flex; align-items:center; gap:10px; min-height:56px;
+  margin:calc(-1 * var(--gutter)) calc(-1 * var(--gutter)) 0;
+  padding:10px var(--gutter); border-bottom:1.5px solid var(--black);
+  color:var(--black); background:var(--yellow);
+}
+dialog[open] :is(h2,.row:has(h2)):first-child :is(h2,.i,button.bare),
+dialog[open] .action-head :is(h2,button.bare,.i),
+#rules dialog[open] :is(h2,h2 .i,.row:first-child button.bare) { color:var(--black); }
+dialog[open] .stack > .row:first-child .tag { background:var(--black); color:var(--yellow); }
+dialog[open] :is(.action-head,.row:first-child) button.bare:hover { background:#15161016; color:var(--black); }
+dialog[open] :is(.action-head,.row:first-child) button.bare:focus-visible { outline-color:var(--black); }
+dialog[open] .tc-diff { border-radius:0; }
+dialog.action-dialog { width:min(480px,100% - 28px); max-height:92dvh; padding:0; }
+dialog[open] > .action-head { margin:0; justify-content:space-between; padding-right:14px; }
+.action-head h2 { font-size:18px; margin:0; }
+.action-head button { padding:0; width:32px; min-height:32px; }
+.action-body { padding:18px var(--gutter); }
+.action-body > p { white-space:pre-wrap; line-height:1.7; }
+.action-body > * + p { margin-top:14px; font-size:13px; color:var(--muted); }
+.action-actions { display:flex; gap:10px; flex-wrap:wrap; justify-content:flex-end; padding:14px var(--gutter); border-top:var(--keyline); }
+.action-actions button { font-weight:700; min-width:84px; border-color:var(--rule); }
+.action-actions .primary { color:var(--black); border-color:var(--black); background:var(--yellow); }
+
+/* 可编辑建议与旧浏览器的选择列表共用浮层，触发控件本身留在原来的表单内。 */
+.control-options {
+  position:fixed; margin:0; padding:0; inset:auto; z-index:1000; overflow:auto; scrollbar-width:thin;
+}
+.control-options [role=option], select option {
+  display:flex; align-items:center; gap:12px; min-height:39px; padding:8px 14px;
+  color:var(--ink); background:var(--bg); border:0; border-bottom:var(--hair);
+  white-space:normal; overflow-wrap:anywhere; font:500 13px/1.5 Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  cursor:pointer;
+}
+.control-options [role=option]:last-child, select option:last-child { border-bottom:0; }
+.control-options [aria-selected=true], select option:checked {
+  background:var(--yellow); color:var(--black); font-weight:700;
+}
+.control-options [aria-selected=true]::after, select option:checked::after { content:"✓"; margin-left:auto; }
+.control-options [role=option]:not([aria-disabled=true]):is(:hover,.highlight),
+select option:enabled:is(:hover,:focus-visible) {
+  box-shadow:inset 3px 0 currentColor; outline:none;
+}
+.control-options [aria-selected=false]:not([aria-disabled=true]):is(:hover,.highlight),
+select option:enabled:not(:checked):is(:hover,:focus-visible) { background:var(--quiet); }
+.control-options [aria-disabled=true], select option:disabled { color:var(--faint); background:var(--quiet); cursor:default; }
+select option[hidden] { display:none; }
+@supports (appearance:base-select) and selector(::picker(select)) {
+  select:not([multiple]):not([size]), select:not([multiple])[size="1"],
+  select:not([multiple]):not([size])::picker(select), select:not([multiple])[size="1"]::picker(select) { appearance:base-select; }
+  select::picker(select) {
+    color:var(--ink); background:var(--bg); border:var(--keyline); border-radius:0; box-shadow:4px 4px 0 var(--black);
+    padding:0; margin-block:4px; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+    min-width:min(220px,90vw); max-width:min(480px,94vw); max-height:min(340px,64dvh);
+  }
+  select:not([multiple]):not([size]), select:not([multiple])[size="1"] {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px;
+    overflow:clip; white-space:nowrap;
+  }
+  select::picker-icon {
+    font-size:10px; color:inherit; background:inherit; z-index:1;
+    padding:3px 12px 3px 5px; margin-right:-12px;
+  }
+  select option::checkmark { display:none; }
+}
+@media (pointer:coarse) {
+  .control-options [role=option], select option { min-height:44px; font-size:14px; }
+  .action-actions button { min-height:44px; }
+}

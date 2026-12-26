@@ -1,3 +1,4 @@
+import { confirmAction } from "../controls.js";
 import { botApi, current, request, run } from "../api.js";
 import { $, badge, button, feedback, format, icon, node, toast } from "../dom.js";
 
@@ -61,7 +62,7 @@ function formatName(id) {
   return id === "live_auto" ? "群自动收集" : importFormats.get(id)?.label || id;
 }
 
-function initFormatGuide(fill) {
+function initFormatGuide(s, fill) {
   let activeId;
   function show(id) {
     activeId = id;
@@ -77,10 +78,13 @@ function initFormatGuide(fill) {
     $("formatChoices").append(chip);
   }
   show("qq_txt");
-  $("useExample").onclick = () => {
+  $("useExample").onclick = async () => {
     const text = $("content").value;
     if (text.trim() && ![...importFormats.values()].some((entry) => entry.example === text)
-      && !confirm("填入示例会替换当前内容并清空发言人筛选，继续吗？")) return;
+      && !await confirmAction("填入示例会替换当前内容并清空发言人筛选，继续吗？", {
+        title: "填入示例", confirmLabel: "确认替换", signal: s.controller.signal,
+      })) return;
+    if (!current(s) || !$("importDialog").open || $("content").value !== text) return;
     $("formatGuide").open = false;
     fill(activeId, importFormats.get(activeId).example);
   };
@@ -448,8 +452,10 @@ export function initMemory(s, { getConfig, patchRole }) {
       info.append(node("strong", b.name));
       if (b.format !== "live_auto" && b.target_speaker) info.append(node("small", b.target_speaker));
       name.append(icon("fileIcon"), info);
-      const remove = button(null, () => {
-        if (!confirm(`删除批次「${b.name}」的全部语料？已有的人物记忆将保留。`)) return;
+      const remove = button(null, async () => {
+        if (!await confirmAction(`删除批次「${b.name}」的全部语料？已有的人物记忆将保留。`, {
+          title: "删除语料批次", confirmLabel: "确认删除", signal: s.controller.signal,
+        })) return;
         changeCorpus("/corpus/delete", { batch_id: b.id });
       }, "bare batch-delete");
       remove.title = "删除批次";
@@ -547,7 +553,7 @@ export function initMemory(s, { getConfig, patchRole }) {
   $("openImport").onclick = () => $("importDialog").showModal();
   $("closeImport").onclick = () => { if (!$("importCard").inert) $("importDialog").close(); };
   $("importDialog").oncancel = (e) => { if ($("importCard").inert) e.preventDefault(); };
-  const showFormat = initFormatGuide((id, example) => {
+  const showFormat = initFormatGuide(s, (id, example) => {
     clearSource();
     $("content").value = example;
     $("contentLabel").textContent = "示例内容（可编辑）";

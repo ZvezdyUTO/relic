@@ -1,3 +1,4 @@
+import { confirmAction } from "../controls.js";
 import { paintPolicyStatus } from "../policy.js";
 import { botApi, current, run, tokenKey } from "../api.js";
 import { $, format, node, toast } from "../dom.js";
@@ -319,7 +320,9 @@ export function initMonitor(s) {
     s.searchTimer = setTimeout(() => $("eventKind").onchange(), 240);
   };
   $("clearObs").onclick = () => run(s, $("clearObs"), null, async () => {
-    if (!confirm("清空当前角色所有会话的事件和决策记录？筛选范围不影响清空操作，遥测计数将保留。")) return;
+    if (!await confirmAction("清空当前角色所有会话的事件和决策记录？筛选范围不影响清空操作，遥测计数将保留。", {
+      title: "清空追踪记录", confirmLabel: "确认清空", signal: s.controller.signal,
+    })) return;
     await botApi(s, "/observability/clear", {});
     resetSelection(s);
     toast("追踪记录已清空");

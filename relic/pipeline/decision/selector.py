@@ -409,8 +409,9 @@ class FullCorpusSelector:
         attempted_model = False
 
         if not ctx.direct and has_model and hasattr(self.gateway, "check_proactive_worthwhile"):
+            gate_args = {"chat_override": ctx.chat_model_override} if ctx.chat_model_override else {}
             gate_spec = (
-                self.gateway.proactive_gate_spec()
+                self.gateway.proactive_gate_spec(**gate_args)
                 if hasattr(self.gateway, "proactive_gate_spec")
                 else None
             )
@@ -418,7 +419,7 @@ class FullCorpusSelector:
                 notify(gate_spec.model, "主动插话门控判断中…")
             worthwhile, gate_info = await self.gateway.check_proactive_worthwhile(
                 conversation_block=format_conversation_block(ctx),
-                bot_name=ctx.bot_name,
+                bot_name=ctx.bot_name, **gate_args,
             )
             if gate_info.get("enabled"):
                 gate_status = {"pass": "插话门控通过", "reject": "插话门控拒绝"}

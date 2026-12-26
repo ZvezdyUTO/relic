@@ -6,29 +6,44 @@
   background:var(--gold); border-radius:50%;
 }
 :is(#crossRules,#privateRules) { container-type:inline-size; }
-#crossRules :is(.cols,.stack) { gap:14px; }
-:is(#crossRules,#privateRules) .card { padding:clamp(16px,2cqi,24px); background:var(--card); border-color:var(--line); }
+#crossRules .cols { gap:0; align-items:stretch; min-height:var(--page-height); }
+#crossRules .cols > .stack:not(.card) { gap:0; border-left:var(--keyline); }
+#crossRules .cols > .stack > .card + .card { border-top:var(--keyline); padding-block:17px; }
+#crossRules .cols > .card > div:has(#startHour) { padding-top:3px; }
+#crossRules .time { gap:12px; }
+#crossRules .time select { padding-inline:11px; }
+#crossRules #replyPolicyCard { gap:15px; }
+#crossRules #replyPolicyCard h3 { padding-top:3px; }
+#crossRules #botPeerCount { background:var(--yellow); color:var(--black); font-weight:700; }
+#crossRules .check strong { font-size:14px; }
+#privateRules #privateWhitelist { margin-top:10px; }
+#privateRules .card.stack > label.field {
+  border-top:var(--hair); margin-inline:calc(-1 * var(--gutter)); padding:17px var(--gutter) 0;
+}
+:is(#privateRules,#crossRules) .tags:empty { display:none; }
+:is(#crossRules,#privateRules) .card { padding:0 var(--gutter) 20px; gap:15px; }
 :is(#crossRules,#privateRules) .card > :first-child:has(h2),#crossRules .card > h2 {
-  padding-bottom:14px; border-bottom:1px solid var(--line);
+  min-height:55px; margin-inline:calc(-1 * var(--gutter)); padding:0 var(--gutter); border-bottom:var(--keyline);
 }
 :is(#crossRules,#privateRules) h2 { font-size:16px; gap:8px; }
-:is(#crossRules,#privateRules) h2 .i { width:18px; height:18px; color:var(--mint); }
+:is(#crossRules,#privateRules) h2 .i { width:18px; height:18px; color:var(--ink); }
 :is(#crossRules,#privateRules) :is(.sub,small) { font-size:12.5px; line-height:1.6; }
 :is(#crossRules,#privateRules) :is(input[type=number],select) { font:14px var(--mono); }
 :is(#crossRules,#privateRules) :is(.tags,.chip) { min-width:0; overflow-wrap:anywhere; }
 :is(#crossRules,#privateRules) .tags { max-height:144px; overflow:auto; }
 :is(#crossRules,#privateRules) .chip { font:12px var(--mono); }
 :is(#crossRules,#privateRules) .chip:hover { color:var(--red); }
-#crossRules .limit-row { border-block:1px solid var(--line); padding-block:16px; }
+#crossRules .limit-row { margin:2px calc(-1 * var(--gutter)) 0; padding:17px var(--gutter); border-block:var(--hair); }
 #crossRules .limit-value { display:flex; align-items:center; gap:8px; color:var(--muted); flex:none; font-size:13px; }
 #crossRules .limit-value input { width:98px; text-align:right; color:var(--ink); }
 #crossRules .check small,#crossRules .limit-row small { display:block; margin-top:4px; }
-#crossRules #mentionSuppressFields { grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
-#crossRules .pair { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+#crossRules #mentionSuppressFields { grid-template-columns:repeat(3,minmax(0,1fr)); gap:13px; }
+#crossRules .pair { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
 #crossRules .time { margin-top:8px; }
 #privateRules .num { font:12px var(--mono); color:var(--muted); }
 @container (max-width:750px) {
-  #crossRules .cols { grid-template-columns:minmax(0,1fr); }
+  #crossRules .cols { grid-template-columns:minmax(0,1fr); min-height:0; }
+  #crossRules .cols > .stack:not(.card) { border-left:0; border-top:var(--keyline); }
 }
 @container (max-width:390px) {
   #crossRules #mentionSuppressFields { font-size:12px; gap:6px; }

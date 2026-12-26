@@ -1,3 +1,4 @@
+import { confirmAction, initControls } from "./controls.js";
 import { lastTab, lastView, onlineFirst, panelId, rememberApi, rememberTab, roleOnline } from "./navigation.js";
 import {
   authCancelled,
@@ -24,6 +25,7 @@ const workspaceTemplate = $("botView").cloneNode(true);
 let overviewSeq = 0, overviewTimer;
 let bots = [], config = {}, apiDirty = false, apiBusy = false, creating = false;
 
+initControls();
 initAuthDialog();
 
 function menu(open) {
@@ -32,15 +34,19 @@ function menu(open) {
 }
 $("menu").onclick = () => menu(true);
 $("closeMenu").onclick = $("shade").onclick = () => menu(false);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") menu(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.target.closest("dialog")) menu(false); });
 
 async function canLeave() {
   const session = getActiveSession();
   if (session?.groupSaving && !await session.groupSaving) return false;
   if (session !== getActiveSession()) return false;
   if (session?.saving || session?.harnessBusy || apiBusy || creating) { toast("请等待保存完成"); return false; }
-  return !(session?.dirty || session?.connectionDirty || session?.webDirty || session?.harnessDirty || apiDirty) ||
-    confirm("有未保存的更改。放弃这些更改并离开吗？");
+  if (!(session?.dirty || session?.connectionDirty || session?.webDirty || session?.harnessDirty || apiDirty)) return true;
+  const discard = await confirmAction("有未保存的更改。放弃这些更改并离开吗？", {
+    title: "离开当前页面", confirmLabel: "放弃更改", signal: session?.controller.signal,
+  });
+  return discard && session === getActiveSession() && !session?.groupSaving &&
+    !session?.saving && !session?.harnessBusy && !apiBusy && !creating;
 }
 
 window.addEventListener("beforeunload", (e) => {
@@ -89,8 +95,8 @@ function navigate(view, id = "") {
   $("shared").hidden = view !== "api";
   $("launch").hidden = view !== "empty";
   $("problem").hidden = $("savebar").hidden = $("roleActions").hidden = true;
-  $("roleTitle").textContent = view === "api" ? "模型接入与推理引擎" : "Relic";
-  $("identity").textContent = view === "api" ? "全局设置 · 所有角色共享，保存后自动生效" : view === "empty" ? "多平台纯原话记忆体控制台" : "正在加载角色…";
+  $("roleTitle").textContent = view === "api" ? "模型与接入" : "Relic";
+  $("identity").textContent = view === "api" ? "全局设置 · 所有角色共享" : view === "empty" ? "多平台纯原话记忆体控制台" : "正在加载角色…";
   $("toast").textContent = "";
   window.scrollTo(0, 0);
   renderRoles();
@@ -267,7 +273,9 @@ function initPlatformBar(s) {
       throw Error("连接设置中也有 WebUI 修改，请先重置其中一处。");
     }
     if (body.webui_token && !body.webui_url) throw Error("请输入 WebUI 地址。");
-    if (!body.webui_url && s.bot.webui_url && !confirm("确定移除 WebUI 地址和已保存的令牌？")) return;
+    if (!body.webui_url && s.bot.webui_url && !await confirmAction("确定移除 WebUI 地址和已保存的令牌？", {
+      title: "移除 WebUI 配置", confirmLabel: "确认移除", signal: s.controller.signal,
+    })) return;
     const result = await botApi(s, "/napcat/config", body);
     patchRole(s, { webui_url: result.webui_url, has_webui_token: result.has_webui_token });
     fillWeb();
@@ -286,7 +294,9 @@ function initPlatformBar(s) {
 
 async function restartNap(s) {
   if (!current(s) || s.napBusy) return;
-  if (!confirm(`重启「${s.bot.name}」的本地 NapCat 进程？\n仅影响当前角色，重启后约需 5～15 秒自动重连上线。`)) return;
+  if (!await confirmAction(`重启「${s.bot.name}」的本地 NapCat 进程？\n仅影响当前角色，重启后约需 5～15 秒自动重连上线。`, {
+    title: "重启 NapCat", confirmLabel: "确认重启", signal: s.controller.signal,
+  }) || !current(s) || s.napBusy) return;
   clearTimeout(s.napTimer);
   const ticket = ++s.napSeq;
   const valid = () => current(s) && ticket === s.napSeq;
@@ -531,7 +541,10 @@ async function modelAction(test) {
       clear_key: $("clearKey").checked,
     });
     if (body.clear_key) body.api_key = "";
-    if (config.has_api_key && (body.clear_key || (!body.base_url && !body.api_key)) && !confirm("将清空所有角色共用的 API Key，继续吗？")) return;
+    if (config.has_api_key && (body.clear_key || (!body.base_url && !body.api_key)) &&
+        !await confirmAction("将清空所有角色共用的 API Key，继续吗？", {
+          title: "清空 API Key", confirmLabel: "确认清空", signal: s.controller.signal,
+        })) return;
   }
   apiBusy = true;
   await run(s, $("apiForm"), "apiMsg", async () => {

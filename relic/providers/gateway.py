@@ -200,8 +200,14 @@ class OpenAICompatGateway:
             first = targets[0] if targets else None
             backend = chat_override.get("model_backend") or (first.backend if first else "openai")
             base = next((t for t in targets if t.backend == backend), None)
-            model = chat_override.get("model_id") or (base.model if base else "")
-            effort = chat_override.get("model_effort") or (base.effort if base else "")
+            if backend.startswith("acp:") and routing["primary"]["backend"] != backend:
+                # A fast or backup route on this process isn't its default reply model.
+                saved = self._harness_cfg["defaults"].get(backend[4:], {})
+                default_model, default_effort = saved.get("reply", ""), saved.get("reply_effort", "")
+            else:
+                default_model, default_effort = (base.model, base.effort) if base else ("", "")
+            model = chat_override.get("model_id") or default_model
+            effort = chat_override.get("model_effort") or (default_effort if model == default_model else "")
             same = next((t for t in targets if (t.backend, t.model) == (backend, model)), None)
             override = self._target("primary", {
                 "backend": backend, "model": model, "effort": effort,
@@ -333,13 +339,37 @@ class OpenAICompatGateway:
                                max_tokens=60, timeout=target.timeout)
         return parse_vision_labels((await self.infer(target, req)).text)
 
-    def proactive_gate_spec(self, cfg: dict | None = None) -> RouteTarget | None:
-        return self._aux_target("proactive_gate", cfg)
+    def proactive_gate_spec(
+        self, cfg: dict | None = None, *, chat_override: Mapping[str, str] | None = None,
+    ) -> RouteTarget | None:
+        gate = self._aux_target("proactive_gate", cfg)
+        if not self.allow_models or not chat_override:
+            return gate
+        routing = self._harness_cfg["routing"]
+        backend = chat_override.get("model_backend") or routing["primary"]["backend"]
+        if not backend.startswith("acp:"):
+            return gate
+        saved = self._harness_cfg["defaults"].get(backend[4:], {})
+        model = chat_override.get("gate_model_id")
+        # Legacy reply-only overrides must not silently enable a disabled gate.
+        if not model and not saved and gate is None:
+            return None
+        base = gate if gate and gate.backend == backend else None
+        default_model = base.model if base else saved.get("gate", "")
+        effort = base.effort if base else saved.get("gate_effort", "")
+        model = model or default_model
+        override = self._target("proactive_gate", {
+            "backend": backend, "model": model, "effort": effort if model == default_model else "",
+            "pool": base.pool if base and model == base.model else "",
+            "timeout": routing["proactive_gate"]["timeout"],
+        })
+        return override or gate
 
     async def check_proactive_worthwhile(
         self, *, conversation_block: str, bot_name: str, cfg: dict | None = None,
+        chat_override: Mapping[str, str] | None = None,
     ) -> tuple[bool, dict[str, Any]]:
-        spec = self.proactive_gate_spec(cfg)
+        spec = self.proactive_gate_spec(cfg, chat_override=chat_override)
         if spec is None:
             return True, {"enabled": False}
         model = spec.model

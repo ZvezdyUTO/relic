@@ -1,4 +1,6 @@
 import { $, button, icon, node, toggle } from "../dom.js";
+import { confirmSwitch } from "./harness-board.js";
+import { primary } from "./harness-routing.js";
 import { paintRoomModels } from "./models.js";
 
 const INTERVAL = "proactive_interval";
@@ -102,10 +104,10 @@ export function initTuning(s, { changed, savePolicy }) {
     if (id !== room && undo?.room) resetUndo();
     room = id;
     for (const update of refresh) update();
-    paintRoomModels(s, models, room ? own() : null, ({ backend, model, effort }) => {
+    paintRoomModels(s, models, room ? own() : null, ({ backend, model, effort, gate }) => {
       if (id !== room) return;
       const next = { ...own() };
-      for (const [key, value] of Object.entries({ model_backend: backend, model_id: model, model_effort: effort })) {
+      for (const [key, value] of Object.entries({ model_backend: backend, model_id: model, model_effort: effort, gate_model_id: gate })) {
         if (value) next[key] = value;
         else delete next[key];
       }
@@ -115,7 +117,7 @@ export function initTuning(s, { changed, savePolicy }) {
       changed();
       revert.hidden = false;
       refreshStatus();
-    });
+    }, room);
     revert.hidden = !undo || undo.room !== room;
     refreshStatus(message, invalid);
   }
@@ -141,6 +143,15 @@ export function initTuning(s, { changed, savePolicy }) {
     if (!undo || undo.room !== room) return;
     const last = undo;
     if (room) {
+      if (own().model_backend !== last.previous.model_backend) {
+        const global = primary(s.models);
+        const target = last.previous.model_backend || global;
+        const session = { bot_name: s.bot.name, chat_key: room, group_name: s.rooms.get(room) };
+        const accepted = await confirmSwitch(s, own().model_backend || global, target, [session], {
+          override: last.previous, reset: !last.previous.model_backend,
+        });
+        if (!accepted || last !== undo || last.room !== room || s.controller.signal.aborted) return;
+      }
       putGroup(s.state, room, last.previous);
       changed();
     } else if (!await savePolicy(state => last.apply(state, true)) || s.controller.signal.aborted) return;

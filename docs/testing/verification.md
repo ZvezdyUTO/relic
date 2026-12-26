@@ -8,6 +8,9 @@
 # 全量单元测试与回归套件
 ./start test
 
+# 控制台交互和路由逻辑（Node.js）
+node --test tests/*.test.mjs
+
 # 单独运行指定测试模块
 .venv/bin/python -m unittest tests.test_runtime_concurrency -v
 
@@ -33,6 +36,7 @@ python3 scripts/check_docs.py --stale
 - `BotManager` 启停与 `epoch` 守卫、并发回溯乱序、叫停与发中记账保护：`tests/test_runtime_concurrency.py`
 - 白名单隐私隔离、观察模式试跑、全链路 Trace、工作线程 SSE 投递：`tests/test_observability_trace.py`
 - 实时阶段、进度采样与隐私、模型重试及同群消息关联：`tests/test_inference_progress.py`
+- ACP 实例隔离、分群两路模型继承和配置热更新见 `tests/test_acp_harness.py` 与 `tests/test_web_api.py`。
 - Web 安全头、Host/Origin/`X-Relic`/`X-Admin-Token` 门禁、Webhook 豁免与 API：`tests/test_web_api.py`
 - CLI 入口、`server.lock` 互斥、环境变量端口解析与离线目录挂载：`tests/test_cli_and_provisioning.py`
 - 文档结构与机械一致性：`tests/test_docs_integrity.py`

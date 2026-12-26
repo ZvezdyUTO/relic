@@ -80,7 +80,7 @@ def validate_harness_entry(obj: dict) -> HarnessEntry:
 
 
 def validate_harness_config(values: dict[str, Any]) -> dict[str, Any]:
-    keys = {"version", "rev", "source", "harnesses", "routing"}
+    keys = {"version", "rev", "source", "harnesses", "routing", "defaults"}
     if not isinstance(values, dict) or values.keys() - keys or values.get("version", 2) != 2:
         raise ValueError("无效的 Harness 配置或版本")
     source = values.get("source", "panel")
@@ -107,7 +107,16 @@ def validate_harness_config(values: dict[str, Any]) -> dict[str, Any]:
             backend=backend, model=_text(slot, "model", 160), effort=_text(slot, "effort", 40),
             pool=_text(slot, "pool", 80), timeout=_integer(slot, "timeout", timeout, 5, 600),
         )
-    return dict(version=2, rev=rev, source=source, harnesses=harnesses, routing=routing)
+    defaults = values.get("defaults", {})
+    if not isinstance(defaults, dict) or defaults.keys() - ids:
+        raise ValueError("默认模型必须属于已配置的 Harness")
+    limits = {"gate": 160, "reply": 160, "gate_effort": 40, "reply_effort": 40}
+    saved = {}
+    for hid, models in defaults.items():
+        if not isinstance(models, dict) or models.keys() - limits.keys():
+            raise ValueError("Harness 默认模型格式有误")
+        saved[hid] = {key: _text(models, key, limit) for key, limit in limits.items()}
+    return dict(version=2, rev=rev, source=source, harnesses=harnesses, routing=routing, defaults=saved)
 
 
 def default_harness_config() -> dict[str, Any]:

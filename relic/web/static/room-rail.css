@@ -1,6 +1,6 @@
 #rules {
-  --room-allow: #69adff;
-  --room-block: #ff727e;
+  --room-allow: var(--blue);
+  --room-block: var(--red);
   --room-outline: color-mix(in srgb, var(--mint) 34%, var(--line));
 }
 .room-bar {
@@ -8,9 +8,8 @@
   align-items: center;
   min-width: 0;
   gap: 4px;
-  padding: 5px 7px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
+  padding: 0 16px 0 0;
+  border-bottom: var(--keyline);
   background: var(--card);
   container: room-bar / inline-size;
 }
@@ -19,7 +18,7 @@
   white-space: nowrap;
   font-weight: 500;
   min-height: 32px;
-  border-radius: 7px;
+  border-radius: 0;
 }
 .room-bar .room-tab, .room-bar .room-arrow, .room-bar .room-voice {
   border: none;
@@ -29,25 +28,23 @@
 #roleDefaults {
   position: relative;
   gap: 8px;
-  height: 36px;
-  padding: 0 12px;
-  margin-right: 12px;
-  background: #202836;
-}
-#roleDefaults::after {
-  content: "";
-  position: absolute;
-  right: -9px;
-  height: 22px;
-  border-right: 1px solid var(--line);
+  height: 54px;
+  padding: 0 var(--gutter);
+  font-weight: 700;
+  margin: 0;
+  border-right: var(--keyline);
+  background: var(--bg);
 }
 #roleDefaults[aria-current=true], .room-unit.picked {
-  color: var(--mint);
-  background: var(--teal);
-  box-shadow: inset 0 0 0 1px var(--room-outline);
+  color: var(--black);
+  background: var(--yellow);
+  --room-outline: #342f2280;
+  --room-allow: #1745ae;
+  --room-block: #af251c;
+  --gold: #865208;
 }
-#roleDefaults[aria-current=true] { font-weight: 600; }
-#manageRooms { height: 32px; padding: 0 10px; margin-inline: 3px 2px; background: var(--well); }
+.room-bar :is(.room-arrow,.room-tab):hover:not(:disabled,[aria-current=true]) { background: var(--quiet); }
+#manageRooms { border-radius: 2px; height: 32px; padding: 0 10px; margin-inline: 8px 2px; background: var(--bg); }
 #manageRooms:hover { border-color: var(--mint); color: var(--mint); }
 .room-bar .room-arrow { padding: 0; width: 24px; height: 40px; font: 22px var(--mono); }
 .room-bar .room-arrow:disabled { opacity: .35; }
@@ -56,8 +53,8 @@
   flex: 1 1 0;
   min-width: 0;
   align-items: center;
-  gap: 3px;
-  padding-block: 2px;
+  gap: 0;
+  padding: 0;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -79,7 +76,8 @@
   flex: none;
   min-width: 0;
   max-width: min(235px, calc(100% - 10px));
-  border-radius: 8px;
+  height: 54px;
+  border-inline-end: var(--hair);
 }
 .room-unit.picked { max-width: min(272px, calc(100% - 9px)); }
 .room-unit .room-tab {
@@ -92,8 +90,8 @@
 #roomTabs .picked .room-tab {
   padding-right: 9px;
   background: transparent;
-  color: var(--mint);
-  font-weight: 600;
+  color: var(--black);
+  font-weight: 700;
 }
 .room-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .room-dot {
@@ -171,10 +169,9 @@
 }
 @container room-bar (max-width: 490px) {
   #roleDefaults { padding: 0 6px; font-size: 12px; margin-right: 0; }
-  #roleDefaults::after, #roleDefaults .i { display: none; }
+  #roleDefaults .i { display: none; }
   #manageRooms { margin: 0; padding-inline: 6px; }
   .room-bar .room-arrow { width: 16px; }
-  #roomTabs { gap: 2px; }
   #roomTabs .room-tab { padding-inline: 5px; height: 36px; gap: 5px; }
   #roomTabs .picked .room-tab { padding-right: 5px; }
   #roomTabs .room-voice { width: 30px; height: 32px; margin-right: 1px; }
@@ -182,7 +179,7 @@
   .room-dot { width: 7px; height: 7px; }
 }
 @media (max-width: 760px) {
-  .room-bar { gap: 1px; padding: 3px; }
+  .room-bar { gap: 1px; padding: 0 4px 0 0; }
   #roomPicker { padding: 14px; }
   #groups .room-avatar { width: 27px; height: 27px; }
   #groups .room-jump { gap: 6px; font-size: 12px; }

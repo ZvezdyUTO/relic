@@ -1,0 +1,147 @@
+/* 同一套油墨色用于控件、追踪、规则和接入页。黄色选中面始终配深色字。 */
+:root {
+  color-scheme:light;
+  --bg:#fffcf4; --well:#fffef9; --card:var(--bg); --button:#f8f6ee; --quiet:#eeeee7;
+  --ink:#171815; --muted:#494a44; --faint:#66675d;
+  --line:#cdccc1; --edge:#797970; --rule:#191a15;
+  --yellow:#ffda40; --black:#151610; --blue:#2448bd; --green:#08714c; --red:#b72723;
+  --mint:#2148bb; --teal:#e8ecfc; --gold:#865208; --amber:#fff0b9; --purple:#61429d;
+  --sidebar:var(--yellow); --select-rail:var(--bg); --rail-sub:#453c16; --rail-line:#191a1559;
+  --logo:var(--black); --on-logo:var(--yellow);
+  --batch:#f2f1ea; --code:#edeee9; --dots:#17181527;
+  --hair:1px solid var(--line); --keyline:1.5px solid var(--rule);
+  --gutter:22px; --bar-height:79px; --tabs-height:47px;
+  --page-height:calc(100dvh - var(--bar-height) - var(--tabs-height));
+  --mono:"Liberation Mono","Noto Sans Mono CJK SC",monospace;
+  font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+}
+:root.night {
+  color-scheme:dark;
+  --bg:#181817; --well:#1d1d1b; --button:#22221f; --quiet:#262623;
+  --ink:#f8f5e9; --muted:#c4c3ba; --faint:#a3a39b;
+  --line:#41413b; --edge:#87877f; --rule:#aaa99e;
+  --yellow:#ffda38; --blue:#9dbbff; --green:#77dfa8; --red:#ff8271;
+  --mint:var(--yellow); --teal:#373421; --gold:#ffd467; --amber:#453816; --purple:#cfb6ff;
+  --sidebar:#111110; --select-rail:var(--yellow); --rail-sub:#c3c2b8; --rail-line:var(--line);
+  --logo:var(--yellow); --on-logo:var(--black);
+  --batch:#22221f; --code:#20201e; --dots:#f6eac324;
+}
+@media (max-width:760px) {
+  :root { --gutter:14px; }
+}
+
+/* 侧栏在角色很多时独立滚动，创建入口和服务状态保持可达。 */
+aside { border-right:2px solid var(--rule); overflow:auto; }
+aside > :not(#roles) { flex-shrink:0; }
+aside .logo,.wordmark-dot { color:var(--logo); fill:var(--logo); }
+#chip path[fill] { fill:var(--on-logo); }
+.role-label { min-height:30px; padding:0 20px 10px; line-height:20px; }
+#roleCount,.railfoot .row { color:var(--rail-sub); }
+#roles { padding:0; min-height:min(94px,30dvh); scrollbar-width:thin; }
+#roles:empty { min-height:0; }
+#roles .role { min-height:94px; margin:0; border:0; border-radius:0; padding:10px 20px; gap:12px; border-bottom:1px solid var(--rail-line); background:transparent; color:var(--ink); }
+#roles .role:first-child { border-top:2px solid var(--rule); }
+#roles .role:hover,#newRole:hover,#navApi:hover,#themeToggle:hover { background:color-mix(in srgb,var(--ink) 7%,transparent); }
+#roles .role small { color:var(--rail-sub); }
+#roles .role[aria-current=true],#navApi[aria-current=true] { background:var(--select-rail); color:var(--black); border-bottom:1.5px solid var(--black); }
+#roles .role[aria-current=true] small { color:#45463f; }
+:root.night #roles .role[aria-current=true] small { color:#40370f; }
+#roles .role[aria-current=true] .role-avatar:not([data-online=false]) { --ring:45 113 186; }
+.role-avatar > .i { color:var(--rail-sub); }
+#roles .role[aria-current=true] .role-avatar > .i { color:var(--black); --on-logo:var(--yellow); }
+#newRole { margin:0; border:0; border-bottom:var(--keyline); border-radius:0; min-height:51px; background:transparent; color:var(--ink); font-weight:750; }
+#newRole .i { width:18px; height:18px; }
+.railfoot { border-top:var(--keyline); padding:10px 0 12px; gap:10px; }
+.railfoot .row { padding-inline:18px; gap:6px; }
+#navApi { padding-inline:20px; color:var(--ink); font-weight:700; border-radius:0; }
+#themeToggle { flex:none; padding:5px; width:32px; height:32px; color:var(--ink); }
+#themeToggle svg { width:17px; height:17px; }
+#roles .role:focus-visible,#navApi:focus-visible,#newRole:focus-visible,.tabs button:focus-visible { outline-offset:-3px; }
+
+@media (max-width:1160px) {
+  #roles .role { padding-inline:13px; gap:10px; }
+  .railfoot .row { padding-inline:12px; }
+}
+@media (max-height:610px) {
+  .brand { padding-block:12px; }
+  .role-label { padding-bottom:6px; }
+  #roles .role { min-height:76px; padding-block:7px; }
+  .railfoot { padding-block:4px; gap:0; }
+}
+@media (max-width:340px) {
+  aside .brand { padding-inline:13px; gap:8px; }
+  aside .wordmark { width:95px; }
+}
+
+/* 画布与栏线齐边。内容留白由各栏内部负责。 */
+main { min-height:100dvh; background:var(--bg); }
+main .bar { min-height:var(--bar-height); padding:9px var(--gutter); }
+main > header { background:var(--bg); border-bottom:var(--keyline); }
+h1,h2,h3,.role strong,.role-label strong { font-weight:800; -webkit-text-stroke:.18px currentColor; }
+h2 .i { color:var(--ink); }
+#replySafety { border:var(--keyline); background:transparent; border-radius:3px; }
+#replySafety[aria-checked=true] i::before { background:var(--bg); }
+#roleActions #monitorNapToggle { background:transparent; border-color:transparent; border-right-color:var(--line); }
+#policyStatus summary strong,#policyStatus summary .tag:not(.warn) { font-weight:600; }
+#policyStatus summary .tag:not(.warn) { color:var(--ink); }
+.role-nav .tabs button { padding:0 4px; border:0; color:var(--muted); font-size:14px; }
+.role-nav .tabs button[aria-current=true] { color:var(--black); background:linear-gradient(transparent 19%,var(--yellow) 19% 82%,transparent 82%); font-weight:750; }
+.role-nav .tabs button[aria-current=true].has-draft::after { background:#865208; }
+#launch .art { color:var(--ink); }
+#launch .art g { stroke:var(--edge); }
+#launch .art g circle { fill:var(--bg); }
+#launch .art > path { stroke:var(--ink); }
+#launch .art use { color:var(--logo); }
+#savebar { bottom:0; border-top:var(--keyline); padding:12px var(--gutter); background:var(--bg); }
+#toast { color:var(--bg); background:var(--ink); border-radius:2px; }
+@media (max-width:760px) {
+  #savebar { flex-wrap:wrap; gap:6px 12px; }
+  #savebar .actions { margin-left:auto; }
+}
+
+/* 表情包的上传、缓存和角色列表纵向连续排列。 */
+#stickers,#stickers > .card { gap:0; }
+#stickers > .card + .card { border-top:var(--keyline); }
+#stickers > .card > .row:first-child,#sandbox > .row:first-child {
+  min-height:64px; padding:10px var(--gutter); border-bottom:var(--keyline);
+}
+#stickers h2 { font-size:16px; }
+#stickerHint { margin:16px var(--gutter) 0; padding:0; background:none; }
+#upload { padding:16px var(--gutter) 20px; gap:16px; }
+#upload .pair { gap:22px; }
+#upload :is(#imageFile,#imageLabel) { min-height:41px; padding-block:7px; }
+#imageFile::file-selector-button { border-radius:0; padding:3px 10px; margin-right:12px; border:1px solid var(--edge); background:var(--bg); color:var(--ink); font-weight:600; }
+#upload .actions { gap:15px; }
+#cached { padding:0; }
+#cached summary { padding:14px var(--gutter); color:var(--ink); font-size:14px; }
+#cachedList { margin-top:0; padding:0 var(--gutter) 16px; }
+#cachedList .item { padding:10px 0; }
+#noStickers { padding:clamp(54px,11vh,115px) var(--gutter); }
+
+/* 试聊记录独立滚动，输入区按引用和选项行高自动伸缩。 */
+#sandbox { height:var(--page-height); min-height:540px; gap:0; grid-template-rows:auto minmax(150px,1fr) auto; }
+#sandbox #chat { min-height:0; height:auto; padding:22px var(--gutter); scrollbar-width:thin; scrollbar-color:var(--edge) transparent; }
+#chat:has(> .empty:only-child) {
+  display:grid; place-items:center;
+  background:radial-gradient(ellipse 45% 70% at center,var(--bg) 28%,transparent 100%),
+    radial-gradient(circle,color-mix(in srgb,var(--muted) 17%,transparent) .65px,transparent .95px) center/9px 9px,var(--bg);
+}
+#chat .empty { padding:0; }
+#chat .empty strong { font-size:18px; line-height:1.6; letter-spacing:-.25px; margin-bottom:6px; }
+#chat .message.me .avatar { background:var(--yellow); color:var(--black); }
+#chatForm { border-top:var(--keyline); padding:0 var(--gutter) 18px; gap:12px; }
+#quote { margin:0 calc(-1 * var(--gutter)); padding:12px var(--gutter); border-bottom:var(--hair); }
+#quote summary { font-size:13px; }
+#quote[open] { padding-bottom:16px; }
+#chatForm > .flex { align-items:stretch; gap:10px; }
+#message { min-height:44px; padding-inline:14px; }
+#send { min-width:100px; }
+#chatForm .actions { gap:10px 24px; }
+#chatForm input[type=checkbox] { accent-color:var(--yellow); }
+#chatHint { font-size:12px; color:var(--muted); line-height:1.65; }
+@media (max-width:760px) {
+  #sandbox { height:auto; min-height:0; grid-template-rows:auto clamp(250px,45dvh,520px) auto; }
+  #send { min-width:72px; }
+  #chatForm .actions { gap:10px 14px; }
+  #upload .pair { gap:14px; }
+}

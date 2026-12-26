@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from relic import APP_VERSION
+from relic.domain.settings import effective_chat_model_override, replace_chat_models
 from relic.providers.openai_compat import fetch_openai_models
 from relic.storage.registry_repo import url_origin
 from relic.web.deps import WebContext
@@ -70,11 +71,33 @@ def build_system_router(ctx: WebContext) -> APIRouter:
 
         return await asyncio.to_thread(_collect)
 
+    # Keep the target seen in a switch confirmation stable through the room write.
+    model_writes = asyncio.Lock()
+
+    def model_rooms() -> list[dict[str, Any]]:
+        rooms = []
+        for card in ctx.reg.cards():
+            bid = card["bot_id"]
+            try:
+                panel = ctx.manager.get_panel_cached(bid)
+            except KeyError:
+                continue  # A role can disappear between the registry and panel reads.
+            rev, state = panel.state()
+            names = panel.list_rooms()
+            for chat in state["enabled_groups"]:
+                rooms.append({
+                    "bot_id": bid, "bot_name": card["name"], "chat_key": chat,
+                    "group_name": names.get(chat) or chat, "rev": rev,
+                    "override": effective_chat_model_override(state["group_policies"], chat) or {},
+                })
+        return rooms
+
     async def harness_state() -> dict[str, Any]:
         cfg = await asyncio.to_thread(ctx.reg.get_api_config)
         return {
             "config": cfg["harness"], "api": await asyncio.to_thread(ctx.reg.api_config_public),
             "runtime": await ctx.manager.harness_runtime_summary(cfg),
+            "rooms": await asyncio.to_thread(model_rooms),
         }
 
     @router.get("/api/models/state")
@@ -82,19 +105,68 @@ def build_system_router(ctx: WebContext) -> APIRouter:
     async def get_harness() -> dict[str, Any]:
         return await harness_state()
 
+    @router.post("/api/models/room")
+    async def save_room_models(request: Request) -> Any:
+        body = await read_json_bounded(request)
+        bid, chat = body.get("bot_id"), body.get("chat_key")
+        if (not isinstance(bid, str) or not bid or not isinstance(chat, str) or not chat
+                or type(body.get("rev")) is not int or type(body.get("config_rev")) is not int):
+            raise HTTPException(400, "缺少角色、群聊或修订号")
+
+        def save(catalogs: dict) -> None:
+            config = ctx.reg.get_harness_config()
+            panel = ctx.get_panel(bid)
+            rev, state = panel.state()
+            if rev != body["rev"] or config["rev"] != body["config_rev"]:
+                raise RuntimeError("角色或 Harness 配置已变更，请刷新再改")
+            if chat not in state["enabled_groups"]:
+                raise HTTPException(404, "群聊未启用")
+            policies = state["group_policies"]
+            previous = policies.get(chat, {})
+            policy = replace_chat_models(previous, body.get("override"))
+            if body["override"]:
+                backend = policy.get("model_backend")
+                if not any(h["enabled"] and backend == "acp:" + h["id"] for h in config["harnesses"]):
+                    raise ValueError("请选择已启用的 Harness")
+                models = catalogs.get(backend, set())
+                for key in ("gate_model_id", "model_id"):
+                    if (policy.get(key) and policy[key] not in models
+                            and (backend != previous.get("model_backend") or policy[key] != previous.get(key))):
+                        raise ValueError("所选模型不在此 Harness 目录中，请刷新目录")
+            if policy:
+                policies[chat] = policy
+            else:
+                policies.pop(chat, None)
+            panel.save(rev, state)
+
+        try:
+            async with model_writes, ctx.manager.lock_for(bid):
+                harnesses = ctx.manager.acp_pool.runtime_snapshot()["harnesses"]
+                catalogs = {"acp:" + h["id"]: {m["id"] for m in h["catalog"].get("models", [])} for h in harnesses}
+                await asyncio.to_thread(save, catalogs)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except RuntimeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        ctx.manager.model_bus.emit("config", {})
+        return await harness_state()
+
     @router.post("/api/harness")
     async def save_harness(request: Request) -> Any:
         body = await read_json_bounded(request)
-        try:
-            if body.get("reset_to_env") is True and len(body) == 1:
-                new_cfg = await asyncio.to_thread(ctx.reg.reset_harness_config)
-            else:
-                if "harnesses" not in body:
-                    raise ValueError("请填写 Harness 列表")
-                new_cfg = await asyncio.to_thread(ctx.reg.save_harness_config, body)
-        except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
-        await ctx.manager.acp_pool.apply_config_hot(new_cfg)
+        async with model_writes:
+            try:
+                if body.get("reset_to_env") is True and len(body) == 1:
+                    new_cfg = await asyncio.to_thread(ctx.reg.reset_harness_config)
+                else:
+                    if "harnesses" not in body:
+                        raise ValueError("请填写 Harness 列表")
+                    new_cfg = await asyncio.to_thread(ctx.reg.save_harness_config, body)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            except RuntimeError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=409)
+            await ctx.manager.acp_pool.apply_config_hot(new_cfg)
         return await harness_state()
 
     @router.post("/api/harness/test")

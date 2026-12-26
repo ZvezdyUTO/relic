@@ -750,7 +750,10 @@ class RegistryRepo:
     def save_harness_config(self, values: dict[str, Any]) -> dict[str, Any]:
         cfg = validate_harness_config(values)
         with self._harness_lock:
-            rev = self.get_harness_config()["rev"] + 1
+            current = self.get_harness_config()["rev"]
+            if "rev" in values and cfg["rev"] != current:
+                raise RuntimeError("Harness 配置已变更，请刷新再改")
+            rev = current + 1
             data = {**cfg, "source": "panel", "rev": rev}
             fd, name = tempfile.mkstemp(dir=self.root, prefix=".harness-")
             try:

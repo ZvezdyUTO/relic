@@ -307,6 +307,47 @@ class TestAcpHarness(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 panel.save(rev, data)
 
+    async def test_legacy_routes_do_not_supply_models_to_another_instance(self):
+        self.cfg["routing"]["backup"].update(backend="acp:b", model="fallback-only")
+        gateway = OpenAICompatGateway(lambda: {"harness": self.cfg}, acp_pool=self.pool)
+        self.addAsyncCleanup(gateway.close)
+        room = {"model_backend": "acp:b"}
+        self.assertIsNone(gateway.proactive_gate_spec(chat_override=room))
+        self.cfg["routing"]["proactive_gate"].update(backend="acp:a", model="only-on-a")
+        spec = gateway.proactive_gate_spec(chat_override=room)
+        self.assertEqual((spec.backend, spec.model), ("acp:b", ""))
+        self.assertEqual(gateway.tier_specs(chat_override=room)[0].model, "")
+
+    async def test_shared_instance_follows_only_unpinned_defaults(self):
+        self.cfg["routing"]["proactive_gate"].update(backend="acp:a", model="global")
+        self.cfg["defaults"]["b"] = {"reply": "m2", "reply_effort": "high", "gate": "gate"}
+        api = {"harness": self.cfg}
+        gateway = OpenAICompatGateway(lambda: api, acp_pool=self.pool)
+        self.addAsyncCleanup(gateway.close)
+        room = {"model_backend": "acp:b"}
+        spec = gateway.proactive_gate_spec(chat_override=room)
+        self.assertEqual((spec.backend, spec.model), ("acp:b", "gate"))
+        reply = gateway.tier_specs(chat_override=room)[0]
+        self.assertEqual((reply.backend, reply.model, reply.effort), ("acp:b", "m2", "high"))
+        room["gate_model_id"] = "gate"
+        self.cfg["defaults"]["b"].update(gate="changed", reply="m1", reply_effort="low")
+        self.assertEqual(gateway.proactive_gate_spec(chat_override=room).model, "gate")
+        self.assertEqual(gateway.tier_specs(chat_override=room)[0].model, "m1")
+        self.assertEqual(gateway.proactive_gate_spec().model, "global")
+        room = {"model_backend": "acp:b", "model_id": "m2"}
+        self.assertEqual(gateway.proactive_gate_spec(chat_override=room).model, "changed")
+        self.assertEqual(gateway.tier_specs(chat_override=room)[0].effort, "")
+        room["gate_model_id"] = "gate"
+        engine = CharacterEngine("测试", lambda: api, acp_pool=self.pool)
+        self.addAsyncCleanup(engine.close)
+        _, draft, _ = await engine.decide_full_corpus(
+            [("1", "人", "随便聊聊")], False, options={"reply"}, corpus=build_corpus_catalog(["今天不想上班"]),
+            config={"chat_model_override": room},
+        )
+        self.assertEqual((draft.tier, draft.model), ("proactive_gate", "gate"))
+        self.assertEqual(len(self.records("session/prompt", "b")), 1)
+        self.assertFalse((self.root / "a").exists())
+
     def test_config_validation_and_env(self):
         self.assertEqual(harness_from_env({})["harnesses"], [])
         env = harness_from_env({"RELIC_ACP_COMMAND": "x", "RELIC_ACP_MODEL": "m"})

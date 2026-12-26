@@ -250,7 +250,7 @@ def _validate_reply_policy(raw: Any) -> dict[str, Any]:
     return out
 
 
-_MODEL_FIELDS = {"model_backend": 64, "model_id": 160, "model_effort": 40}
+_MODEL_FIELDS = {"model_backend": 64, "model_id": 160, "gate_model_id": 160, "model_effort": 40}
 
 
 def _model_fields(ov: dict[str, Any], *, strict: bool) -> dict[str, str]:
@@ -267,6 +267,14 @@ def _model_fields(ov: dict[str, Any], *, strict: bool) -> dict[str, str]:
         if value.strip():
             fields[key] = value.strip()
     return fields
+
+
+def replace_chat_models(policy: dict[str, Any], override: dict[str, str]) -> dict[str, Any]:
+    """Replace only the model fields, preserving independent group rules."""
+    if not isinstance(override, dict) or override.keys() - _MODEL_FIELDS.keys():
+        raise ValueError("分群模型配置包含无效字段")
+    other = {k: v for k, v in policy.items() if k not in _MODEL_FIELDS}
+    return {**other, **_model_fields(override, strict=True)}
 
 
 def effective_chat_model_override(

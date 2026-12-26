@@ -534,7 +534,8 @@ class TestHarnessApi(unittest.TestCase):
         self.assertFalse((self.root / "a").exists())
         state = self.http.get("/api/models/state").json()
         self.assertEqual(state, self.http.get("/api/harness").json())
-        self.assertEqual(set(state), {"config", "api", "runtime"})
+        self.assertEqual(set(state), {"config", "api", "runtime", "rooms"})
+        self.assertEqual(state["rooms"], [])
         self.assertEqual(self.http.get("/api/models/stream", headers={"X-Admin-Token": ""}).status_code, 401)
         bus = manager.model_bus
         subscribe = bus.subscribe
@@ -614,6 +615,47 @@ class TestHarnessApi(unittest.TestCase):
             self.assertNotIn("secret", result.text)
             fetch.side_effect = TimeoutError
             self.assertEqual(self.http.post(url, headers=MUT_HEADERS, json={}).status_code, 504)
+
+    def test_room_board_is_scoped_and_reset_preserves_rules(self):
+        self.reg.register("staff", "Staff", platform="generic_webhook")
+        panel = self.app.state.manager.get_panel_cached("staff")
+        rev, state = panel.state()
+        state["enabled_groups"] = ["public"]
+        state["group_policies"] = {"public": {"proactive_interval": 60}, "hidden": {"model_id": "secret"}}
+        panel.sync_rooms([("public", "书房"), ("hidden", "隐藏群")])
+        rev = panel.save(rev, state)
+        draft = {**self.draft, "defaults": {"a": {"gate": "m1", "reply": "m2", "reply_effort": "high"}}}
+        response = self.post(draft).json()
+        self.assertEqual(response["rooms"], [{"bot_id": "staff", "bot_name": "Staff", "group_name": "书房",
+                                              "chat_key": "public", "override": {}, "rev": rev}])
+        config = response["config"]
+        self.assertEqual(config["defaults"]["a"]["reply_effort"], "high")
+        self.assertEqual(self.post({**config, "defaults": {"missing": {}}}).status_code, 400)
+        self.assertEqual(self.post({**config, "defaults": {"a": {"gate": "bad\nmodel"}}}).status_code, 400)
+        body = dict(bot_id="staff", chat_key="public", rev=rev, config_rev=config["rev"])
+        url = "/api/models/room"
+
+        def write(override, **fields):
+            return self.http.post(url, json={**body, **fields, "override": override}, headers=MUT_HEADERS)
+
+        self.assertEqual(write({}, chat_key="hidden").status_code, 404)
+        self.assertEqual(write({"proactive_interval": 0}).status_code, 400)
+        self.assertEqual(write({"model_backend": "acp:absent"}).status_code, 400)
+        refresh = self.http.post("/api/models/harnesses/a/refresh", json={}, headers=MUT_HEADERS)
+        self.assertEqual(refresh.status_code, 200)
+        self.assertEqual(write({"model_backend": "acp:a", "gate_model_id": "foreign"}).status_code, 400)
+        override = {"model_backend": "acp:a", "gate_model_id": "m2", "model_id": "m1", "model_effort": "low"}
+        result = write(override).json()["rooms"][0]
+        self.assertEqual(result["override"], override)
+        self.assertEqual(panel.snapshot("public")["chat_model_override"], override)
+        self.assertEqual(write({}).status_code, 409)
+        body["rev"] = result["rev"]
+        updated = self.post(config).json()["config"]
+        self.assertEqual(self.post(config).status_code, 409)
+        self.assertEqual(write({}).status_code, 409)
+        self.assertEqual(panel.snapshot("public")["chat_model_override"], override)
+        self.assertEqual(write({}, config_rev=updated["rev"]).json()["rooms"][0]["override"], {})
+        self.assertEqual(panel.state()[1]["group_policies"], state["group_policies"])
 
     def test_room_model_override_validation_and_revision(self):
         self.reg.register("test_room", "Room", platform="generic_webhook")

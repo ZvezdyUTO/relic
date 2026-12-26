@@ -414,6 +414,21 @@ function withoutPreview(record) {
   return { ...record, error_detail: detail };
 }
 
+function rawEvent(data) {
+  const pre = node("pre");
+  const text = JSON.stringify(data, null, 2);
+  const tokens = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?|true|false|null/g;
+  let start = 0;
+  for (const { 0: token, index } of text.matchAll(tokens)) {
+    const end = index + token.length;
+    if (text[end] === ":") continue;
+    pre.append(text.slice(start, index), node("span", token, token.startsWith('"') ? "json-string" : "json-value"));
+    start = end;
+  }
+  pre.append(text.slice(start));
+  return pre;
+}
+
 export function renderProgress({ session, worker, trace, event, relatedBatch, onRelated }) {
   const received = event?.kind === "received";
   if (received) worker = trace = null;
@@ -442,7 +457,7 @@ export function renderProgress({ session, worker, trace, event, relatedBatch, on
     delete extra.during_trace_ids;
     if (Object.keys(extra).length) {
       const raw = node("section", null, "pp-extra");
-      raw.append(node("h3", "原始事件数据"), node("pre", JSON.stringify(extra, null, 2)));
+      raw.append(node("h3", "原始事件数据"), rawEvent(extra));
       content.append(raw);
     }
     return root;

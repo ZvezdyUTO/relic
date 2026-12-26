@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
+<script src="/static/js/theme.js"></script>
 <title>Relic · 多平台纯原话记忆体控制台</title>
 <link rel="stylesheet" href="/static/styles.css">
 <link rel="stylesheet" href="/static/trace.css">
@@ -14,10 +15,15 @@
 <link rel="stylesheet" href="/static/tuning.css">
 <link rel="stylesheet" href="/static/policy-pages.css">
 <link rel="stylesheet" href="/static/persona.css">
+<link rel="stylesheet" href="/static/print.css">
+<link rel="stylesheet" href="/static/harness.css">
+<link rel="stylesheet" href="/static/controls.css">
 <script type="module" src="/static/js/main.js"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M20.8 13A9 9 0 1 1 11 3.2 7.1 7.1 0 0 0 20.8 13Z"/></symbol>
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
   <symbol id="chip" viewBox="0 0 40 40">
     <path d="M11 6V2m9 4V2m9 4V2M11 38v-4m9 4v-4m9 4v-4M6 11H2m4 9H2m4 9H2m36-18h-4m4 9h-4m4 9h-4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
     <rect x="6" y="6" width="28" height="28" rx="6" fill="currentColor"/>
@@ -70,7 +76,7 @@
   <button id="newRole"><svg class="i"><use href="#plus"/></svg>新建角色</button>
   <div class="railfoot">
     <button id="navApi"><span id="models" class="flex"><svg class="i"><use href="#sliders"/></svg>模型与接入</span><span id="modelDot" class="dot"></span></button>
-    <div class="row"><span>RELIC <span id="version"></span></span><span class="flex"><i class="dot" id="serverDot"></i><span id="serverState">连接中</span></span></div>
+    <div class="row"><span>RELIC <span id="version"></span></span><button class="bare" id="themeToggle" aria-label="切换外观"><svg class="i" aria-hidden="true"><use href="#moon"/></svg></button><span class="flex"><i class="dot" id="serverDot"></i><span id="serverState">连接中</span></span></div>
   </div>
 </aside>
 <main>
@@ -531,62 +537,85 @@
       </section>
     </div>
 
-    <section id="shared" class="stack" hidden>
-      <section class="card stack routing" aria-labelledby="routeTitle">
-        <div class="row wrap">
-          <h2 id="routeTitle"><svg class="i"><use href="#pulse"/></svg>实时推理路由</h2>
-          <div class="actions">
-            <small id="routeTime" class="num"></small>
-            <span id="modelStream" class="tag" role="status">正在连接…</span>
-            <button type="button" class="thin" id="refreshHarness"><svg class="i"><use href="#sync"/></svg>刷新状态</button>
-          </div>
-        </div>
-        <div class="stack route-map">
-          <ol id="tierChain" aria-label="按顺序尝试的六级降级链"></ol>
-          <div id="routeDetail" class="sub"></div>
-        </div>
-        <section id="workerPane" class="stack sep">
-          <div class="row wrap">
-            <h3 class="flex">常驻会话 <span id="workerCount" class="tag">0</span></h3>
-            <div class="actions">
-              <button type="button" class="bare" id="resetQuota">解除全部熔断</button>
-              <button type="button" class="danger" id="recycleWorkers" disabled>回收全部常驻会话</button>
-            </div>
-          </div>
-          <div class="worker-table">
-            <table aria-label="各角色的常驻会话">
-              <thead><tr><th>角色 · 群聊 / 会话</th><th>Harness</th><th>模型 · 强度</th><th>轮数</th><th>最近耗时 / 空闲</th><th>实时状态</th><th>操作</th></tr></thead>
-              <tbody id="workerRows"></tbody>
-            </table>
-          </div>
-        </section>
-        <p id="routeMsg" class="notice" role="status"></p>
-      </section>
-
-      <div class="stack" id="modelEditor" inert>
-        <section class="card stack">
-          <div class="row wrap">
-            <h2><svg class="i"><use href="#terminal"/></svg>ACP Harness 实例池<span class="tag" id="harnessCount"></span></h2>
-            <button id="addHarness" class="thin"><svg class="i"><use href="#plus"/></svg>添加 Harness</button>
-          </div>
-          <div id="harnessList" class="stack"></div>
-          <p id="poolMsg" class="notice" role="status"></p>
-        </section>
-        <form class="card stack" id="harnessForm" autocomplete="off">
-          <div class="row wrap">
-            <h2><svg class="i"><use href="#sliders"/></svg>推理槽位编排</h2>
-            <span class="tag" id="sourceBadge"></span>
-          </div>
-          <div id="slotRows"></div>
-          <small>相同额度池共享熔断状态，留空自动分组。不启用自定义槽位时，仍可按默认 API 和环境配置降级。</small>
-          <div class="row wrap sep">
-            <div class="actions"><button class="primary">保存并热生效</button><small id="harnessDraft" class="gold"></small></div>
-            <div class="actions"><button type="button" id="discardHarness" class="bare" hidden>放弃修改</button><button type="button" id="resetHarness" class="bare">恢复跟随环境变量</button></div>
-          </div>
-          <p id="harnessMsg" class="notice" role="status"></p>
-        </form>
+    <section id="shared" hidden>
+      <div class="hb-top">
+        <h2>Harness 看板</h2>
+        <button type="button" id="modelStream" class="bare" title="刷新状态" aria-label="刷新模型与会话状态">正在连接…</button>
+        <div id="hb-counts" class="flex" role="status"></div>
       </div>
-
+      <p id="routeMsg" class="notice" role="alert"></p>
+      <nav id="rg-roles" aria-label="按角色筛选群聊"></nav>
+      <div id="rg-cards"></div>
+      <section id="rd-tools" hidden aria-labelledby="dt-title">
+        <div class="hb-top">
+          <h2 id="dt-title">全局默认</h2>
+          <button type="button" id="dt-new" class="primary"><svg class="i"><use href="#plus"/></svg>接入 Harness</button>
+          <span id="dt-scope" class="tag"></span>
+          <small id="dt-news" role="status"></small>
+        </div>
+        <div id="dt-main" class="dt-process">
+          <div class="actions">
+            <svg class="i"><use href="#terminal"/></svg><strong>Harness</strong>
+            <select id="dt-active" aria-label="全局默认 Harness"></select>
+            <span id="dt-status"></span><small id="dt-info"></small>
+            <button type="button" id="dt-start" class="primary">连接</button>
+            <button type="button" id="dt-test"><svg class="i"><use href="#cable"/></svg>测试连接</button>
+            <button type="button" id="dt-config"><svg class="i"><use href="#sliders"/></svg>进程设置</button>
+          </div>
+          <p id="dt-result" class="notice" role="status"></p>
+        </div>
+        <form id="dt-editor" autocomplete="off" hidden>
+          <div class="actions">
+            <strong>配置 Harness 进程</strong><select aria-label="编辑实例" id="dt-instance"></select>
+            <label class="check"><input type="checkbox" class="toggle" name="enabled" checked>启用</label>
+          </div>
+          <div class="pair">
+            <label class="field" id="dt-template-row">进程模板<select id="dt-template"></select></label>
+            <label class="field">实例名称<input name="name" maxlength="64" required></label>
+            <label class="field">会话方式<select name="session_mode"><option value="persistent">常驻</option><option value="oneshot">单次</option></select></label>
+            <label class="field">启动命令<input name="command" maxlength="1024" required spellcheck="false"></label>
+            <label class="field">启动参数<input name="args" maxlength="4096" spellcheck="false"></label>
+          </div>
+          <details id="dt-limits"><summary>常驻会话限制</summary>
+            <div class="model-trio">
+              <label class="field">每个会话最大轮数<input name="session_max_turns" type="number" min="1" max="200" required></label>
+              <label class="field">最大会话数<input name="max_sessions" type="number" min="1" max="64" required></label>
+              <label class="field">空闲超时（秒）<input name="session_idle_sec" type="number" min="60" max="86400" required></label>
+            </div>
+          </details>
+          <small>仅使用可信命令。测试会在服务器上启动临时进程，请勿填写凭据。保存进程配置不会切换模型绑定。</small>
+          <small class="gold" id="dt-impact"></small>
+          <div class="row wrap">
+            <div class="actions"><button type="button" id="dt-probe">测试草稿</button><button type="button" class="danger" id="dt-delete">删除实例</button></div>
+            <div class="actions"><button type="button" id="dt-dismiss">取消</button><button class="primary" id="dt-save">保存进程配置</button></div>
+          </div>
+          <p id="dt-report" class="notice" role="status"></p>
+        </form>
+        <div id="dt-setup" class="dt-process" hidden>
+          <div class="dt-first">
+            <label class="field">Harness 模板<select id="dt-first-template"></select></label>
+            <label class="field">启动命令<input id="dt-first-command" maxlength="1024" spellcheck="false" autocomplete="off" required></label>
+            <label class="field">启动参数<input id="dt-first-params" maxlength="4096" spellcheck="false" autocomplete="off"></label>
+          </div>
+          <div class="actions"><button id="dt-first-test" type="button"><svg class="i"><use href="#cable"/></svg>测试连接</button><small>仅使用可信命令。测试会在服务器上启动临时进程，请勿填写凭据。</small></div>
+          <p id="dt-first-report" class="notice" role="status"></p>
+        </div>
+        <div id="dt-models">
+          <div>
+            <div class="actions"><svg class="i"><use href="#sliders"/></svg><strong>判断是否回复</strong><small>主动插话前判断</small></div>
+            <label class="field">模型<select id="dt-gate-m" aria-label="全局判断是否回复的模型"></select></label>
+            <label class="field">推理强度<select id="dt-gate-e" aria-label="全局判断是否回复的推理强度"></select></label>
+          </div>
+          <div>
+            <div class="actions"><svg class="i"><use href="#talk"/></svg><strong>选择回复</strong><small>从语料中挑选原话</small></div>
+            <label class="field">模型<select id="dt-reply-m" aria-label="全局选择回复的模型"></select></label>
+            <label class="field">推理强度<select id="dt-reply-e" aria-label="全局选择回复的推理强度"></select></label>
+          </div>
+        </div>
+        <div class="row wrap" id="dt-launch" hidden><small>两个用途可以选择不同模型</small><button class="primary" type="button" id="dt-join">接入并设为默认</button></div>
+      </section>
+      <details id="hb-api">
+        <summary><svg class="i"><use href="#cable"/></svg>API 接入<small>可选</small></summary>
       <form class="card stack" autocomplete="off" id="apiForm">
         <div class="row wrap">
           <h2><svg class="i"><use href="#cable"/></svg>OpenAI 兼容 API</h2>
@@ -613,30 +642,7 @@
         </div>
         <p id="apiMsg" class="notice" role="status"></p>
       </form>
-
-      <dialog id="harnessDialog" aria-labelledby="harnessTitle">
-        <form class="stack" id="instanceForm" autocomplete="off">
-          <div class="row"><h2 id="harnessTitle">添加 Harness</h2><label class="check">启用<input class="toggle" type="checkbox" name="enabled" checked></label></div>
-          <div class="actions" id="harnessTemplates"></div>
-          <div class="pair">
-            <label class="field">实例 ID<input name="id" maxlength="32" pattern="[a-z0-9][a-z0-9_\-]{0,31}" placeholder="如 agy" required></label>
-            <label class="field">显示名称<input name="name" maxlength="64" placeholder="留空使用 ID"></label>
-          </div>
-          <div class="command-grid">
-            <label class="field">启动命令<input name="command" maxlength="1024" placeholder="命令或绝对路径" spellcheck="false"></label>
-            <label class="field">启动参数<input name="args" maxlength="4096" placeholder="按空格分隔，支持引号" spellcheck="false"></label>
-          </div>
-          <small>仅使用可信命令。探测和推理会在服务器上执行，参数中请勿填写密钥。</small>
-          <div class="pair">
-            <label class="field">会话模式<select name="session_mode"><option value="persistent">常驻 · persistent</option><option value="oneshot">单次 · oneshot</option></select></label>
-            <label class="field">最大轮数<input type="number" name="session_max_turns" min="1" max="200" value="24" required></label>
-            <label class="field">空闲超时（秒）<input type="number" name="session_idle_sec" min="60" max="86400" value="1800" required></label>
-            <label class="field">最大并发会话数<input type="number" name="max_sessions" min="1" max="64" value="16" required></label>
-          </div>
-          <p id="instanceMsg" class="notice" role="status"></p>
-          <div class="actions"><button class="primary">应用到草稿</button><button type="button" id="probeDraft">探测测试</button><button type="button" class="bare" id="cancelHarness">取消</button></div>
-        </form>
-      </dialog>
+      </details>
     </section>
   </div>
   <div class="row" id="savebar" hidden>

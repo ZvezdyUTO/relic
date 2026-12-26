@@ -1,3 +1,4 @@
+import { confirmAction } from "../controls.js";
 import { botApi, current, request, run } from "../api.js";
 import { $, button, feedback, first, formData, onSubmit, toast, validRoomId, validUserId } from "../dom.js";
 import { lastRoom, panelId, rememberRoom } from "../navigation.js";
@@ -610,7 +611,9 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     if (raw.platform === "onebot_v11" && s.bot.webui_url && !raw.webui_url) {
       throw Error("如需移除 WebUI，请在顶部 WebUI 设置中清空地址并保存。");
     }
-    if (s.bot.owner && !raw.owner && !confirm("保存后将清除管理员账号，继续吗？")) return;
+    if (s.bot.owner && !raw.owner && !await confirmAction("保存后将清除管理员账号，继续吗？", {
+      title: "清除管理员", confirmLabel: "确认清除", signal: s.controller.signal,
+    })) return;
     await request("bots", { body: buildBotPayloadFromForm(raw), scope: s });
     const { bot } = await botApi(s, "/state");
     patchRole(s, bot);
@@ -620,8 +623,10 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     feedback("editMsg", "连接配置已更新，正在重新连接。", "good");
   }));
 
-  $("deleteRole").onclick = () => {
-    if (!confirm(`删除角色「${s.bot.name}」并停止连接？本地语料目录仍会保留。`)) return;
+  $("deleteRole").onclick = async () => {
+    if (!await confirmAction(`删除角色「${s.bot.name}」并停止连接？本地语料目录仍会保留。`, {
+      title: "删除角色", confirmLabel: "确认删除", signal: s.controller.signal,
+    })) return;
     run(s, $("editForm"), "editMsg", async () => {
       await botApi(s, "", {}, "DELETE");
       navigate("empty");

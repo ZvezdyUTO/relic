@@ -7,8 +7,8 @@
   overflow: hidden;
   pointer-events: none;
   border-radius: 50%;
-  background: #273545;
-  color: #c2d1e3;
+  background: var(--well);
+  color: var(--ink);
   font-weight: 600; font-size: 12px; line-height: 1;
 }
 .room-avatar > img { width: 100%; height: 100%; object-fit: cover; }

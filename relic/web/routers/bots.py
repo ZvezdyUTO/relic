@@ -204,6 +204,7 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
                 rt.bot.reschedule_proactive_rooms()
             groups = await asyncio.to_thread(store.list_rooms)
 
+        ctx.manager.model_bus.emit("config", {})
         try:
             st = body.get("state") or {}
             if ctx.manager.epoch_for(bid) == epoch and ctx.reg.get(bid):
