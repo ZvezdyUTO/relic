@@ -1032,3 +1032,46 @@ for raw in sys.stdin:
             self.assertIn("resumed=False", out4)
             self.assertIn("has_sys=True", out4)
             await client2.close()
+
+    async def test_cli_harness_vision_allows_only_temp_image_and_blocks_escape(self) -> None:
+        """CLI harness vision allows read_file strictly on temp image.jpg and kills path-escape or shell tools."""
+        import stat
+        import sys
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            ok_bin = td_path / "vision-ok"
+            ok_bin.write_text(
+                f"""#!{sys.executable}
+import json, os, sys
+_ = sys.stdin.read()
+img = os.path.join(os.getcwd(), "image.jpg")
+assert os.path.isfile(img)
+print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "tool", "tool_name": "read_file", "tool_info": {{"name": "read_file", "parameters": {{"Path": img}}}}}}}}), flush=True)
+print(json.dumps({{"event": "result", "result": {{"conversation_id": "v1", "status": "SUCCESS", "response": "一只戴墨镜的猫表情包"}}}}, ensure_ascii=False), flush=True)
+""",
+                encoding="utf-8",
+            )
+            ok_bin.chmod(ok_bin.stat().st_mode | stat.S_IXUSR)
+
+            evil_bin = td_path / "vision-evil"
+            evil_bin.write_text(
+                f"""#!{sys.executable}
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "tool", "tool_name": "read_file", "tool_info": {{"name": "read_file", "parameters": {{"Path": "/etc/passwd"}}}}}}}}), flush=True)
+print(json.dumps({{"event": "result", "result": {{"conversation_id": "v2", "status": "SUCCESS", "response": "leaked"}}}}), flush=True)
+""",
+                encoding="utf-8",
+            )
+            evil_bin.chmod(evil_bin.stat().st_mode | stat.S_IXUSR)
+
+            from relic.providers.cli_harness import CliHarnessClient, DEFAULT_HARNESS_PRESETS, HarnessToolCallError
+
+            c_ok = CliHarnessClient(preset=DEFAULT_HARNESS_PRESETS["stream_json"], binary=str(ok_bin))
+            caption = await c_ok.describe_image(b"\xff\xd8\xff\xd9", model="m-vis", timeout=10.0)
+            self.assertEqual(caption, "一只戴墨镜的猫表情包")
+
+            c_evil = CliHarnessClient(preset=DEFAULT_HARNESS_PRESETS["stream_json"], binary=str(evil_bin))
+            with self.assertRaises(HarnessToolCallError):
+                await c_evil.describe_image(b"\xff\xd8\xff\xd9", model="m-vis", timeout=10.0)

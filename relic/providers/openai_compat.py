@@ -476,10 +476,25 @@ class OpenAICompatGateway:
             return str(harness_specs[0]["model"])
         return str(cfg.get("chat_model") or "") if client else ""
 
+    def _harness_vision_spec(self, harness_cfg: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not self.allow_models:
+            return None
+        specs = self._harness_specs(harness_cfg)
+        if not specs:
+            return None
+        for sp in specs:
+            if sp.get("tier") == "fast":
+                return sp
+        return specs[0]
+
     @property
     def vision_model(self) -> str:
         cfg, client = self.refresh()
-        return str(cfg.get("vision_model") or "") if client else ""
+        explicit = str(cfg.get("vision_model") or "") if client else ""
+        if explicit:
+            return explicit
+        hspec = self._harness_vision_spec(cfg.get("harness"))
+        return str(hspec["model"]) if hspec else ""
 
     def embedding_provider(self) -> tuple[Any, str]:
         cfg, client = self.refresh()
@@ -615,20 +630,27 @@ class OpenAICompatGateway:
     async def describe_image(self, jpeg: bytes) -> str:
         cfg, client = self.refresh()
         vmodel = str(cfg.get("vision_model") or "")
-        if not client or not vmodel:
+        if client and vmodel:
+            url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+            result = await client.chat.completions.create(
+                model=vmodel,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": VISION_PROMPT},
+                            {"type": "image_url", "image_url": {"url": url}},
+                        ],
+                    }
+                ],
+                max_tokens=60,
+            )
+            return parse_vision_labels(result.choices[0].message.content or "")
+        hspec = self._harness_vision_spec(cfg.get("harness"))
+        if hspec is None:
             return ""
-        url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
-        result = await client.chat.completions.create(
-            model=vmodel,
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": VISION_PROMPT},
-                        {"type": "image_url", "image_url": {"url": url}},
-                    ],
-                }
-            ],
-            max_tokens=60,
+        return await hspec["client"].describe_image(
+            jpeg,
+            model=str(hspec["model"]),
+            timeout=25.0,
         )
-        return parse_vision_labels(result.choices[0].message.content or "")

@@ -49,6 +49,7 @@ _SAFE_STEP_TYPES = frozenset(
         "checkpoint",
     }
 )
+_ALLOWED_VISION_READ_TOOLS = frozenset({"read_file", "view_file", "read"})
 _QUOTA_TEXT_RE = re.compile(
     r"(?:quota|rate[\s_-]?limit|too many requests|insufficient[_\s]quota|"
     r"429|limit reached|usage limit|额度用完|配额|超出限额|达到上限)",
@@ -283,7 +284,39 @@ def _encode_stream_user_event(prompt_text: str, *, protocol: str) -> bytes:
     return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-def _event_requests_tool(obj: dict[str, Any]) -> bool:
+def _is_allowed_vision_read(
+    tool_name: str,
+    params: Any,
+    allowed_read_path: Path | None,
+) -> bool:
+    if allowed_read_path is None:
+        return False
+    if (tool_name or "").strip().lower() not in _ALLOWED_VISION_READ_TOOLS:
+        return False
+    if not isinstance(params, dict):
+        return False
+    raw_path = ""
+    for key in ("Path", "path", "file_path", "AbsolutePath", "target_file"):
+        val = params.get(key)
+        if isinstance(val, str) and val.strip():
+            raw_path = val.strip()
+            break
+    if not raw_path:
+        return False
+    try:
+        cand = Path(raw_path)
+        if not cand.is_absolute():
+            cand = allowed_read_path.parent / cand
+        return cand.resolve() == allowed_read_path.resolve()
+    except Exception:
+        return False
+
+
+def _event_requests_tool(
+    obj: dict[str, Any],
+    *,
+    allowed_read_path: Path | None = None,
+) -> bool:
     ev_type = str(obj.get("event") or obj.get("type") or "").strip().lower()
     if ev_type in _TOOL_EVENT_TYPES or "permission" in ev_type or "tool" in ev_type:
         return True
@@ -292,12 +325,22 @@ def _event_requests_tool(obj: dict[str, Any]) -> bool:
         if isinstance(su, dict):
             st = str(su.get("step_type") or "").strip().lower()
             if st and st not in _SAFE_STEP_TYPES:
+                if st in ("tool", "tool_call", "tool_use"):
+                    tinfo = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                    tname = str(su.get("tool_name") or tinfo.get("name") or "")
+                    tparams = tinfo.get("parameters") or tinfo.get("arguments") or su.get("parameters")
+                    if _is_allowed_vision_read(tname, tparams, allowed_read_path):
+                        return False
                 return True
     if ev_type == "assistant":
         msg = obj.get("message")
         if isinstance(msg, dict) and isinstance(msg.get("content"), list):
             for block in msg["content"]:
                 if isinstance(block, dict) and str(block.get("type") or "").lower() in _TOOL_EVENT_TYPES:
+                    tname = str(block.get("name") or "")
+                    tparams = block.get("input") or block.get("arguments")
+                    if _is_allowed_vision_read(tname, tparams, allowed_read_path):
+                        continue
                     return True
     return False
 
@@ -953,6 +996,90 @@ class CliHarnessClient:
                     _save_session_store_entry(session_store_path, store_key, None)
                     self._schedule_cleanup(bad_conv)
                     raise
+
+    async def describe_image(
+        self,
+        jpeg: bytes,
+        *,
+        model: str,
+        timeout: float = 25.0,
+    ) -> str:
+        """Safely inspect a single JPEG thumbnail in an isolated temp dir (allowing read ONLY on image.jpg)."""
+        if not jpeg:
+            return ""
+        prompt_text = (
+            "请只查看当前目录下的 image.jpg，用一句简短中文（40字以内）概括图中的主体、动作、情绪和关键文字；"
+            "不要复述无关细节，绝不执行任何命令、绝不读取其他文件，只直接输出这句描述本身。\n"
+        )
+        argv = self.preset.build_argv(self.binary, model, timeout, self.extra_args)
+        conv_id = ""
+        with tempfile.TemporaryDirectory(prefix="relic-vision-") as empty_cwd:
+            img_path = (Path(empty_cwd) / "image.jpg").resolve()
+            fd = os.open(str(img_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, jpeg)
+            finally:
+                os.close(fd)
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                cwd=empty_cwd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+                proc.stdin.write(prompt_text.encode("utf-8"))
+                await proc.stdin.drain()
+                proc.stdin.close()
+
+                if self.preset.protocol in ("stream_json", "claude_stream_json"):
+                    events: list[dict[str, Any]] = []
+
+                    async def _consume_vision_stream() -> None:
+                        nonlocal conv_id
+                        assert proc.stdout is not None
+                        while True:
+                            raw_line = await proc.stdout.readline()
+                            if not raw_line:
+                                break
+                            line = raw_line.decode("utf-8", errors="replace").strip()
+                            if not line:
+                                continue
+                            try:
+                                obj = json.loads(line)
+                            except ValueError:
+                                continue
+                            if not isinstance(obj, dict):
+                                continue
+                            if not conv_id and isinstance(obj.get("conversation_id"), str):
+                                conv_id = obj["conversation_id"]
+                            if _event_requests_tool(obj, allowed_read_path=img_path):
+                                await _terminate_process(proc)
+                                raise HarnessToolCallError("cli_harness_vision_tool_rejected")
+                            events.append(obj)
+
+                    await asyncio.wait_for(_consume_vision_stream(), timeout=timeout)
+                    await asyncio.wait_for(proc.wait(), timeout=5.0)
+                    text, parsed_conv, err_text = _extract_stream_response(
+                        events, protocol=self.preset.protocol
+                    )
+                    conv_id = conv_id or parsed_conv
+                    if err_text or not text:
+                        return ""
+                    return re.sub(r"[\r\n\t]+", " ", text).strip()[:120]
+
+                out_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                raw = out_bytes.decode("utf-8", errors="replace").strip()
+                text = _extract_json_stdout(raw) if self.preset.protocol == "json_stdout" else raw
+                return re.sub(r"[\r\n\t]+", " ", text).strip()[:120]
+            except asyncio.CancelledError:
+                await _terminate_process(proc)
+                raise
+            finally:
+                await _terminate_process(proc)
+                if conv_id and self.cleanup_args:
+                    self._schedule_cleanup(conv_id)
 
     async def complete(
         self,
