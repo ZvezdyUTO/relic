@@ -9,7 +9,8 @@ from typing import Any
 
 SETTINGS_SCHEMA_VERSION = 2
 MAX_STICKERS = 800
-DEFAULT_BUBBLE_DELAY_RANGE = (1.2, 3.2)
+MAX_BUBBLE_DELAY_SECONDS = 60.0
+DEFAULT_BUBBLE_DELAY_RANGE = (10.0, 20.0)
 
 QQ_ID_RE = re.compile(r"^[1-9][0-9]{4,14}$")
 GENERIC_ROOM_ID_RE = re.compile(r"^[a-zA-Z0-9_:@#-][a-zA-Z0-9_:@#.-]{0,63}$")
@@ -179,8 +180,8 @@ def _validate_bubble_delay_range(val: Any) -> list[float]:
         isinstance(val, (list, tuple))
         and len(val) == 2
         and all(_is_number(x) for x in val)
-        and 0.0 <= val[0] <= val[1] <= 15.0,
-        "连发句间间隔需在 0–15 秒之间，且最小值不大于最大值",
+        and 0.0 <= val[0] <= val[1] <= MAX_BUBBLE_DELAY_SECONDS,
+        f"连发句间间隔需在 0–{int(MAX_BUBBLE_DELAY_SECONDS)} 秒之间，且最小值不大于最大值",
     )
     return [round(float(x), 2) for x in val]
 

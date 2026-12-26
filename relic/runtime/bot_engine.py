@@ -16,6 +16,7 @@ from relic.domain.models import BOT_SPEAKER, OWNER_SPEAKER
 from relic.domain.ports import PlatformDriver
 from relic.domain.settings import (
     DEFAULT_BUBBLE_DELAY_RANGE,
+    MAX_BUBBLE_DELAY_SECONDS,
     compute_mention_suppression,
     default_reply_policy_dict,
 )
@@ -88,8 +89,8 @@ def _bubble_pause_seconds(
     lo, hi = DEFAULT_BUBBLE_DELAY_RANGE
     if isinstance(delay_range, (list, tuple)) and len(delay_range) == 2:
         if all(type(x) is int or (type(x) is float and math.isfinite(x)) for x in delay_range):
-            lo = float(max(0.0, min(15.0, delay_range[0])))
-            hi = float(max(lo, min(15.0, delay_range[1])))
+            lo = float(max(0.0, min(MAX_BUBBLE_DELAY_SECONDS, delay_range[0])))
+            hi = float(max(lo, min(MAX_BUBBLE_DELAY_SECONDS, delay_range[1])))
     if hi <= 0:
         return 0.0
     if lo == hi:

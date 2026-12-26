@@ -71,27 +71,27 @@ class _RecordingSender:
 class TestReplyPolicy(unittest.TestCase):
     def test_bubble_delay_validation_and_normalization(self) -> None:
         st = default_settings_dict()
-        self.assertEqual(st["reply_policy"].pop("bubble_delay_range"), [1.2, 3.2])
-        self.assertEqual(normalize_settings(st)["reply_policy"]["bubble_delay_range"], [1.2, 3.2])
-        st["reply_policy"]["bubble_delay_range"] = (0.126, 3.214)
+        self.assertEqual(st["reply_policy"].pop("bubble_delay_range"), [10.0, 20.0])
+        self.assertEqual(normalize_settings(st)["reply_policy"]["bubble_delay_range"], [10.0, 20.0])
+        st["reply_policy"]["bubble_delay_range"] = (10.126, 28.214)
         st["group_policies"] = {
-            "123456": {"bubble_delay_range": [0, 15]},
+            "123456": {"bubble_delay_range": [0, 30]},
             "234567": {"bubble_delay_range": None},
         }
         for result in (validate_settings(st, set()), normalize_settings(st, strict=True)):
-            self.assertEqual(result["reply_policy"]["bubble_delay_range"], [0.13, 3.21])
-            self.assertEqual(result["group_policies"], {"123456": {"bubble_delay_range": [0.0, 15.0]}})
+            self.assertEqual(result["reply_policy"]["bubble_delay_range"], [10.13, 28.21])
+            self.assertEqual(result["group_policies"], {"123456": {"bubble_delay_range": [0.0, 30.0]}})
 
         for invalid in (
             [], [1], [1, 2, 3], "12", [True, 2], [0, False], ["1", 2], [1, None],
-            [-0.001, 1], [2, 1], [0, 15.001], [float("nan"), 2], [1, float("inf")],
+            [-0.001, 1], [2, 1], [0, 60.001], [float("nan"), 2], [1, float("inf")],
         ):
             with self.subTest(invalid=invalid):
                 bad = default_settings_dict()
                 bad["reply_policy"]["bubble_delay_range"] = invalid
                 with self.assertRaises(ValueError):
                     validate_settings(bad, set())
-                self.assertEqual(normalize_settings(bad)["reply_policy"]["bubble_delay_range"], [1.2, 3.2])
+                self.assertEqual(normalize_settings(bad)["reply_policy"]["bubble_delay_range"], [10.0, 20.0])
                 bad["reply_policy"]["bubble_delay_range"] = [0, 0]
                 bad["group_policies"] = {"123456": {"bubble_delay_range": invalid}}
                 with self.assertRaises(ValueError):
@@ -127,9 +127,9 @@ class TestReplyPolicy(unittest.TestCase):
     def test_bubble_pause_defaults_clamping_and_disabled_guard(self) -> None:
         item = {"type": "text", "text": "好"}
         rng = random.Random(11)
-        self.assertTrue(1.2 <= _bubble_pause_seconds(item, rng=rng) <= 3.2)
+        self.assertTrue(10.0 <= _bubble_pause_seconds(item, rng=rng) <= 20.0)
         state = rng.getstate()
-        for bounds, expected in (([0, 0], 0.0), ([-3, -1], 0.0), ([16, 17], 15.0), ([2.3456] * 2, 2.346)):
+        for bounds, expected in (([0, 0], 0.0), ([-3, -1], 0.0), ([61, 65], 60.0), ([2.3456] * 2, 2.346)):
             self.assertEqual(_bubble_pause_seconds(item, delay_range=bounds, rng=rng), expected)
         for interval in (0.0, -1.0):
             with patch("relic.runtime.bot_engine.BUBBLE_INTERVAL", interval):
@@ -330,7 +330,7 @@ class TestReplyPolicy(unittest.TestCase):
                     # Bubble range max=2 clamped the 3 bubbles from fake engine to 2
                     self.assertEqual(len(sender.sent), 2)
                     pause.assert_called_once_with(
-                        {"type": "text", "text": "原话2"}, delay_range=[1.2, 3.2], rng=bot.rng
+                        {"type": "text", "text": "原话2"}, delay_range=[10.0, 20.0], rng=bot.rng
                     )
                     pause.reset_mock()
 
@@ -367,7 +367,7 @@ class TestReplyPolicy(unittest.TestCase):
                         t["trigger_mid"]: t["stages"]["policy"]["bubble_delay_range"]
                         for t in bot.obs.list_traces(include_stages=True)
                     }
-                    self.assertEqual(delays["m_priv_1"], [1.2, 3.2])
+                    self.assertEqual(delays["m_priv_1"], [10.0, 20.0])
                     self.assertEqual(delays["m_at_2"], [0.5, 1.5])
 
                     # Second @ in same hour is rate-limited!
@@ -511,7 +511,7 @@ class TestReplyPolicy(unittest.TestCase):
                 rev = body["rev"]
                 st = body["state"]
                 self.assertEqual(st["reply_policy"]["bubble_range"], [2, 5])
-                self.assertEqual(st["reply_policy"]["bubble_delay_range"], [1.2, 3.2])
+                self.assertEqual(st["reply_policy"]["bubble_delay_range"], [10.0, 20.0])
 
                 st["enabled_groups"] = ["555555"]
                 st["reply_policy"]["bubble_range"] = [1, 4]

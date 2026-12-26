@@ -49,7 +49,7 @@ export function validateConnectionForm(raw) {
 
 const DEFAULT_REPLY_POLICY = {
   bubble_range: [2, 5],
-  bubble_delay_range: [1.2, 3.2],
+  bubble_delay_range: [10, 20],
   direct_reply_prob: 1.0,
   hourly_chat_turns: 15,
   hourly_proactive_turns: 6,
@@ -78,7 +78,7 @@ function ensurePolicy(st) {
 
 function validDelayRange(range) {
   return Array.isArray(range) && range.length === 2 && range.every(Number.isFinite)
-    && range[0] >= 0 && range[0] <= range[1] && range[1] <= 15;
+    && range[0] >= 0 && range[0] <= range[1] && range[1] <= 60;
 }
 
 function ensurePrivateChat(st) {
@@ -117,7 +117,7 @@ export function initRules(s, { patchRole, refreshNap, refreshJob, navigate, over
     if (!Number.isInteger(bMin) || !Number.isInteger(bMax) || bMin < 1 || bMax > 8 || bMin > bMax) {
       return "连发条数需为 1–8 的整数，且最小值不大于最大值";
     }
-    const delayError = "连发句间间隔需在 0–15 秒之间，且最短间隔不大于最长间隔";
+    const delayError = "连发句间间隔需在 0–60 秒之间，且最短间隔不大于最长间隔";
     if (!validDelayRange(pol.bubble_delay_range)) return delayError;
     const prob = Number(pol.direct_reply_prob);
     if (!Number.isFinite(prob) || prob < 0 || prob > 1) {
