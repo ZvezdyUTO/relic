@@ -19,11 +19,16 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
+
+_SUBPROCESS_STREAM_LIMIT = 4 * 1024 * 1024  # 4 MiB per NDJSON line to prevent 64 KiB LimitOverrunError
+_SESSION_STORE_LOCK = threading.Lock()
 
 from relic.domain.harness import harness_from_env, validate_harness_config
 
@@ -304,9 +309,13 @@ def _is_allowed_vision_read(
     if not raw_path:
         return False
     try:
+        if allowed_read_path.is_symlink():
+            return False
         cand = Path(raw_path)
         if not cand.is_absolute():
             cand = allowed_read_path.parent / cand
+        if cand.is_symlink():
+            return False
         return cand.resolve() == allowed_read_path.resolve()
     except Exception:
         return False
@@ -424,13 +433,44 @@ async def _terminate_process(proc: asyncio.subprocess.Process) -> None:
     if proc.returncode is not None:
         return
     try:
-        proc.kill()
+        if hasattr(os, "killpg") and proc.pid:
+            try:
+                pgid = os.getpgid(proc.pid)
+                if pgid != os.getpgid(os.getpid()):
+                    os.killpg(pgid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except ProcessLookupError:
+                return
+        else:
+            proc.kill()
     except ProcessLookupError:
         return
     except Exception:
-        return
+        try:
+            proc.kill()
+        except Exception:
+            return
     try:
         await asyncio.wait_for(proc.wait(), timeout=3.0)
+    except Exception:
+        pass
+
+
+async def _drain_stream_tail(
+    stream: asyncio.StreamReader | None,
+    tail: collections.deque[str],
+) -> None:
+    if stream is None:
+        return
+    try:
+        while True:
+            raw = await stream.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace").strip()
+            if line:
+                tail.append(line[:240])
     except Exception:
         pass
 
@@ -452,29 +492,37 @@ def _save_session_store_entry(
 ) -> None:
     if store_path is None:
         return
-    try:
-        data = _load_session_store(store_path)
-        if entry is None:
-            if entry_key not in data:
-                return
-            data.pop(entry_key, None)
-        else:
-            data[entry_key] = entry
-        store_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = store_path.with_suffix(".json.tmp")
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with _SESSION_STORE_LOCK:
+        tmp_path: Path | None = None
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, ensure_ascii=False, indent=2)
-        except Exception:
+            data = _load_session_store(store_path)
+            if entry is None:
+                if entry_key not in data:
+                    return
+                data.pop(entry_key, None)
+            else:
+                data[entry_key] = entry
+            store_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(store_path.parent),
+                prefix=".harness-sess-",
+                suffix=".tmp",
+            )
+            tmp_path = Path(tmp_name)
             try:
-                tmp.unlink(missing_ok=True)
+                os.chmod(tmp_name, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh, ensure_ascii=False, indent=2)
             except Exception:
-                pass
-            raise
-        os.replace(str(tmp), str(store_path))
-    except Exception:
-        pass
+                tmp_path.unlink(missing_ok=True)
+                raise
+            os.replace(tmp_name, str(store_path))
+        except Exception:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
 
 @dataclass
@@ -682,6 +730,11 @@ class CliHarnessClient:
         self._key_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._pool_lock = asyncio.Lock()
         self._spawning_count: int = 0
+        self._closed: bool = False
+        self._cleanup_tasks: set[asyncio.Task[Any]] = set()
+        self._provider_sig = hashlib.sha256(
+            json.dumps([preset.preset_id, binary, self.extra_args], ensure_ascii=False).encode("utf-8")
+        ).hexdigest()[:12]
 
     def sessions_snapshot(self) -> list[dict[str, Any]]:
         now = time.monotonic()
@@ -705,22 +758,34 @@ class CliHarnessClient:
         if not conv_id or not self.cleanup_args:
             return
         argv = [self.binary, *[tok.replace("{conversation_id}", conv_id) for tok in self.cleanup_args]]
+        proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True,
             )
             await asyncio.wait_for(proc.wait(), timeout=10.0)
+        except asyncio.CancelledError:
+            if proc is not None:
+                await _terminate_process(proc)
+            raise
         except Exception:
-            pass
+            if proc is not None:
+                await _terminate_process(proc)
+        finally:
+            if proc is not None:
+                await _terminate_process(proc)
 
     def _schedule_cleanup(self, conv_id: str) -> None:
-        if not conv_id or not self.cleanup_args:
+        if not conv_id or not self.cleanup_args or self._closed:
             return
         try:
-            asyncio.get_running_loop().create_task(self._run_cleanup(conv_id))
+            task = asyncio.get_running_loop().create_task(self._run_cleanup(conv_id))
+            self._cleanup_tasks.add(task)
+            task.add_done_callback(self._cleanup_tasks.discard)
         except RuntimeError:
             pass
 
@@ -742,6 +807,8 @@ class CliHarnessClient:
         evicted: list[_PersistentHarnessSession] = []
         reserved = False
         async with self._pool_lock:
+            if self._closed:
+                raise RuntimeError("cli_harness_client_closed")
             now = time.monotonic()
             for k, s in list(self._sessions.items()):
                 if not s.lock.locked() and ((not s.alive()) or (now - s.last_used > self.session_idle_s)):
@@ -757,8 +824,14 @@ class CliHarnessClient:
             if len(self._sessions) + self._spawning_count < self.max_sessions:
                 self._spawning_count += 1
                 reserved = True
-        for sess in evicted:
-            await sess.close()
+        try:
+            for sess in evicted:
+                await sess.close()
+        except BaseException:
+            if reserved:
+                async with self._pool_lock:
+                    self._spawning_count = max(0, self._spawning_count - 1)
+            raise
         return reserved
 
     async def _spawn_persistent_session(
@@ -772,6 +845,8 @@ class CliHarnessClient:
         store_path: Path | None,
         store_key: str,
     ) -> _PersistentHarnessSession:
+        if self._closed:
+            raise RuntimeError("cli_harness_client_closed")
         assert self.preset.build_persistent_argv is not None
         tmpdir = tempfile.TemporaryDirectory(prefix="relic-harness-sess-")
         argv = self.preset.build_persistent_argv(self.binary, model, resume_id, self.extra_args)
@@ -782,6 +857,8 @@ class CliHarnessClient:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                limit=_SUBPROCESS_STREAM_LIMIT,
+                start_new_session=True,
             )
         except Exception:
             tmpdir.cleanup()
@@ -819,12 +896,14 @@ class CliHarnessClient:
                 except Exception:
                     pass
 
+        if self._closed:
+            raise RuntimeError("cli_harness_client_closed")
         deadline = time.monotonic() + max(1.0, float(timeout))
         await self._evict_idle_sessions()
         pool_key = (session_key, model)
         key_lock = self._key_locks.setdefault(pool_key, asyncio.Lock())
         sys_digest = system_prompt_digest(messages)
-        store_key = f"{session_key}|{model}"
+        store_key = f"{session_key}|{model}|{self._provider_sig}"
 
         async with key_lock:
             sess = self._sessions.get(pool_key)
@@ -1005,7 +1084,7 @@ class CliHarnessClient:
         timeout: float = 25.0,
     ) -> str:
         """Safely inspect a single JPEG thumbnail in an isolated temp dir (allowing read ONLY on image.jpg)."""
-        if not jpeg:
+        if not jpeg or self._closed:
             return ""
         prompt_text = (
             "请只查看当前目录下的 image.jpg，用一句简短中文（40字以内）概括图中的主体、动作、情绪和关键文字；"
@@ -1013,6 +1092,7 @@ class CliHarnessClient:
         )
         argv = self.preset.build_argv(self.binary, model, timeout, self.extra_args)
         conv_id = ""
+        deadline = time.monotonic() + max(1.0, float(timeout))
         with tempfile.TemporaryDirectory(prefix="relic-vision-") as empty_cwd:
             img_path = (Path(empty_cwd) / "image.jpg").resolve()
             fd = os.open(str(img_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -1026,15 +1106,25 @@ class CliHarnessClient:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                limit=_SUBPROCESS_STREAM_LIMIT,
+                start_new_session=True,
             )
             try:
                 assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-                proc.stdin.write(prompt_text.encode("utf-8"))
-                await proc.stdin.drain()
-                proc.stdin.close()
+                prompt_bytes = prompt_text.encode("utf-8")
 
                 if self.preset.protocol in ("stream_json", "claude_stream_json"):
                     events: list[dict[str, Any]] = []
+                    stderr_tail: collections.deque[str] = collections.deque(maxlen=32)
+
+                    async def _feed_stdin() -> None:
+                        assert proc.stdin is not None
+                        try:
+                            proc.stdin.write(prompt_bytes)
+                            await proc.stdin.drain()
+                        finally:
+                            if not proc.stdin.is_closing():
+                                proc.stdin.close()
 
                     async def _consume_vision_stream() -> None:
                         nonlocal conv_id
@@ -1059,17 +1149,36 @@ class CliHarnessClient:
                                 raise HarnessToolCallError("cli_harness_vision_tool_rejected")
                             events.append(obj)
 
-                    await asyncio.wait_for(_consume_vision_stream(), timeout=timeout)
+                    rem = max(0.5, deadline - time.monotonic())
+                    await asyncio.wait_for(
+                        asyncio.gather(
+                            _feed_stdin(),
+                            _consume_vision_stream(),
+                            _drain_stream_tail(proc.stderr, stderr_tail),
+                        ),
+                        timeout=rem,
+                    )
                     await asyncio.wait_for(proc.wait(), timeout=5.0)
                     text, parsed_conv, err_text = _extract_stream_response(
                         events, protocol=self.preset.protocol
                     )
                     conv_id = conv_id or parsed_conv
-                    if err_text or not text:
+                    combined_err = " ".join(filter(None, (err_text, " ".join(stderr_tail))))
+                    if _QUOTA_TEXT_RE.search(combined_err):
+                        raise HarnessQuotaError(combined_err[:240])
+                    if err_text or proc.returncode != 0 or not text:
                         return ""
                     return re.sub(r"[\r\n\t]+", " ", text).strip()[:120]
 
-                out_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                rem = max(0.5, deadline - time.monotonic())
+                out_bytes, err_bytes = await asyncio.wait_for(
+                    proc.communicate(input=prompt_bytes), timeout=rem
+                )
+                stderr_text = err_bytes.decode("utf-8", errors="replace").strip()
+                if _QUOTA_TEXT_RE.search(stderr_text):
+                    raise HarnessQuotaError(stderr_text[:240])
+                if proc.returncode != 0:
+                    return ""
                 raw = out_bytes.decode("utf-8", errors="replace").strip()
                 text = _extract_json_stdout(raw) if self.preset.protocol == "json_stdout" else raw
                 return re.sub(r"[\r\n\t]+", " ", text).strip()[:120]
@@ -1091,6 +1200,8 @@ class CliHarnessClient:
         session_store_path: Path | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> str:
+        if self._closed:
+            raise RuntimeError("cli_harness_client_closed")
         if session_key and self._supports_persistent():
             return await self._complete_persistent(
                 messages=messages,
@@ -1112,6 +1223,8 @@ class CliHarnessClient:
         timeout: float = 120.0,
         on_progress: Callable[[str], None] | None = None,
     ) -> str:
+        if self._closed:
+            raise RuntimeError("cli_harness_client_closed")
         if on_progress is not None:
             try:
                 on_progress("单次 CLI 推理中…")
@@ -1119,8 +1232,10 @@ class CliHarnessClient:
                 pass
 
         prompt_text = format_messages_for_cli(messages)
+        prompt_bytes = prompt_text.encode("utf-8")
         argv = self.preset.build_argv(self.binary, model, timeout, self.extra_args)
         conv_id = ""
+        deadline = time.monotonic() + max(1.0, float(timeout))
 
         with tempfile.TemporaryDirectory(prefix="relic-harness-") as empty_cwd:
             proc = await asyncio.create_subprocess_exec(
@@ -1129,15 +1244,24 @@ class CliHarnessClient:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                limit=_SUBPROCESS_STREAM_LIMIT,
+                start_new_session=True,
             )
             try:
                 assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-                proc.stdin.write(prompt_text.encode("utf-8"))
-                await proc.stdin.drain()
-                proc.stdin.close()
 
                 if self.preset.protocol in ("stream_json", "claude_stream_json"):
                     events: list[dict[str, Any]] = []
+                    stderr_tail: collections.deque[str] = collections.deque(maxlen=32)
+
+                    async def _feed_stdin() -> None:
+                        assert proc.stdin is not None
+                        try:
+                            proc.stdin.write(prompt_bytes)
+                            await proc.stdin.drain()
+                        finally:
+                            if not proc.stdin.is_closing():
+                                proc.stdin.close()
 
                     async def _consume_stream() -> None:
                         nonlocal conv_id
@@ -1162,10 +1286,17 @@ class CliHarnessClient:
                                 raise HarnessToolCallError("cli_harness_tool_call_rejected")
                             events.append(obj)
 
-                    await asyncio.wait_for(_consume_stream(), timeout=timeout)
-                    stderr_bytes = await asyncio.wait_for(proc.stderr.read(), timeout=5.0)
+                    rem = max(0.5, deadline - time.monotonic())
+                    await asyncio.wait_for(
+                        asyncio.gather(
+                            _feed_stdin(),
+                            _consume_stream(),
+                            _drain_stream_tail(proc.stderr, stderr_tail),
+                        ),
+                        timeout=rem,
+                    )
                     await asyncio.wait_for(proc.wait(), timeout=5.0)
-                    stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+                    stderr_text = " ".join(stderr_tail).strip()
 
                     text, parsed_conv, err_text = _extract_stream_response(
                         events, protocol=self.preset.protocol
@@ -1176,7 +1307,7 @@ class CliHarnessClient:
                         if _QUOTA_TEXT_RE.search(combined_err):
                             raise HarnessQuotaError(combined_err[:240])
                         raise RuntimeError(err_text[:240])
-                    if not text and proc.returncode != 0:
+                    if proc.returncode != 0:
                         if _QUOTA_TEXT_RE.search(combined_err):
                             raise HarnessQuotaError(combined_err[:240])
                         raise RuntimeError(combined_err[:240] or f"harness_exit_{proc.returncode}")
@@ -1184,13 +1315,17 @@ class CliHarnessClient:
                         raise HarnessQuotaError(text[:240])
                     return text
 
-                out_bytes, err_bytes = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                rem = max(0.5, deadline - time.monotonic())
+                out_bytes, err_bytes = await asyncio.wait_for(
+                    proc.communicate(input=prompt_bytes), timeout=rem
+                )
                 stdout_text = out_bytes.decode("utf-8", errors="replace").strip()
                 stderr_text = err_bytes.decode("utf-8", errors="replace").strip()
-                if proc.returncode != 0 and not stdout_text:
-                    if _QUOTA_TEXT_RE.search(stderr_text):
-                        raise HarnessQuotaError(stderr_text[:240])
-                    raise RuntimeError(stderr_text[:240] or f"harness_exit_{proc.returncode}")
+                if proc.returncode != 0:
+                    combined = " ".join(filter(None, (stderr_text, stdout_text)))
+                    if _QUOTA_TEXT_RE.search(combined):
+                        raise HarnessQuotaError(combined[:240])
+                    raise RuntimeError(combined[:240] or f"harness_exit_{proc.returncode}")
                 text = (
                     _extract_json_stdout(stdout_text)
                     if self.preset.protocol == "json_stdout"
@@ -1228,11 +1363,17 @@ class CliHarnessClient:
 
     async def close(self) -> None:
         """Close all persistent worker processes on shutdown/reload while preserving saved session IDs for resume."""
+        self._closed = True
         sessions = list(self._sessions.values())
         self._sessions.clear()
         self._key_locks.clear()
         for sess in sessions:
             await sess.close()
+        for t in list(self._cleanup_tasks):
+            t.cancel()
+        if self._cleanup_tasks:
+            await asyncio.gather(*list(self._cleanup_tasks), return_exceptions=True)
+            self._cleanup_tasks.clear()
 
 
 def _effective_harness(harness_cfg: dict[str, Any] | None) -> dict[str, Any]:

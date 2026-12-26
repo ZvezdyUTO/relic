@@ -267,19 +267,25 @@ class OpenAICompatGateway:
             cfg.get("embedding_model", ""),
         )
         if sig != self._cached_sig:
-            self._cached_sig = sig
             self.quota_breaker.reset("primary")
             self.quota_breaker.reset("fast")
             self.quota_breaker.reset("backup")
             old_client = self._client
-            self._client = None
-            self._schedule_retire(old_client)
+            new_client = None
             if cfg.get("base_url") and cfg.get("api_key") and (
                 cfg.get("chat_model") or cfg.get("vision_model") or cfg.get("embedding_model")
             ):
-                self._client = make_openai_client(
-                    cfg["api_key"], cfg["base_url"], timeout=DEFAULT_CLIENT_TIMEOUT
-                )
+                try:
+                    new_client = make_openai_client(
+                        cfg["api_key"], cfg["base_url"], timeout=DEFAULT_CLIENT_TIMEOUT
+                    )
+                except Exception:
+                    self._client = None
+                    self._schedule_retire(old_client)
+                    return dict(cfg), None
+            self._cached_sig = sig
+            self._client = new_client
+            self._schedule_retire(old_client)
         return dict(cfg), self._client
 
     def relay_snapshot(self) -> tuple[Any, str]:
@@ -473,8 +479,11 @@ class OpenAICompatGateway:
         cfg, client = self.refresh()
         harness_specs = self._harness_specs(cfg.get("harness"))
         if harness_specs:
-            return str(harness_specs[0]["model"])
-        return str(cfg.get("chat_model") or "") if client else ""
+            return str(harness_specs[0]["model"] or harness_specs[0]["client"].preset.preset_id)
+        if client and cfg.get("chat_model"):
+            return str(cfg.get("chat_model") or "")
+        _, relay_model = self.relay_snapshot()
+        return relay_model
 
     def _harness_vision_spec(self, harness_cfg: dict[str, Any] | None) -> dict[str, Any] | None:
         if not self.allow_models:
@@ -489,12 +498,16 @@ class OpenAICompatGateway:
 
     @property
     def vision_model(self) -> str:
+        if not self.allow_models:
+            return ""
         cfg, client = self.refresh()
         explicit = str(cfg.get("vision_model") or "") if client else ""
         if explicit:
             return explicit
         hspec = self._harness_vision_spec(cfg.get("harness"))
-        return str(hspec["model"]) if hspec else ""
+        if not hspec:
+            return ""
+        return str(hspec["model"] or hspec["client"].preset.preset_id)
 
     def embedding_provider(self) -> tuple[Any, str]:
         cfg, client = self.refresh()
@@ -628,29 +641,50 @@ class OpenAICompatGateway:
             raise
 
     async def describe_image(self, jpeg: bytes) -> str:
+        if not self.allow_models:
+            return ""
         cfg, client = self.refresh()
         vmodel = str(cfg.get("vision_model") or "")
         if client and vmodel:
+            if self.quota_breaker.is_open("primary")[0]:
+                return ""
+            pool_gen = self.quota_breaker.generation("primary")
             url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
-            result = await client.chat.completions.create(
-                model=vmodel,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": VISION_PROMPT},
-                            {"type": "image_url", "image_url": {"url": url}},
-                        ],
-                    }
-                ],
-                max_tokens=60,
-            )
+            try:
+                result = await client.chat.completions.create(
+                    model=vmodel,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": VISION_PROMPT},
+                                {"type": "image_url", "image_url": {"url": url}},
+                            ],
+                        }
+                    ],
+                    max_tokens=60,
+                )
+            except Exception as exc:
+                is_quota, skip_sec = detect_quota_exhausted(exc)
+                if is_quota:
+                    self.quota_breaker.trip("primary", skip_sec, reason=type(exc).__name__, expected_gen=pool_gen)
+                raise
             return parse_vision_labels(result.choices[0].message.content or "")
         hspec = self._harness_vision_spec(cfg.get("harness"))
         if hspec is None:
             return ""
-        return await hspec["client"].describe_image(
-            jpeg,
-            model=str(hspec["model"]),
-            timeout=25.0,
-        )
+        pool = str(hspec["pool"])
+        if self.quota_breaker.is_open(pool)[0]:
+            return ""
+        pool_gen = self.quota_breaker.generation(pool)
+        try:
+            return await hspec["client"].describe_image(
+                jpeg,
+                model=str(hspec["model"]),
+                timeout=25.0,
+            )
+        except Exception as exc:
+            is_quota, skip_sec = detect_quota_exhausted(exc)
+            if is_quota:
+                self.quota_breaker.trip(pool, skip_sec, reason=type(exc).__name__, expected_gen=pool_gen)
+            raise

@@ -35,7 +35,8 @@ from relic.providers.openai_compat import (
 SILENT_ACTION: dict[str, Any] = {"action": "silent"}
 
 _SECRET_REDACT_RE = re.compile(
-    r"(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|sk-[A-Za-z0-9_-]{8,}|(?:api[_-]?key|token|secret)\s*[=:]\s*['\"]?[A-Za-z0-9._~+/=-]{8,}['\"]?)",
+    r"(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|sk-[A-Za-z0-9_-]{8,}|"
+    r"['\"]?(?:api[_-]?key|token|secret|authorization)['\"]?\s*[=:]\s*['\"]?[A-Za-z0-9._~+/=-]{8,}['\"]?)",
     re.IGNORECASE,
 )
 
@@ -454,7 +455,7 @@ class FullCorpusSelector:
                     try:
                         if kind == "cli_harness":
                             # Disable persistent sessions for one-off sandbox simulations so they never collide with live rooms.
-                            is_sandbox = not ctx.chat_key or ctx.chat_key == "sandbox"
+                            is_sandbox = (not ctx.chat_key) or (ctx.chat_key in ("sandbox", "sim")) or (panel is None)
                             sess_key = (
                                 ""
                                 if is_sandbox
@@ -506,27 +507,6 @@ class FullCorpusSelector:
                         break
                     except Exception as exc:
                         req_ms = int((time.monotonic() - t_req) * 1000)
-                        if is_context_length_error(exc) and not shrunk_on_ctx_err and active_corpus.total_chars > 16_000:
-                            shrunk_on_ctx_err = True
-                            smaller = min(100_000, max(16_000, int(active_corpus.total_chars * 0.55)))
-                            active_corpus, _ = await asyncio.to_thread(
-                                fit_catalog_to_budget,
-                                corpus,
-                                max_chars=smaller,
-                                query=query,
-                                avoid_hashes=blocked_texts,
-                            )
-                            attempts.append(
-                                {
-                                    "tier": tier,
-                                    "model": model,
-                                    "elapsed_ms": req_ms,
-                                    "status": "context_shrunk_retry",
-                                    "new_chars": active_corpus.total_chars,
-                                }
-                            )
-                            continue
-
                         is_quota, skip_sec = detect_quota_exhausted(exc)
                         safe_msg = _safe_error_summary(exc)
                         if is_quota:
@@ -555,6 +535,27 @@ class FullCorpusSelector:
                                 "message": safe_msg,
                             }
                             break
+
+                        if is_context_length_error(exc) and not shrunk_on_ctx_err and active_corpus.total_chars > 16_000:
+                            shrunk_on_ctx_err = True
+                            smaller = min(100_000, max(16_000, int(active_corpus.total_chars * 0.55)))
+                            active_corpus, _ = await asyncio.to_thread(
+                                fit_catalog_to_budget,
+                                corpus,
+                                max_chars=smaller,
+                                query=query,
+                                avoid_hashes=blocked_texts,
+                            )
+                            attempts.append(
+                                {
+                                    "tier": tier,
+                                    "model": model,
+                                    "elapsed_ms": req_ms,
+                                    "status": "context_shrunk_retry",
+                                    "new_chars": active_corpus.total_chars,
+                                }
+                            )
+                            continue
 
                         err_name = "TimeoutError" if isinstance(exc, TimeoutError) else type(exc).__name__
                         attempts.append(

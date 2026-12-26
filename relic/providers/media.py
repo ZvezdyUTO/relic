@@ -142,6 +142,7 @@ class VisionRecognizer:
         self.infer = infer
         self.lock = asyncio.Lock()
         self.cache: dict[tuple[str, str], tuple[float, str]] = {}
+        self._key_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
     async def describe(
         self,
@@ -152,7 +153,9 @@ class VisionRecognizer:
     ) -> str:
         key = (chat, mid)
         async with asyncio.timeout(30):
-            async with self.lock:
+            # Only serialize identical (chat, mid) requests so unrelated rooms never block each other.
+            key_lock = self._key_locks.setdefault(key, asyncio.Lock())
+            async with key_lock:
                 now = time.monotonic()
                 self.cache = {k: v for k, v in self.cache.items() if v[0] > now}
                 if key in self.cache:
@@ -183,4 +186,6 @@ class VisionRecognizer:
                 value = " / ".join(tags)
                 if value:
                     self.cache[key] = (now + 300, value)
+                if len(self._key_locks) > 256:
+                    self._key_locks = {k: lk for k, lk in self._key_locks.items() if lk.locked()}
                 return value

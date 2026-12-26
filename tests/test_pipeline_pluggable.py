@@ -998,11 +998,18 @@ for raw in sys.stdin:
             )
             self.assertIn("turn=1 has_sys=True", out_g2)
             saved = json.loads(store_a.read_text(encoding="utf-8"))
+            g1_key = next(k for k in saved if k.startswith("bot_a:group_1|m1|"))
+            g2_key = next(k for k in saved if k.startswith("bot_a:group_2|m1|"))
             self.assertNotEqual(
-                saved["bot_a:group_1|m1"]["conversation_id"],
-                saved["bot_a:group_2|m1"]["conversation_id"],
+                saved[g1_key]["conversation_id"],
+                saved[g2_key]["conversation_id"],
             )
             await client1.close()
+            # Closed client refuses new spawns so retired hot-reload clients cannot leak workers.
+            with self.assertRaises(RuntimeError):
+                await client1.complete(
+                    messages=msgs_v1, model="m1", timeout=5.0, session_key="bot_a:group_3", session_store_path=store_a
+                )
 
             # Simulate server restart: new CliHarnessClient resumes group_1's saved conversation_id!
             client2 = CliHarnessClient(
@@ -1075,3 +1082,22 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "v2", "stat
             c_evil = CliHarnessClient(preset=DEFAULT_HARNESS_PRESETS["stream_json"], binary=str(evil_bin))
             with self.assertRaises(HarnessToolCallError):
                 await c_evil.describe_image(b"\xff\xd8\xff\xd9", model="m-vis", timeout=10.0)
+
+            # Non-zero exit with stdout diagnostic text must fail rather than succeed!
+            fail_bin = td_path / "fail-with-stdout"
+            fail_bin.write_text(
+                f"""#!{sys.executable}
+import sys
+_ = sys.stdin.read()
+print("diagnostic error on stdout")
+sys.exit(1)
+""",
+                encoding="utf-8",
+            )
+            fail_bin.chmod(fail_bin.stat().st_mode | stat.S_IXUSR)
+            c_fail = CliHarnessClient(preset=DEFAULT_HARNESS_PRESETS["generic"], binary=str(fail_bin))
+            with self.assertRaises(RuntimeError):
+                await c_fail.complete(messages=[{"role": "user", "content": "hi"}], model="m", timeout=5.0)
+
+            from relic.storage.registry_repo import validate_http_url
+            self.assertFalse(validate_http_url("http://127.0.0.1:notaport/v1"))

@@ -46,7 +46,11 @@ def url_origin(url: str | None) -> tuple[str, str, int | None] | None:
 def validate_ws_url(url: Any) -> bool:
     if not isinstance(url, str):
         return False
-    parsed = urlsplit(url.strip())
+    try:
+        parsed = urlsplit(url.strip())
+        _ = parsed.port
+    except ValueError:
+        return False
     return parsed.scheme in ("ws", "wss") and bool(parsed.hostname)
 
 
@@ -55,7 +59,11 @@ def validate_http_url(url: Any) -> bool:
         return True
     if not isinstance(url, str):
         return False
-    parsed = urlsplit(url.strip())
+    try:
+        parsed = urlsplit(url.strip())
+        _ = parsed.port
+    except ValueError:
+        return False
     return parsed.scheme in ("http", "https") and bool(parsed.hostname)
 
 
