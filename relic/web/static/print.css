@@ -43,6 +43,8 @@ aside .logo,.wordmark-dot { color:var(--logo); fill:var(--logo); }
 #roles .role:first-child { border-top:2px solid var(--rule); }
 #roles .role:hover,#newRole:hover,#navApi:hover,#themeToggle:hover { background:color-mix(in srgb,var(--ink) 7%,transparent); }
 #roles .role small { color:var(--rail-sub); }
+#roles .role:not([aria-current=true]) .role-avatar[data-online=false] + * { opacity:.81; }
+:root.night #roles .role:not([aria-current=true]) .role-avatar[data-online=false] + * { opacity:.68; }
 #roles .role[aria-current=true],#navApi[aria-current=true] { background:var(--select-rail); color:var(--black); border-bottom:1.5px solid var(--black); }
 #roles .role[aria-current=true] small { color:#45463f; }
 :root.night #roles .role[aria-current=true] small { color:#40370f; }
