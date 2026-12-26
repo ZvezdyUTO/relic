@@ -254,43 +254,6 @@ function liveOutput(progress) {
   return panel;
 }
 
-function result(trace, label) {
-  const panel = node("div", null, "pp-foot");
-  const { delivery = {}, select = {} } = trace.stages || {};
-  const trial = trace.outcome === "dry_run";
-  const bubbles = trial ? [...(trace.planned_bubbles || trace.final_bubbles || [])] : delivery.sent_bubbles || trace.final_bubbles;
-  if (trial && trace.sticker_id) bubbles.push("[表情包 " + trace.sticker_id + "]");
-  const heading = node("div", null, "flex");
-  heading.append(node("h3", trial ? "试跑预览" : bubbles?.length ? "实际回复" : "执行结果"));
-  if (bubbles?.length) heading.append(node("small", bubbles.length + " 条" + (trial ? " · 未发送" : "")));
-  let corpus;
-  if (bubbles?.length) {
-    corpus = button("查看语料", () => {
-      document.querySelector('[data-tab="memory"]').click();
-      document.getElementById("corpusCard")?.scrollIntoView({ block: "center" });
-    }, "bare pp-corpus");
-    corpus.prepend(symbol("book"));
-    corpus.title = "打开当前角色的语料库";
-  }
-  panel.append(heading);
-  const reason = reasonLabel(delivery.error) || selectionFailure(select) || reasonLabel(delivery.reason);
-  if (reason || !bubbles?.length) panel.append(node("small", reason || label, "pp-message"));
-  if (bubbles?.length) {
-    const replies = node("div", null, "pp-replies flex wrap");
-    for (const text of bubbles) {
-      const item = select.items?.find(it => it.text === text);
-      const id = item?.short_id || item?.id;
-      const line = node("div", null, "flex");
-      line.append(node("span", text, "pp-quote"));
-      if (!trial) line.append(icon("m2 12 5 5 9-10m-5 8 2 2 9-10"));
-      if (id) line.append(node("small", "#" + id, "num"));
-      replies.append(line);
-    }
-    panel.append(replies, corpus);
-  }
-  return panel;
-}
-
 // Old failed selections may contain unfiltered provider output in diagnostic previews.
 function withoutPreview(record) {
   if (!record?.error_detail) return record;
@@ -338,15 +301,7 @@ export function renderProgress({ session, worker, trace, event, relatedBatch, on
       if (!worker) total.title = format(trace.elapsed_ms) + " ms";
       head.append(total);
     }
-    const label = status(worker, trace, event)[0];
-    let foot;
-    if (trace && !["silent", "sent"].includes(trace.outcome) && !stages.delivery?.sent_bubbles?.length) foot = result(record, label);
-    else if (worker?.stage === "selecting") foot = liveOutput(stages.progress);
-    if (!foot && !trace && worker?.stage !== "selecting") {
-      foot = node("div", null, "pp-foot dg-batch-foot");
-      foot.append(node("strong", label), node("span", worker ? join(worker.model, worker.detail) :
-        reasonLabel(batch?.reason) || "仅有打包记录，未获取到完整推理"));
-    }
+    const foot = worker?.stage === "selecting" ? liveOutput(stages.progress) : null;
     return renderDecision({
       session, trace: record, eventKind: event?.kind, head, foot, onMessage, origin, raw: rawEvent,
       log: executionLog, tick: panel => tickProgress(panel, worker),

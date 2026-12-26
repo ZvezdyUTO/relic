@@ -96,7 +96,7 @@ function evidence(pane, step, options) {
   if (step.id === "batch") messages(pane, session, trace, onMessage);
   if (step.id === "context") pane.append(origin(session, trace));
   if (step.replies?.length) {
-    const heading = section("实际回复", step.replies.length + " 条");
+    const heading = section(step.preview ? "试跑预览" : "实际回复", step.replies.length + " 条");
     const corpus = button("查看语料", () => {
       document.querySelector('[data-tab="memory"]').click();
       document.getElementById("corpusCard")?.scrollIntoView({ block: "center" });
@@ -105,7 +105,7 @@ function evidence(pane, step, options) {
     pane.append(heading);
     for (const { text, id, receipt } of step.replies) {
       const card = node("div", null, "dg-reply");
-      const meta = ["已发送", id && "#" + id, receipt && "回执 " + receipt].filter(Boolean);
+      const meta = [step.preview ? "未发送" : "已发送", id && "#" + id, receipt && "回执 " + receipt].filter(Boolean);
       card.append(node("p", text), node("small", meta.join(" · ")));
       pane.append(card);
     }
@@ -272,8 +272,8 @@ export function renderDecision(options) {
     path.append(row);
   }
   const byId = id => all.find(n => n.id === id);
-  const initial = byId(state.selected) || all.find(n => n.active) || (eventKind === "batch" && byId("batch")) ||
-    (trace.outcome === "sent" && byId("delivery")) ||
+  const initial = byId(state.selected) || all.find(n => n.active) || ((batch?.skipped || eventKind === "batch") && byId("batch")) ||
+    (["sent", "dry_run", "skipped"].includes(trace.outcome) && byId("delivery")) ||
     all.find(n => n.error) || byId("verify") || byId("select") || byId("gate") || byId("batch") || all.at(-1);
   if (initial) inspect(initial);
   // A live worker is repainted on new progress. Preserve the reader's position

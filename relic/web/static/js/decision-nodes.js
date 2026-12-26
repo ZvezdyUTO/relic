@@ -193,7 +193,10 @@ function deliveryNode(trace, stage, { points, span }) {
   const gate = select?.tier === "proactive_gate" && Array.isArray(select.attempts) && select.attempts.find(a => a?.tier === "proactive_gate");
   const reason = gate && gate.status !== "pass" ? "主动插话判断" + (gate.status === "reject" ? "未通过" : "不可用") : stage.fields.原因;
   const fields = { ...stage.fields, 原因: reason, 发送阶段耗时: time, 句间隔: interval };
-  const bubbles = d.sent_bubbles ?? (status === "sent" ? trace.final_bubbles : null);
+  const preview = status === "dry_run";
+  const bubbles = preview ? [...(trace.planned_bubbles || d.planned_bubbles || trace.final_bubbles || [])]
+    : d.sent_bubbles ?? (status === "sent" ? trace.final_bubbles : null);
+  if (preview && trace.sticker_id) bubbles.push("[表情包 " + trace.sticker_id + "]");
   const replies = Array.isArray(bubbles) ? bubbles.map((text, index) => {
     const item = select?.items?.find(it => it.text === text);
     return { text, id: item?.short_id || item?.id, receipt: d.sent_mids?.[index] };
@@ -209,7 +212,7 @@ function deliveryNode(trace, stage, { points, span }) {
     id: "delivery", title: status === "sent" ? "发送回复" : stage.subtitle,
     icon: status === "silent" ? "trackMoon" : "sendIcon", badge: time || amount(actual),
     summary: result, error: stage.error, points: points.sending, data: d,
-    replies, sections: [section("投递结果", fields)],
+    replies, preview, sections: [section("投递结果", fields)],
   };
 }
 

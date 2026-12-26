@@ -21,17 +21,10 @@
 .pp-wait span { font-family:var(--mono); }
 .pp-foot { margin:13px var(--pp-pad) 0; border-top:1px solid var(--line); padding:15px 0; }
 .pp-foot small { color:var(--muted); font-size:12.5px; }
-.pp-message,.pp-replies { margin-top:10px; }
 .pp-stats { display:grid; grid-template-columns:auto auto minmax(0,1fr); gap:clamp(14px,8cqi,60px); align-items:center; margin-top:11px; }
 .pp-stats strong { font-size:22px; font-weight:550; line-height:28px; }
 .pp-stats span { font-size:13px; color:var(--muted); margin-left:5px; }
 .pp-stats svg { width:100%; height:56px; }
-.pp-foot .pp-corpus { margin-left:auto; min-height:24px; padding:0; color:var(--mint); font-size:12.5px; font-weight:450; }
-.pp-corpus .i { width:14px; height:14px; }
-.pp-replies { gap:12px 20px; }
-.pp-replies .flex { gap:7px; }
-.pp-replies svg { height:15px; width:15px; color:var(--mint); }
-.pp-quote { padding:9px 13px; background:var(--quiet); color:var(--ink); border-radius:2px; white-space:pre-wrap; }
 .pp-extra h3 { margin-bottom:8px; color:var(--ink); font-size:13px; font-weight:750; }
 .pp-extra pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 .pp-extra {
