@@ -2,7 +2,7 @@ import { confirmAction } from "../controls.js";
 import { paintPolicyStatus } from "../policy.js";
 import { botApi, current, run, tokenKey } from "../api.js";
 import { $, format, node, toast } from "../dom.js";
-import { refreshedEvents } from "../monitor-events.js";
+import { historyCutoff, recentPageSize, refreshedEvents } from "../monitor-events.js";
 import { appendEvents, paintEvents, renderWorkers, resetSelection } from "./feed.js";
 
 function paintChatFilter(s) {
@@ -63,6 +63,7 @@ function paintMetrics(s, metrics, runtime) {
 }
 
 const eventPageSize = 20;
+const historyPageSize = 200;
 
 function eventQuery() {
   // Read one extra match so a full last page does not need another round trip.
@@ -84,6 +85,8 @@ function eventFooter(label, enabled = false) {
 function displayPage(s, rows, append = false) {
   const previous = !append && s.eventPage?.query === eventQuery() ? s.events : null;
   const events = refreshedEvents(rows, previous, eventPageSize);
+  const sameTail = previous?.length && events.at(-1)?.id === previous.at(-1).id;
+  const retained = sameTail ? s.eventPage.hasOlder : undefined;
   if (append) appendEvents(s, events);
   else {
     s.eventPage = { query: eventQuery() };
@@ -91,28 +94,52 @@ function displayPage(s, rows, append = false) {
     $("eventList").scrollTop = 0;
     paintEvents(s, events);
   }
-  const more = rows.length > eventPageSize;
+  const more = retained ?? rows.length > eventPageSize;
+  if (!append && retained == null && more && s.events.at(-1).created_at >= historyCutoff()) {
+    // Paint the newest rows immediately. Fill the rest without making every SSE
+    // refresh request three hours of data or changing the user's selection.
+    loadOlder(s, true);
+    return;
+  }
+  s.eventPage.hasOlder = more;
   eventFooter(more ? "加载更早的事件" : s.events.length ? "已到最早的事件" : "", more);
 }
 
-async function loadOlder(s) {
+async function loadOlder(s, automatic = false) {
   const page = s.eventPage;
-  if (!page || $("moreEvents").disabled || page.query !== eventQuery()) return;
+  if (!page || page.loading || (!automatic && $("moreEvents").disabled) || page.query !== eventQuery()) return;
   page.loading = true;
   eventFooter("正在加载更早的事件…");
   try {
-    const before = s.events.at(-1).id;
-    const data = await botApi(s, "/events?" + page.query + "&before_id=" + before);
-    if (!current(s) || page !== s.eventPage) return;
-    if (data.events[0]?.id >= before) {
-      eventFooter("当前服务不支持加载更早的事件，请更新后端");
-      return;
+    const query = new URLSearchParams(page.query);
+    const limit = automatic ? historyPageSize : eventPageSize;
+    const cutoff = historyCutoff();
+    query.set("limit", String(limit + 1));
+    while (true) {
+      const before = s.events.at(-1).id;
+      query.set("before_id", String(before));
+      const { events } = await botApi(s, "/events?" + query);
+      if (!current(s) || page !== s.eventPage || page.query !== eventQuery()) return;
+      if (events[0]?.id >= before) {
+        eventFooter("当前服务不支持加载更早的事件，请更新后端");
+        return;
+      }
+      if (!automatic) return displayPage(s, events, true);
+      const size = recentPageSize(events, cutoff, limit);
+      if (size) appendEvents(s, events.slice(0, size));
+      if (events.length <= limit || size < limit) {
+        const more = page.hasOlder = events.length > size;
+        eventFooter(more ? "加载更早的事件" : "已到最早的事件", more);
+        return;
+      }
     }
-    displayPage(s, data.events, true);
   } catch {
     if (current(s) && page === s.eventPage) eventFooter("加载失败，点击重试", true);
   } finally {
     page.loading = false;
+    if (current(s) && page === s.eventPage && page.latest && !$("eventList").scrollTop) {
+      displayPage(s, page.latest);
+    }
   }
 }
 

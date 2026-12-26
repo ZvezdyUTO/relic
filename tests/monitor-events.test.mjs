@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describeEvent, groupReceipts, isOutcome, refreshedEvents, relatedDecision } from "../relic/web/static/js/monitor-events.js";
+import { describeEvent, groupReceipts, historyCutoff, recentPageSize, isOutcome, refreshedEvents, relatedDecision } from "../relic/web/static/js/monitor-events.js";
 
 const received = { kind: "received", chat_key: "group", message_id: "a", trace_id: "first",
   summary: "甲: 早上好", detail: { disposition: "batched_proactive", batch_count: 1 } };
@@ -78,4 +78,14 @@ test("refresh retains the loaded depth only on overlapping pages and excludes lo
   assert.deepEqual(refreshed, page(9, 8, 7, 6, 5, 4));
   assert.deepEqual(refreshedEvents(page(12, 11, 10, 9), loaded, 3), page(12, 11, 10));
   assert.deepEqual(refreshedEvents([], loaded, 3), []);
+});
+
+test("initial history includes three hours, preserves lookahead and survives live inserts", () => {
+  const cutoff = historyCutoff(20000 * 1000);
+  assert.equal(cutoff, 9200);
+  const events = [20000, 17600, 12400, 9200, 9199].map((created_at, i) => ({ id: 5 - i, created_at }));
+  assert.equal(recentPageSize(events, cutoff, 4), 4);
+  assert.equal(recentPageSize(events.slice(2), cutoff, 4), 2);
+  assert.equal(recentPageSize(events.slice(4), cutoff, 4), 0);
+  assert.deepEqual(refreshedEvents(events.slice(0, 3), events.slice(1, 4), 2, cutoff), events.slice(0, 4));
 });

@@ -40,10 +40,24 @@ export function groupReceipts(events, filtered = false) {
 
 // Several folded pages can fit at scrollTop 0. Keep the loaded depth when the
 // refresh overlaps the previous head, without joining disjoint snapshots.
-export function refreshedEvents(rows, previous, pageSize) {
+export function historyCutoff(now = Date.now()) {
+  return now / 1000 - 3 * 60 * 60;
+}
+
+// Keep the first older event as lookahead for the manual pagination button.
+export function recentPageSize(rows, cutoff, limit) {
+  const end = rows.findIndex(e => e.created_at < cutoff);
+  return end < 0 ? Math.min(rows.length, limit) : Math.min(end, limit);
+}
+
+export function refreshedEvents(rows, previous, pageSize, cutoff = historyCutoff()) {
   if (previous?.length > pageSize && rows.length > pageSize) {
     const overlap = rows.findIndex(e => e.id === previous[0].id);
-    if (overlap > 0) return rows.slice(0, overlap).concat(previous.slice(0, -overlap));
+    if (overlap > 0) {
+      let keep = previous.length - overlap;
+      while (keep < previous.length && previous[keep].created_at >= cutoff) keep++;
+      return rows.slice(0, overlap).concat(previous.slice(0, keep));
+    }
   }
   return rows.slice(0, pageSize);
 }
