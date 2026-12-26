@@ -161,14 +161,16 @@ export function tickProgress(root, worker) {
 // Keep each request's samples separate. A retry starts its own clock and character count.
 function executionLog(points, live) {
   const log = node("div", null, "dg-times");
-  let request, firstOutput, latest;
+  let request, firstOutput, latest, thinking;
   function entry(point, label, value) {
     const line = node("div");
     line.append(node("time", "+" + (point.at_ms / 1000).toFixed(3) + " s"), node("span", label));
     if (value) line.append(node("small", value));
     log.append(line);
   }
-  for (const p of points) {
+  const activeRequest = live && points.at(-1)?.event === "thinking"
+    ? points.findLastIndex(p => p.event === "request") : points.length;
+  for (const [index, p] of points.entries()) {
     if (p.event === "stage") {
       entry(p, stages[p.stage] || p.stage, p.detail);
     } else if (p.event === "done") {
@@ -177,10 +179,14 @@ function executionLog(points, live) {
       entry(p, "发送成功", p.detail);
     } else if (p.event === "request") {
       request = p;
-      firstOutput = latest = null;
+      firstOutput = latest = thinking = null;
       entry(p, "发起模型请求", join(p.model, p.tier === "proactive_gate" ? "主动插话门控" : reasonLabel(p.tier)));
     } else if (p.event === "thinking") {
-      entry(p, "模型开始推理");
+      // ACP emits a thought chunk repeatedly within one request.
+      if (!thinking) {
+        thinking = p;
+        if (index < activeRequest) entry(p, "模型开始推理");
+      }
     } else if (p.event === "output") {
       if (!firstOutput) {
         firstOutput = p;
@@ -199,7 +205,11 @@ function executionLog(points, live) {
   if (live) {
     const last = points.at(-1);
     if (last.event === "output") entry(last, "持续接收输出", "已接收 " + format(last.chars) + " 字");
-    if (request && ["request", "thinking", "session"].includes(last.event)) {
+    if (last.event === "thinking") {
+      const row = node("div", null, "pp-wait row");
+      row.append(node("strong", "模型推理中", "pp-thinking"), clock(thinking.at_ms));
+      log.append(row);
+    } else if (request && ["request", "session"].includes(last.event)) {
       const waiting = node("div", "等待模型输出", "pp-wait row");
       waiting.append(clock(request.at_ms));
       log.append(waiting);

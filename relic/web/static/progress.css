@@ -62,3 +62,11 @@
   .pp-origin { gap:9px; padding:12px; }
   .pp-stats { gap:12px; }
 }
+.pp-thinking { display:inline-flex; align-items:center; gap:8px; }
+.pp-thinking::before {
+  content:""; width:12px; height:12px; border:2px solid var(--mint);
+  border-right-color:transparent; border-radius:50%;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .pp-thinking::before { animation:track-spin 1s linear infinite; }
+}
