@@ -121,19 +121,6 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
                 rt.bot.name = rt.eng.name = name
         return {"name": name}
 
-    @router.post("/api/bots/{bot_id}/switch")
-    async def switch_bot(bot_id: str, request: Request) -> dict[str, Any]:
-        body = await read_json_bounded(request)
-        enabled = body.get("enabled")
-        bid = bot_id.strip().lower()
-        if not ctx.reg.get(bid) or type(enabled) is not bool:
-            raise HTTPException(status_code=400, detail="参数无效")
-        if enabled:
-            await ctx.manager.start_bot(bid)
-        else:
-            await ctx.manager.stop_bot(bid, update_db=True)
-        return {"ok": True}
-
     @router.delete("/api/bots/{bot_id}")
     async def delete_bot(bot_id: str) -> dict[str, Any]:
         if not await ctx.manager.delete_bot(bot_id):

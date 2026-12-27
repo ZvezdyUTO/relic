@@ -219,7 +219,7 @@ def build_platform_ops_router(ctx: WebContext) -> APIRouter:
             if not driver.supports_webhook_ingress:
                 return JSONResponse({"error": "该角色不是 Webhook 平台"}, status_code=400)
             if not entry["active"]:
-                return JSONResponse({"error": "该角色已暂停"}, status_code=409)
+                return JSONResponse({"error": "角色运行时未启动"}, status_code=409)
 
             pcfg = entry.get("platform_config_dict") or {}
             secret = str(pcfg.get("inbound_secret") or "").strip()

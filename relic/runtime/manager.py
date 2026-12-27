@@ -143,16 +143,15 @@ class BotManager:
         await self.acp_pool.apply_config_hot(await asyncio.to_thread(self.reg.get_harness_config))
         if self.auto_connect:
             for card in self.reg.cards():
-                if card["active"]:
-                    bid = card["bot_id"]
+                bid = card["bot_id"]
+                try:
+                    await self.start_bot(bid)
+                except Exception as exc:
+                    log.error("[%s] startup failed: %s", bid, type(exc).__name__)
                     try:
-                        await self.start_bot(bid)
-                    except Exception as exc:
-                        log.error("[%s] startup failed: %s", bid, type(exc).__name__)
-                        try:
-                            self.reg.set_active(bid, False, f"启动失败（{type(exc).__name__}）")
-                        except Exception:
-                            pass
+                        self.reg.set_active(bid, False, f"启动失败（{type(exc).__name__}）")
+                    except Exception:
+                        pass
             if self._auto_card_task is None or self._auto_card_task.done():
                 self._auto_card_task = asyncio.create_task(self._auto_card_loop())
 
@@ -371,7 +370,7 @@ class BotManager:
             rt.bot.request_stop()
 
         if update_db and self.reg.get(bid):
-            self.reg.set_active(bid, False, "已暂停")
+            self.reg.set_active(bid, False, "已停止")
 
         if rt is not None:
             # 2. Cancel tasks NOT inside an atomic single-bubble send, then let any single in-flight send finish

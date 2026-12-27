@@ -9,6 +9,7 @@
 **取证顺序**：
 1. 查询 `/api/bots/{bot_id}/events`（或 `state.db` 的 `event_logs`）过滤目标 `chat_key`，看入站消息是否存在以及调度结果摘要。
 2. 若 `event_logs` 中完全没有该会话消息：
+   - 先在角色状态中核对事件流连接（`connected`）和账号在线状态（`online`）。角色自动连接，若启动失败，检查平台配置并保存重连。
    - 群聊检查是否在 `enabled_groups` 白名单中（非白名单群零落盘）；
    - 私聊检查发送者是否为已配置的 `owner`；
    - 检查入站事件的 `self_id` 是否与绑定账号一致。
@@ -21,7 +22,7 @@
 
 ## 2. 多气泡只发出一部分或记账不一致
 
-**要回答的问题**：是被正常叫停/暂停中断，还是网络发送异常或停机超时导致？
+**要回答的问题**：是被正常叫停或停机中断，还是网络发送异常或停机超时导致？
 
 **取证顺序**：
 1. 打开该轮 `decision_traces` 的投递回执节点，检查 `stages.delivery.partial_delivery`（部分发送标记，顶层 `outcome` 仍可能为 `sent` 或 `error`）、已发送气泡数与失败异常类型。
@@ -63,7 +64,7 @@
 **取证顺序**：
 1. 保存设置返回 HTTP 409（「其他页面已保存，请刷新再改」）：触发 `SettingsRepo.save_state` 的 `rev` 乐观锁保护，刷新拉取最新 `rev` 后重试。
 2. 接口报 403 `缺少安全请求头` / `Origin 不匹配` 或 401：检查前端写请求是否经 `relic/web/static/js/api.js` 携带 `X-Relic: 1` 与 `X-Admin-Token`（若启用了 `RELIC_ADMIN_TOKEN`）。
-3. SSE 流漏事件或关闭：订阅队列满时会丢弃最旧事件（完整历史以 `/events` 与 `/traces` 查询为准）；普通暂停/重启复用现有 `BotLiveBus` 不关闭连接，仅 `delete_bot` 会发送 `None` 哨兵关闭订阅。
+3. SSE 流漏事件或关闭：订阅队列满时会丢弃最旧事件（完整历史以 `/events` 与 `/traces` 查询为准）；运行时停止或重启复用现有 `BotLiveBus` 不关闭连接，仅 `delete_bot` 会发送 `None` 哨兵关闭订阅。
 
 **代码入口**：`relic/storage/settings_repo.py`、`relic/web/security.py`、`relic/observability/bus.py`、`relic/web/routers/observability.py`。
 

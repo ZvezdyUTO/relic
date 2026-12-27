@@ -547,7 +547,7 @@ class RegistryRepo:
         with self.db() as db:
             db.execute(
                 "UPDATE bots SET active=?, status=? WHERE bot_id=?",
-                (int(bool(enabled)), status or ("连接中" if enabled else "已暂停"), bot_id),
+                (int(bool(enabled)), status or ("连接中" if enabled else "已停止"), bot_id),
             )
 
     def status(self, bot_id: str, status: str) -> None:

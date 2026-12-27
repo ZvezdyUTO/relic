@@ -6,11 +6,13 @@
 
 ## 多角色生命周期与代际守卫
 
+服务启动时自动连接所有已注册角色，包括旧版中暂停的角色。注册表的 `active` 记录运行时启停状态，启动时不再用它筛选角色。自动连接保留全局保险、群白名单和私聊授权设置。
+
 `BotManager` 在单一 `asyncio` 事件循环内管理所有角色实例（`BotRuntime`），并发安全依赖四条机制：
 
 - **Per-bot 串行锁**：`start_bot`、`stop_bot`、删除角色及 Webhook 入站处理均先获取 `lock_for(bot_id)`，同一角色不会出现并发启停交错。
 - **停机门禁与 Epoch 代际守卫**：
-  - 普通暂停（`stop_bot`）与重启（`_start_bot_unlocked`）通过 `bot.request_stop()` 置位 `bot._stopped` 阻断旧实例继续执行，不递增 `_bot_epochs`。
+  - 内部停止（`stop_bot`）与重启（`_start_bot_unlocked`）通过 `bot.request_stop()` 置位 `bot._stopped` 阻断旧实例继续执行，不递增 `_bot_epochs`。
   - 删除角色（`delete_bot`）递增 `_bot_epochs[bot_id]`；全局退出（`stop_all`）置位 `self._stopping`。
   - `should_save()` 回调校验 `not self._stopping`、当前 `epoch == spawn_epoch` 与角色仍在注册表中；`BotEngine._epoch_ok()` 在其基础上额外检查 `not self._stopped`。
 - **Webhook 幂等去重与 `config_rev` 守卫**：`BotManager` 按角色维护有界有序字典 `_webhook_seen`，以 `chat_key:message_id` 为键做窗口去重；入站处理在 per-bot 锁内校验 `config_rev`，若与运行时不一致则返回 HTTP 409。
@@ -37,7 +39,7 @@ OneBot 建连同步群列表后，或已核验账号的心跳从离线恢复在�
 
 ## 发送记账与停机语义
 
-多气泡连发期间若角色被暂停或主动任务被取消，运行时通过两层门禁尽量避免「停机后继续发下一条」或「已发气泡丢记账」：
+多气泡连发期间若角色运行时停止或主动任务被取消，运行时通过两层门禁尽量避免「停机后继续发下一条」或「已发气泡丢记账」：
 
 1. **发前门禁**：进入发送循环前，在 `_reserve_lock` 下对最终文字与表情包重新复核库内原话、本群在途占坑与按群避重（碰撞时自动尝试同轮次剩余合法备选候选）；随后每条气泡（含文字与表情包混合连发）进入网络发送前都重新校验 `_epoch_ok()`、`stop_seq` 与表情包启用开关，主动轮次还校验 `direct_seq` 和同群直连抢占状态。群聊每条气泡在异步限流查询完成后再次读取全局保险与群开关。限流提示发送前也复查保险、授权和提示语。已交给平台的消息不能撤回。一旦门禁失败，尚未发出的后续气泡中止；若本轮已至少发出一条，Trace 在 `stages.delivery.partial_delivery` 中标记部分发送（顶层 `outcome` 仍可能为 `sent` 或 `error`）。
 2. **发中有限度保护**：主动任务在进入 `self.send(...)` 前从 `proactive_cancellable` 移出并登记到 `non_interruptible_sends`，使 `cancel_proactive()` 不直接取消正在网络飞行中的单条发送。但 `BotManager.stop_bot` 最多等待 `non_interruptible_sends` 3 秒（单条网络发送超时为 18 秒），超时后仍会取消剩余任务。

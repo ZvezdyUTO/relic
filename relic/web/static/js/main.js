@@ -163,7 +163,6 @@ function header(s) {
     dot(tone(bot)),
     node("span", [roleStatus(bot), bot.self_id ? `${plat} ${bot.self_id}` : `${plat} 待识别`, s.id].join(" · "))
   );
-  $("toggleBot").textContent = bot.active ? "暂停连接" : "启动连接";
 }
 
 function patchRole(s, patch) {
@@ -347,7 +346,7 @@ function showNap(s, data) {
     unconfigured: isWebhook ? "未设置签名密钥" : "未配置登录检测",
     unreachable: "暂时无法连接",
     waiting_qr: "等待扫码",
-    offline: isWebhook ? "通道已暂停" : "通道离线",
+    offline: "通道离线",
   };
   const label = online
     ? (isWebhook ? "Webhook 就绪" : "已连接") + (identity ? " · " + identity : "")
@@ -357,7 +356,7 @@ function showNap(s, data) {
   $("napState").prepend(dot(kind));
   $("monitorNapToggle").title = label;
   $("monitorNapToggle").querySelector(".track-check").textContent = {
-    unconfigured: "未配置", unreachable: "连接失败", waiting_qr: "待扫码", offline: isWebhook ? "已暂停" : "离线",
+    unconfigured: "未配置", unreachable: "连接失败", waiting_qr: "待扫码", offline: "离线",
   }[data.state] || "检查中";
 
   const login = $("napLogin");

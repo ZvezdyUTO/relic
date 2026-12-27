@@ -58,6 +58,28 @@ def _make_offline_platforms() -> PlatformRegistry:
 
 
 class TestWebApi(unittest.TestCase):
+    def test_legacy_paused_role_connects_without_changing_reply_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            reg = RegistryRepo(Path(td))
+            reg.register("legacy", "旧角色", "ws://127.0.0.1:18786")
+            reg.set_active("legacy", False, "已暂停")
+            panel = reg.panel("legacy")
+            rev, state = panel.state()
+            state["enabled_groups"] = ["123456"]
+            state["live_reply"] = False
+            panel.save(rev, state)
+            app = create_app(reg, ORIGIN, platforms=_make_offline_platforms())
+            with TestClient(app, base_url=ORIGIN) as client:
+                self.assertIn("legacy", app.state.manager.runtimes)
+                body = client.get("/api/bots/legacy/state").json()
+                self.assertTrue(body["bot"]["active"])
+                self.assertFalse(body["state"]["live_reply"])
+                self.assertEqual(body["state"]["enabled_groups"], ["123456"])
+                self.assertNotIn("toggleBot", client.get("/").text)
+                response = client.post("/api/bots/legacy/switch", headers=MUT_HEADERS, json={"enabled": False})
+                self.assertEqual(response.status_code, 404)
+                self.assertIn("legacy", app.state.manager.runtimes)
+
     def test_security_headers_multi_platform_lifecycle_webhook_and_observability_api(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             reg = RegistryRepo(Path(td))

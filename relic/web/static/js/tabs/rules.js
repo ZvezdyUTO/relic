@@ -616,15 +616,6 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   $("discardConnection").onclick = () => { fillConnection(); feedback("editMsg"); };
   $("editForm").oninput = () => { s.connectionDirty = true; };
 
-  $("toggleBot").disabled = false;
-  $("toggleBot").onclick = () => run(s, $("toggleBot"), null, async () => {
-    const enabled = !s.bot.active;
-    await botApi(s, "/switch", { enabled });
-    patchRole(s, { active: enabled, connected: false, status: enabled ? "连接中" : "已暂停" });
-    toast(enabled ? "已启动连接" : "连接已暂停");
-    refreshNap(s);
-  });
-
   onSubmit("editForm", () => run(s, $("editForm"), "editMsg", async () => {
     const raw = formData("editForm");
     raw.platform = s.bot.platform || "onebot_v11";
