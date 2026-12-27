@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from PIL.Image import DecompressionBombError
 
 from relic.domain.settings import QQ_ID_RE
+from relic.platforms.onebot.login import login_policy
 from relic.platforms.onebot.provisioning import restart_napcat_instance
 from relic.platforms.onebot.sender import OneBotSender
 from relic.platforms.webhook.driver import verify_webhook_signature
@@ -55,6 +56,11 @@ def build_platform_ops_router(ctx: WebContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="无可用头像")
         return await _avatar_response(f"https://p.qlogo.cn/gh/{gid}/{gid}/100")
 
+    async def _guard_login(entry: dict[str, Any], requested: str = "") -> None:
+        policy = await asyncio.to_thread(login_policy, ctx.reg, entry, requested)
+        if policy.blocked:
+            raise HTTPException(status_code=409, detail=policy.blocked)
+
     async def _platform_status(bot_id: str) -> dict[str, Any]:
         bid = bot_id.strip().lower()
         entry = ctx.reg.get(bid)
@@ -62,11 +68,19 @@ def build_platform_ops_router(ctx: WebContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="角色不存在")
         driver = ctx.manager.platforms.get(entry["platform"])
         rt = ctx.manager.runtime_summary(bid)
-        return await driver.probe_login_status(
+        result = await driver.probe_login_status(
             entry,
             runtime_connected=bool(rt["connected"]),
             webui_client=ctx.napcat,
         )
+
+        if entry["platform"] == "onebot_v11":
+            policy = await asyncio.to_thread(login_policy, ctx.reg, entry)
+            result["auto_login"] = policy.auto
+            if policy.blocked and not result.get("online"):
+                result.update(state="offline", login_error=policy.blocked, errors=[], can_login=False,
+                              has_qrcode=False, qrcode_data_uri="", quick_accounts=[])
+        return result
 
     @router.get("/api/bots/{bot_id}/napcat/status")
     @router.get("/api/bots/{bot_id}/platform/status")
@@ -80,6 +94,7 @@ def build_platform_ops_router(ctx: WebContext) -> APIRouter:
         if not entry:
             raise HTTPException(status_code=404, detail="角色不存在")
         driver = ctx.manager.platforms.get(entry["platform"])
+        await _guard_login(entry)
         try:
             return await driver.refresh_login_qrcode(entry, webui_client=ctx.napcat)
         except ValueError as exc:
@@ -96,6 +111,7 @@ def build_platform_ops_router(ctx: WebContext) -> APIRouter:
         if uin_raw is not None and not isinstance(uin_raw, (str, int)):
             return JSONResponse({"error": "快速登录账号格式无效"}, status_code=400)
         uin = str(uin_raw or "").strip()
+        await _guard_login(entry, uin)
         bound = ctx.reg.get_bound_account(bid) or entry["self_id"] or ""
         driver = ctx.manager.platforms.get(entry["platform"])
         try:
@@ -119,6 +135,7 @@ def build_platform_ops_router(ctx: WebContext) -> APIRouter:
                 raise HTTPException(status_code=404, detail="角色不存在")
             if entry["platform"] != "onebot_v11":
                 return JSONResponse({"error": "该角色不是 OneBot / NapCat 平台"}, status_code=400)
+            await _guard_login(entry)
             reserved = await asyncio.to_thread(ctx.reg.reserved_local_ports, exclude_bot_id=bid)
             try:
                 result = await asyncio.to_thread(

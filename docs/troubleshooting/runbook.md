@@ -73,5 +73,7 @@
 1. 查 `GET /api/bots/{bot_id}/platform/status`。若 `onebot_ok` 与 `webui_ok` 都为假，先检查实例进程和监听端口。若 WebUI 可达且状态为 `waiting_qr`，再处理绑定账号的快速登录或扫码。启动进程成功不代表 QQ 已登录。
 2. 执行 `systemctl --user list-units --all 'relic-napcat-*'`，对目标单元用 `systemctl --user show <单元名> -p ActiveState -p ControlGroup -p NRestarts` 核对归属。角色 ID 后缀中的短摘要区分不同实例目录。检查端口冲突时用 `ss -lntp` 对照监听 PID 与 `/proc/<PID>/cgroup`，避免同一账号目录被旧守护服务和控制台同时启动。
 3. 如有旧守护服务，核对角色和目录后先停止对应的旧守护服务，再从控制台单独重启目标 NapCat。独立临时服务在进程异常退出时有限重试，用户管理器退出或主机重启后需重新启动。实例日志位于各自工作目录的 `logs/napcat-restart.log`，排查时不要分享二维码、凭证或聊天原文。
+4. 日志出现 `KickedOffLine` 后，NapCat 可自行重建登录服务。通过实例的 WebUI 设置自动快速登录账号，同一 QQ 只在一个角色上开启。确认平台状态的 `auto_login` 为真。快速登录失败且进入 `waiting_qr` 时，用绑定的 QQ 扫码确认。登录身份失效后，原有快速登录记录不保证可用。
+5. 若 `connected=true` 而 `online=false`，检查心跳与 WebUI 是否均报告离线，参见[登录恢复](../architecture/runtime-and-concurrency.md#napcat-登录恢复)。若提示同号冲突，先关闭原实例的自动登录并停止该实例，再给选定角色开启。不要清除永久绑定或复制其他角色的登录目录。
 
-**代码入口**：`relic/platforms/onebot/provisioning.py`、`relic/platforms/onebot/webui.py`。
+**代码入口**：`relic/platforms/onebot/provisioning.py`、`relic/platforms/onebot/webui.py`、`relic/platforms/onebot/login.py`。

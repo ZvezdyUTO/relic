@@ -165,6 +165,7 @@ class NapCatWebUIClient:
             "webui_ok": False,
             "qrcode_data_uri": "",
             "has_qrcode": False,
+            "can_login": False,
             "login_error": "",
             "quick_accounts": [],
             "checked_at": time.time(),
@@ -200,7 +201,7 @@ class NapCatWebUIClient:
                 result["webui_ok"] = True
                 is_login = bool(ws.get("isLogin"))
                 is_offline = bool(ws.get("isOffline"))
-                qr_raw = str(ws.get("qrcodeurl") or ws.get("qrcode") or "").strip()
+                phase = str(ws.get("loginPhase") or "").strip()
                 result["login_error"] = str(ws.get("loginError") or "")[:160]
                 if is_login and not is_offline:
                     result["online"] = True
@@ -208,6 +209,18 @@ class NapCatWebUIClient:
                 else:
                     result["online"] = False
                     result["errors"] = [e for e in result["errors"] if not e.startswith("OneBot:")]
+                    result["state"] = "offline"
+                    # CheckLoginStatus retains the last QR even after login or disconnection.
+                    # Only the QR phase (or an older WebUI with no phase) accepts a new login.
+                    if is_offline:
+                        result["login_error"] = "QQ 登录已离线，请等待网关恢复连接。"
+                        return result
+                    if phase and phase != "waiting_qrcode":
+                        if not result["login_error"]:
+                            result["login_error"] = "QQ 正在确认登录状态，请稍候。"
+                        return result
+                    result["can_login"] = True
+                    qr_raw = str(ws.get("qrcodeurl") or ws.get("qrcode") or "").strip()
                     if not qr_raw:
                         try:
                             qr_data = (
@@ -222,8 +235,6 @@ class NapCatWebUIClient:
                         result["qrcode_data_uri"] = data_uri
                         result["has_qrcode"] = True
                         result["state"] = "waiting_qr"
-                    else:
-                        result["state"] = "offline"
                     try:
                         qlist = await self._webui_post(webui_url, webui_token, "QQLogin/GetQuickLoginListNew")
                         if isinstance(qlist, list):
@@ -242,6 +253,18 @@ class NapCatWebUIClient:
                 result["errors"].append(_safe_error("WebUI", exc))
 
         return result
+
+    async def stalled_login(self, url: str, token: str, uid: str) -> bool:
+        if not uid or await self._webui_post(url, token, "QQLogin/GetQuickLoginQQ") != uid:
+            return False
+        status = await self._webui_post(url, token, "QQLogin/CheckLoginStatus")
+        return (
+            isinstance(status, dict) and status.get("loginPhase") == "ready"
+            and status.get("isOffline") is True and status.get("isLogin") is False
+        )
+
+    async def restart_login_worker(self, url: str, token: str) -> None:
+        await self._webui_post(url, token, "QQLogin/RestartNapCat")
 
     async def refresh_qrcode(
         self,

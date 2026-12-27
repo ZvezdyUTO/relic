@@ -14,6 +14,7 @@ from relic.observability.bus import ModelMonitorBus, ObservabilityHub
 from relic.observability.logger import get_logger
 from relic.pipeline.decision.coordinator import CharacterEngine
 from relic.platforms.onebot import NapCatWebUIClient, OneBotBridge
+from relic.platforms.onebot.login import login_policy
 from relic.platforms.registry import PlatformRegistry, DEFAULT_PLATFORM_REGISTRY
 from relic.providers.acp_pool import AcpHarnessPool
 from relic.providers.media import VisionRecognizer
@@ -44,6 +45,9 @@ class BotRuntime:
     bot: BotEngine
     task: asyncio.Task[None]
     account_online: bool | None = None
+    offline_since: float | None = None
+    retry_after: float = 0.0
+    recovery_pending: bool = False
 
 
 class BotManager:
@@ -233,6 +237,7 @@ class BotManager:
                         self.reg.status(bot_id, f"账号不匹配（期望 {bound}，实际 {uid}）")
                     return False
                 cur_rt.account_online = None
+                cur_rt.offline_since = None
                 bot_obj = holder.get("bot")
                 if bot_obj:
                     bot_obj.self_id = uid
@@ -256,7 +261,7 @@ class BotManager:
                     online = await rt.bridge.initial_online()
                     # A heartbeat received during the probe takes precedence.
                     if epoch_ok() and rt.account_online is None:
-                        rt.account_online = online
+                        self._account_status(rt, online)
 
         def on_raw_event(ev: dict[str, Any]) -> None:
             bot_obj = holder.get("bot")
@@ -275,7 +280,7 @@ class BotManager:
                     and isinstance(status, dict) and isinstance(status.get("online"), bool)
                 ):
                     prev_online = rt.account_online
-                    rt.account_online = status["online"]
+                    self._account_status(rt, status["online"])
                     if prev_online is False and status["online"] is True:
                         bot_obj.schedule_history_backfill(reason="account_online", force=True)
                 return
@@ -342,6 +347,59 @@ class BotManager:
             except Exception:
                 pass
             raise
+
+    def _account_status(self, rt: BotRuntime, online: bool | None) -> None:
+        rt.account_online = online
+        if online is not False:
+            rt.offline_since = None
+            return
+        now = time.monotonic()
+        if rt.offline_since is None:
+            rt.offline_since = now
+        elif now - rt.offline_since >= 90 and now >= rt.retry_after and not rt.recovery_pending:
+            rt.recovery_pending = True
+            rt.bot._track(self._recover_login(rt, rt.offline_since), background=True)
+
+    async def _recover_login(self, rt: BotRuntime, since: float) -> None:
+        bid = rt.bot_id
+
+        def still_offline() -> bool:
+            return (
+                not self._stopping and self.runtimes.get(bid) is rt and rt.bridge.connected
+                and rt.account_online is False and rt.offline_since == since
+                and not any(
+                    other is not rt and other.platform == "onebot_v11"
+                    and other.bot.self_id == rt.bot.self_id and other.bridge.connected
+                    and other.account_online is True for other in self.runtimes.values()
+                )
+            )
+
+        try:
+            rt.retry_after = time.monotonic() + 90
+            if not still_offline():
+                return
+            entry = await asyncio.to_thread(self.reg.get, bid)
+            if (not entry or not entry["active"] or entry["self_id"] != rt.bot.self_id
+                    or not (await asyncio.to_thread(login_policy, self.reg, entry)).auto):
+                return
+            url, token = entry["webui_url"], entry["webui_token"]
+            if not await self.napcat.stalled_login(url, token, rt.bot.self_id):
+                return
+
+            # Recheck after I/O. A new connection, settings change or recovery cancels the action.
+            async with self.lock_for(bid):
+                current = await asyncio.to_thread(self.reg.get, bid)
+                if (not current or not current["active"] or current["config_rev"] != entry["config_rev"]
+                        or not (await asyncio.to_thread(login_policy, self.reg, current)).auto
+                        or not still_offline()):
+                    return
+                rt.retry_after = time.monotonic() + 1800
+                await self.napcat.restart_login_worker(url, token)
+                log.warning("[%s] QQ 持续离线，已请求 NapCat 重启登录服务", bid)
+        except Exception as exc:
+            log.warning("[%s] NapCat 登录恢复检查失败 (%s)", bid, type(exc).__name__)
+        finally:
+            rt.recovery_pending = False
 
     async def _run_bridge(self, bot_id: str, bridge: PlatformConnection) -> None:
         try:

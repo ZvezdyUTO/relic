@@ -251,7 +251,15 @@ function initPlatformMenu(s) {
   s.controller.signal.addEventListener("abort", stop, { once: true });
 }
 
+function clearNapLogin(s) {
+  $("napLogin").hidden = true;
+  $("qr").removeAttribute("src");
+  $("quickLogins").replaceChildren();
+  s.quickKey = "";
+}
+
 function initPlatformBar(s) {
+  clearNapLogin(s);
   const isWebhook = s.bot.platform === "generic_webhook";
   $("monitorNapToggle").title = "";
   $("monitorNapToggle").querySelector(".track-check").textContent = "待检查";
@@ -315,6 +323,7 @@ async function restartNap(s) {
   clearTimeout(s.napTimer);
   const ticket = ++s.napSeq;
   const valid = () => current(s) && ticket === s.napSeq;
+  clearNapLogin(s);
   s.napBusy = $("restartNap").disabled = true;
   badge("napState", "正在重启网关…", "warn");
   $("napState").prepend(dot("warn"));
@@ -352,7 +361,7 @@ function showNap(s, data) {
     ? (isWebhook ? "Webhook 就绪" : "已连接") + (identity ? " · " + identity : "")
     : names[data.state] || "检查中";
   const kind = online ? "good" : data.configured ? "warn" : "";
-  badge("napState", label, kind);
+  badge("napState", data.auto_login ? label + " · 自动登录已开" : label, kind);
   $("napState").prepend(dot(kind));
   $("monitorNapToggle").title = label;
   $("monitorNapToggle").querySelector(".track-check").textContent = {
@@ -360,9 +369,9 @@ function showNap(s, data) {
   }[data.state] || "检查中";
 
   const login = $("napLogin");
-  login.hidden = isWebhook || online || !data.has_webui;
+  login.hidden = isWebhook || online || !data.has_webui || data.can_login === false;
   const img = $("qr");
-  const uri = data.qrcode_data_uri || "";
+  const uri = data.state === "waiting_qr" ? data.qrcode_data_uri || "" : "";
   img.hidden = login.hidden || !/^data:image\/(?:svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(uri);
   if (img.hidden) img.removeAttribute("src");
   else if (img.getAttribute("src") !== uri) img.src = uri;
@@ -420,6 +429,7 @@ async function refreshNap(s, action = "status", uin) {
     delay = (data.online || !data.configured) ? 5000 : 3000;
   } catch (e) {
     if (valid()) {
+      clearNapLogin(s);
       badge("napState", "状态待确认", "warn");
       $("monitorNapToggle").title = "状态待确认";
       $("monitorNapToggle").querySelector(".track-check").textContent = "待确认";
