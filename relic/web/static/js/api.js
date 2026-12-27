@@ -95,7 +95,9 @@ export async function request(path, { body, method, scope, image = false, onHead
   onHeaders?.(res.headers);
   const data = image && res.ok ? await dataUrl(await res.blob()) : await res.json().catch(() => null);
   check(scope);
-  if (!res.ok || !data) throw Error(data?.error || data?.detail || "请求失败 · HTTP " + res.status);
+  if (!res.ok || !data) {
+    throw Object.assign(Error(data?.error || data?.detail || "请求失败 · HTTP " + res.status), { status: res.status });
+  }
   return data;
 }
 

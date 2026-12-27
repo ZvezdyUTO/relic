@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { copyPage, dirtyPages, saveGroupChanges } from "../relic/web/static/js/tabs/settings-draft.js";
+import { copyPage, dirtyPages, saveGroupChanges, syncSettings } from "../relic/web/static/js/tabs/settings-draft.js";
 
 const saved = {
   live_reply: false, persona: "a", enabled_groups: ["x"], group_policies: { x: { direct_reply_prob: 1 } },
@@ -105,4 +105,71 @@ test("a conflict rolls back only unconfirmed group edits and never retries autho
   assert.equal(s.state.persona, "unsaved");
   assert.equal(s.saved.persona, "a");
   await saveGroupChanges(s, () => assert.fail("unexpected retry"));
+});
+
+const conflict = () => Object.assign(Error("conflict"), { status: 409 });
+const session = () => ({ rev: 5, state: structuredClone(saved), saved: structuredClone(saved) });
+const snapshot = (state, rev = 6) => ({ rev, groups: { x: "A" }, state });
+
+test("a stale group save merges unrelated model edits and keeps concurrent edits and drafts local", async () => {
+  const s = session(), latest = structuredClone(saved);
+  latest.group_policies.x.model_id = "new";
+  latest.persona = "server";
+  s.state.persona = "draft";
+  s.state.group_policies.x.direct_reply_prob = 0.4;
+  const writes = [];
+  await saveGroupChanges(s, async (draft, rev) => {
+    writes.push(rev);
+    if (rev === 5) throw conflict();
+    assert.equal(draft.persona, "server");
+    assert.deepEqual(draft.group_policies.x, { model_id: "new", direct_reply_prob: 0.8 });
+    return { rev: 7, groups: { x: "A" } };
+  }, merge => {
+    s.state.group_policies.x.direct_reply_prob = 0.8;
+    return syncSettings(s, snapshot(latest), merge);
+  });
+  assert.deepEqual(writes, [5, 6]);
+  assert.equal(s.rev, 7);
+  assert.equal(s.state.persona, "draft");
+  assert.deepEqual(s.conflicts, new Set(["memory"]));
+  assert.deepEqual(dirtyPages(s.saved, s.state), new Set(["memory"]));
+});
+
+test("overlapping edits and authorization changes sync the latest revision without replay", async () => {
+  for (const change of [
+    (local, remote) => { remote.group_policies.x.direct_reply_prob = 0.3; },
+    (local, remote) => { remote.live_reply = true; },
+    (local, remote) => { remote.enabled_groups = []; },
+    local => { local.enabled_groups.push("y"); },
+  ]) {
+    const s = session(), latest = structuredClone(saved);
+    s.state.group_policies.x.direct_reply_prob = 0.7;
+    change(s.state, latest);
+    let writes = 0;
+    await assert.rejects(saveGroupChanges(s, async () => {
+      writes++;
+      throw conflict();
+    }, merge => syncSettings(s, snapshot(latest), merge)), /已同步/);
+    assert.equal(writes, 1);
+    assert.deepEqual(s.state, latest);
+    s.state.group_policies.x.direct_reply_prob = 0.2;
+    await saveGroupChanges(s, async (_, rev) => {
+      assert.equal(rev, 6);
+      return { rev: 7, groups: {} };
+    });
+    assert.equal(s.rev, 7);
+  }
+});
+
+test("a second conflict stops retrying but advances the baseline again", async () => {
+  const s = session();
+  s.state.group_policies.x.direct_reply_prob = 0.7;
+  const writes = [];
+  await assert.rejects(saveGroupChanges(s, async (_, rev) => {
+    writes.push(rev);
+    throw conflict();
+  }, merge => syncSettings(s, snapshot(structuredClone(saved), s.rev + 1), merge)), /已同步/);
+  assert.deepEqual(writes, [5, 6]);
+  assert.equal(s.rev, 7);
+  assert.deepEqual(s.state, saved);
 });

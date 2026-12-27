@@ -184,6 +184,15 @@ async function persist(s, path, body, output) {
     $("dt-news").textContent = "已生效";
     return true;
   } catch (error) {
+    if (error.status === 409 && current(s)) {
+      try {
+        s.models = await request("models/state", { scope: s });
+        paint(s);
+        error.message = "已同步最新模型设置，请核对后重新操作。";
+      } catch (syncError) {
+        error = syncError;
+      }
+    }
     if (current(s)) { feedback(output, error.message, "err"); toast(error.message); }
     return false;
   } finally {

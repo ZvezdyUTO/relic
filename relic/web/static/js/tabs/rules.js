@@ -2,7 +2,7 @@ import { confirmAction } from "../controls.js";
 import { botApi, current, request, run } from "../api.js";
 import { $, button, feedback, first, formData, onSubmit, toast, validRoomId, validUserId } from "../dom.js";
 import { lastRoom, panelId, rememberRoom } from "../navigation.js";
-import { copyPage, crossPolicy, dirtyPages, saveGroupChanges } from "./settings-draft.js";
+import { copyPage, crossPolicy, dirtyPages, saveGroupChanges, syncSettings } from "./settings-draft.js";
 import { initRoomRail } from "./room-rail.js";
 import { initTuning, MAX_COOLDOWN, MAX_INTERVAL } from "./tuning.js";
 
@@ -205,7 +205,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     $("safetyLabel").textContent = silent ? "已开启" : "已解除";
     if (s.safetyStale) {
       $("releaseSafety").close();
-      control.title = "其他页面修改了保险，请刷新后操作";
+      control.title = "正在同步最新保险状态";
       return feedback("modeHint", control.title, "warn");
     }
     control.title = silent ? "已开启，群聊和私聊全部静默。点击解除保险" : "已解除。点击立即暂停当前角色的群聊和私聊回复";
@@ -214,13 +214,23 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       : "全部静默。只记录授权会话，不执行回复推理。", silent ? "good" : "");
   }
 
-  s.refreshSafety = () => {
-    if (s.saving || typeof s.bot.live_reply !== "boolean") return;
+  s.refreshSafety = async () => {
+    if (s.saving || s.groupSaving || s.syncingSafety || typeof s.bot.live_reply !== "boolean") return;
     const stale = s.bot.live_reply !== s.saved.live_reply;
-    if (Boolean(s.safetyStale) === stale) return;
-    s.safetyStale = stale;
-    paintSafety();
-    tuning.refreshStatus();
+    if (!!s.safetyStale !== stale) {
+      s.safetyStale = stale;
+      paintSafety();
+      tuning.refreshStatus();
+    }
+    if (!stale) return;
+    s.syncingSafety = true;
+    try {
+      await reloadSettings(false, true);
+    } catch {
+      if (current(s)) feedback("modeHint", "保险状态同步失败，稍后自动重试。", "warn");
+    } finally {
+      s.syncingSafety = false;
+    }
   };
 
   async function setSafety(silent) {
@@ -281,6 +291,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   function updateDraft() {
     const dirty = dirtyPages(s.saved, s.state);
     dirty.delete("rules");
+    for (const page of s.conflicts || []) if (!dirty.has(page)) s.conflicts.delete(page);
     s.dirty = dirty.size > 0 || s.nameDirty;
     for (const button of s.tabs || []) {
       const page = panelId(button);
@@ -437,6 +448,33 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     }
   }
 
+  async function reloadSettings(mergeGroups = false, background = false) {
+    const rev = s.rev;
+    const latest = await botApi(s, "/state");
+    if (background && (rev !== s.rev || s.saving || s.groupSaving || !s.safetyStale)) return;
+    ensurePolicy(latest.state);
+    ensurePrivateChat(latest.state);
+    ensureBotPeers(latest.state);
+    const result = syncSettings(s, latest, mergeGroups);
+    s.safetyStale = false;
+    $("releaseSafety").close();
+    $("tuning").querySelector("dialog")?.close();
+    s.rooms = new Map(Object.entries(s.groups));
+    tuning.resetUndo();
+    patchRole(s, {
+      enabled_group_count: s.saved.enabled_groups.length,
+      live_reply: s.saved.live_reply,
+      dry_run_in_observe: s.saved.dry_run_in_observe,
+    });
+    paintRules("rules");
+    for (const page of result.remote) {
+      if (page !== "rules" && page !== "stickers" && !result.dirty.has(page)) paintRules(page);
+    }
+    if (s.tab === "stickers") paintStickers(s);
+    if ($("roomPicker").open) rail.paintGroups();
+    return result;
+  }
+
   function writeSettings(draft, rev) {
     const payload = { ...draft };
     if (!supportsPolicy) {
@@ -454,9 +492,9 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       const error = groupPolicyError();
       if (error) throw Error(error);
       return writeSettings(draft, rev);
-    }).then(() => true, error => {
+    }, reloadSettings).then(() => true, error => {
       if (!current(s)) return false;
-      const message = "群聊自动保存失败，已恢复上次保存的设置。" + error.message;
+      const message = "群聊设置未保存。" + error.message;
       s.rooms = new Map(Object.entries(s.groups));
       rail.resetOrder();
       tuning.resetUndo();
@@ -730,6 +768,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   });
 
   $("discard").onclick = () => {
+    s.conflicts?.delete(s.tab);
     copyPage(s.state, s.saved, s.tab);
     paintRules(s.tab);
     toast(s.tab === "memory" ? "已放弃补充人设的更改" : "已放弃当前栏目的更改");
@@ -752,13 +791,30 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     $("savebar").inert = $("roleActions").inert = true;
     await run(s, $("botView"), null, async () => {
       if (s.groupSaving && !await s.groupSaving && !safetyOnly) return;
-      const draft = structuredClone(s.saved);
-      if (edit) edit(draft);
-      else {
-        copyPage(draft, s.state, page);
-        if (page === "memory") draft.persona = draft.persona.trim();
+      if (!edit && s.conflicts?.has(page) && !await confirmAction(
+        "其他页面也修改了这个栏目。继续保存会用当前草稿覆盖该栏目的最新设置。", {
+          title: "确认保存当前栏目？", confirmLabel: "覆盖保存", signal: s.controller.signal,
+        })) return;
+      let draft, result;
+      for (let attempt = 0; ; attempt++) {
+        draft = structuredClone(s.saved);
+        if (edit) edit(draft);
+        else {
+          copyPage(draft, s.state, page);
+          if (page === "memory") draft.persona = draft.persona.trim();
+        }
+        try {
+          result = await writeSettings(draft, s.rev);
+          break;
+        } catch (error) {
+          if (error.status !== 409) throw error;
+          const { remote } = await reloadSettings();
+          if (edit || attempt || page === "privateRules" || remote.has(page)) {
+            throw Error("已同步最新设置，请核对后重新保存。");
+          }
+        }
       }
-      const result = await writeSettings(draft, s.rev);
+      if (!edit) s.conflicts?.delete(page);
       s.rev = result.rev;
       s.groups = result.groups;
       if (edit) edit(s.state);

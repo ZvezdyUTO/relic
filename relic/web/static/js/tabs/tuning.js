@@ -126,7 +126,7 @@ export function initTuning(s, { changed, savePolicy }) {
 
   function refreshStatus(message = "", invalid = false) {
     if (s.safetyStale) {
-      message = "其他页面修改了全局保险，请刷新后继续操作。";
+      message = "正在同步最新保险状态…";
       invalid = true;
     }
     feedback.classList.toggle("tc-error", invalid);
