@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/hero-arasaka.svg" alt="RELIC v4.0 — Arasaka Biochip Program // Engram Runtime" width="100%" />
+  <img src="assets/hero-relic.png" alt="RELIC" width="100%" />
 </p>
 
 <p align="center">
