@@ -498,6 +498,7 @@ class DecisionCoordinator:
             panel.get_chat_avoid_state,
             chat,
             sticker_ids=tuple(labels.keys()),
+            reply_policy=config.get("reply_policy"),
         )
         avoid_text_hashes: set[str] = set(avoid_state.get("text_hashes") or ())
         avoid_text_order: list[str] = list(avoid_state.get("text_order") or ())

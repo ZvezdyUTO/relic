@@ -225,10 +225,12 @@ class CorpusRepo:
         *,
         sticker_ids: Iterable[str] = (),
         now: float | None = None,
+        text_cooldown_sec: int = TEXT_AVOID_SECONDS,
+        text_avoid_recent_count: int = TEXT_AVOID_RECENT_COUNT,
     ) -> dict[str, Any]:
-        """Return per-chat avoided text hashes (7d or last 30 msgs) and sticker IDs (2d or last 15 msgs)."""
+        """Use the same per-chat text window as the pre-send check, independent of stickers."""
         ts_now = float(time.time() if now is None else now)
-        text_cutoff = ts_now - TEXT_AVOID_SECONDS
+        text_cutoff = ts_now - text_cooldown_sec
         sticker_cutoff = ts_now - STICKER_AVOID_SECONDS
         sticker_hash_to_id = {
             text_digest(sticker_usage_key(str(sid))): str(sid)
@@ -237,7 +239,7 @@ class CorpusRepo:
         }
         with self.pool.connect() as db:
             rows = db.execute(
-                "SELECT reply_hash, last_used_ts FROM corpus_usage WHERE chat=? ORDER BY last_used_ts DESC",
+                "SELECT reply_hash, last_used_ts FROM corpus_usage WHERE chat=? ORDER BY last_used_ts DESC, reply_hash",
                 (str(chat),),
             ).fetchall()
 
@@ -251,30 +253,41 @@ class CorpusRepo:
             if sid is not None:
                 if idx < STICKER_AVOID_RECENT_COUNT or used_ts > sticker_cutoff:
                     avoid_stickers.add(sid)
-            else:
-                if idx < TEXT_AVOID_RECENT_COUNT or used_ts > text_cutoff:
-                    text_hashes.add(h)
-                    text_order.append(h)
+            elif text_cooldown_sec and (idx < text_avoid_recent_count or used_ts > text_cutoff):
+                text_hashes.add(h)
+                text_order.append(h)
         return {
             "text_hashes": text_hashes,
             "text_order": text_order,
             "sticker_ids": avoid_stickers,
         }
 
-    def reply_cooling(self, reply_text: str, chat: str | None = None, now: float | None = None) -> bool:
+    def reply_cooling(
+        self,
+        reply_text: str,
+        chat: str | None = None,
+        now: float | None = None,
+        *,
+        text_cooldown_sec: int = TEXT_AVOID_SECONDS,
+        text_avoid_recent_count: int = TEXT_AVOID_RECENT_COUNT,
+    ) -> bool:
+        if chat and not text_cooldown_sec:
+            return False
         ts_now = float(time.time() if now is None else now)
         digest = text_digest(reply_text)
         with self.pool.connect() as db:
             if chat is not None and str(chat):
-                cutoff = ts_now - TEXT_AVOID_SECONDS
+                cutoff = ts_now - text_cooldown_sec
                 if db.execute(
                     "SELECT 1 FROM corpus_usage WHERE chat=? AND reply_hash=? AND last_used_ts>? LIMIT 1",
                     (str(chat), digest, cutoff),
                 ).fetchone():
                     return True
+                if not text_avoid_recent_count:
+                    return False
                 recent_rows = db.execute(
-                    "SELECT reply_hash FROM corpus_usage WHERE chat=? ORDER BY last_used_ts DESC LIMIT ?",
-                    (str(chat), TEXT_AVOID_RECENT_COUNT),
+                    "SELECT reply_hash FROM corpus_usage WHERE chat=? ORDER BY last_used_ts DESC, reply_hash LIMIT ?",
+                    (str(chat), text_avoid_recent_count),
                 ).fetchall()
                 return any(str(r[0]) == digest for r in recent_rows)
             return bool(
@@ -294,7 +307,7 @@ class CorpusRepo:
             ).fetchone():
                 return True
             recent_rows = db.execute(
-                "SELECT reply_hash FROM corpus_usage WHERE chat=? ORDER BY last_used_ts DESC LIMIT ?",
+                "SELECT reply_hash FROM corpus_usage WHERE chat=? ORDER BY last_used_ts DESC, reply_hash LIMIT ?",
                 (str(chat), STICKER_AVOID_RECENT_COUNT),
             ).fetchall()
             return any(str(r[0]) == digest for r in recent_rows)

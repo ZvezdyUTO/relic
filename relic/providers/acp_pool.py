@@ -65,7 +65,7 @@ class _Session:
     model: str = ""
     effort: str = ""
     turns: int = 0
-    sent_avoid: set[str] = field(default_factory=set)
+    sent_avoid: set[str] | None = None
     resumed: bool = False
     state: str = "idle"
     detail: str = ""
@@ -254,7 +254,7 @@ class AcpHarnessPool:
         if s.acp_session_id and s.conn is conn:
             await self._discard(s)
         s.conn, s.system_digest = conn, digest
-        s.sent_avoid.clear()
+        s.sent_avoid = None
         s.resumed, s.turns, s.model, s.effort, s.acp_session_id = False, 0, "", "", ""
         if conn.capabilities["resume"] and s.store:
             saved = await self._store(s)
@@ -353,8 +353,12 @@ class AcpHarnessPool:
         if req.images and not (target.supports_image and s.conn.capabilities["image"]):
             req = replace(req, images=())
         if s.turns:
-            delta = [line for line in req.avoid_lines if line not in s.sent_avoid]
-            text = render_user_text(req, avoid_lines=delta, followup=True)
+            # Expiry, policy edits and resumed sessions can invalidate earlier exclusions.
+            if s.sent_avoid is None or not s.sent_avoid.issubset(req.avoid_lines):
+                text = "此前的避重清单已失效，本轮只以本次列出的清单为准，未列出时清单为空。\n" + render_user_text(req)
+            else:
+                delta = [line for line in req.avoid_lines if line not in s.sent_avoid]
+                text = render_user_text(req, avoid_lines=delta, followup=True)
         else:
             text = render_full_prompt_text(req)
         blocks = [{"type": "text", "text": text}]
@@ -376,7 +380,7 @@ class AcpHarnessPool:
         self._state(s, "thinking")
         reply = await s.conn.prompt(s.acp_session_id, blocks, req.timeout, update, allow_tools=req.allow_tools)
         s.turns += 1
-        s.sent_avoid.update(req.avoid_lines)
+        s.sent_avoid = set(req.avoid_lines)
         if s.store and s.conn.capabilities["resume"]:
             await self._store(s, {"acp_session_id": s.acp_session_id, "system_digest": s.system_digest,
                                   "turns": s.turns, "model": s.model, "effort": s.effort})

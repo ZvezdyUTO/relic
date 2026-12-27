@@ -1981,7 +1981,10 @@ class BotEngine:
                                 if cand_texts:
                                     cooling_hit = await asyncio.to_thread(
                                         lambda ts=cand_texts: any(
-                                            self.panel.reply_cooling(t, chat=chat) for t in ts
+                                            self.panel.reply_cooling(
+                                                t, chat=chat, reply_policy=fresh_snap.get("reply_policy")
+                                            )
+                                            for t in ts
                                         )
                                     )
                                 if not cooling_hit and cand_stks and hasattr(self.panel, "sticker_cooling"):

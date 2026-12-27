@@ -4,7 +4,7 @@ import { $, button, feedback, first, formData, onSubmit, toast, validRoomId, val
 import { lastRoom, panelId, rememberRoom } from "../navigation.js";
 import { copyPage, crossPolicy, dirtyPages, saveGroupChanges } from "./settings-draft.js";
 import { initRoomRail } from "./room-rail.js";
-import { initTuning, MAX_INTERVAL } from "./tuning.js";
+import { initTuning, MAX_COOLDOWN, MAX_INTERVAL } from "./tuning.js";
 
 const validInterval = value => Number.isInteger(value) && (value === 0 || (value >= 30 && value <= MAX_INTERVAL));
 
@@ -57,6 +57,8 @@ export function validateConnectionForm(raw) {
 const DEFAULT_REPLY_POLICY = {
   bubble_range: [2, 5],
   bubble_delay_range: [10, 20],
+  text_cooldown_sec: 604800,
+  text_avoid_recent_count: 30,
   direct_reply_prob: 1.0,
   hourly_chat_turns: 15,
   hourly_proactive_turns: 6,
@@ -134,6 +136,8 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       return "被 @ 回复概率需在 0%–100% 之间";
     }
     const limits = [
+      [pol.text_cooldown_sec, MAX_COOLDOWN, "原话冷却时间（秒）"],
+      [pol.text_avoid_recent_count, 1000, "原话避重条数"],
       [pol.hourly_chat_turns, 1000, "单群每小时回复轮数"],
       [pol.hourly_proactive_turns, 1000, "单群每小时主动插话轮数"],
       [pol.hourly_chat_bubbles, 3000, "单群每小时消息条数"],
@@ -160,6 +164,8 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
         if (!Number.isFinite(p) || p < 0 || p > 1) return `群 ${gid} 被 @ 回复概率需在 0%–100%`;
       }
       for (const [k, hi, lbl] of [
+        ["text_cooldown_sec", MAX_COOLDOWN, "原话冷却时间（秒）"],
+        ["text_avoid_recent_count", 1000, "原话避重条数"],
         ["hourly_chat_turns", 1000, "每小时回复轮数"],
         ["hourly_proactive_turns", 1000, "每小时主动轮数"],
         ["hourly_chat_bubbles", 3000, "每小时消息条数"],

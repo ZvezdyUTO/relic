@@ -268,17 +268,32 @@ class CharacterPanel:
     def get_usage_map(self, chat: str | None = None) -> dict[str, dict[str, int]]:
         return self.corpus.get_usage_map(chat)
 
+    def _text_window(self, chat: str, reply_policy: dict[str, Any] | None) -> dict[str, int]:
+        policy = reply_policy if reply_policy is not None else self.snapshot_typed(chat).reply_policy
+        return {key: policy[key] for key in ("text_cooldown_sec", "text_avoid_recent_count") if key in policy}
+
     def get_chat_avoid_state(
         self,
         chat: str,
         *,
         sticker_ids: Iterable[str] = (),
         now: float | None = None,
+        reply_policy: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        return self.corpus.get_chat_avoid_state(chat, sticker_ids=sticker_ids, now=now)
+        return self.corpus.get_chat_avoid_state(
+            chat, sticker_ids=sticker_ids, now=now, **self._text_window(chat, reply_policy)
+        )
 
-    def reply_cooling(self, reply_text: str, chat: str | None = None, now: float | None = None) -> bool:
-        return self.corpus.reply_cooling(reply_text, chat=chat, now=now)
+    def reply_cooling(
+        self,
+        reply_text: str,
+        chat: str | None = None,
+        now: float | None = None,
+        *,
+        reply_policy: dict[str, Any] | None = None,
+    ) -> bool:
+        window = self._text_window(chat, reply_policy) if chat else {}
+        return self.corpus.reply_cooling(reply_text, chat=chat, now=now, **window)
 
     def sticker_cooling(self, sticker_id: str, chat: str, now: float | None = None) -> bool:
         return self.corpus.sticker_cooling(sticker_id, chat, now=now)

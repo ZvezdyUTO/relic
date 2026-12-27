@@ -69,6 +69,54 @@ class _RecordingSender:
 
 
 class TestReplyPolicy(unittest.TestCase):
+    def test_text_cooldown_defaults_group_overrides_and_persistence(self) -> None:
+        st = default_settings_dict()
+        expected = {"text_cooldown_sec": 604800, "text_avoid_recent_count": 30}
+        for key, default in expected.items():
+            self.assertEqual(st["reply_policy"].pop(key), default)
+        for result in (normalize_settings(st, strict=True), validate_settings(st, set())):
+            for key, default in expected.items():
+                self.assertEqual(result["reply_policy"][key], default)
+
+        st["reply_policy"].update(text_cooldown_sec=600, text_avoid_recent_count=8)
+        st["group_policies"] = {
+            "123456": {"text_cooldown_sec": 0, "text_avoid_recent_count": None},
+            "234567": {"text_cooldown_sec": None, "text_avoid_recent_count": 0},
+            "345678": {"text_cooldown_sec": 2592000, "text_avoid_recent_count": 1000},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            panel = CharacterPanel(Path(td) / "panel")
+            rev, _ = panel.state()
+            panel.save(rev, st)
+            _, stored = panel.state()
+            self.assertEqual(stored["group_policies"]["123456"], {"text_cooldown_sec": 0})
+            self.assertEqual(stored["group_policies"]["234567"], {"text_avoid_recent_count": 0})
+            for chat, values in (
+                ("123456", (0, 8)), ("234567", (600, 0)), ("345678", (2592000, 1000)),
+                ("456789", (600, 8)), ("private:123456", (600, 8)),
+            ):
+                with self.subTest(chat=chat):
+                    policy = panel.snapshot_typed(chat).reply_policy
+                    self.assertEqual((policy["text_cooldown_sec"], policy["text_avoid_recent_count"]), values)
+
+    def test_text_cooldown_rejects_invalid_integers(self) -> None:
+        for key, limit in (("text_cooldown_sec", 2592000), ("text_avoid_recent_count", 1000)):
+            for invalid in (-1, limit + 1, True, 0.0, "120", None):
+                for group in (False, True):
+                    if group and invalid is None:
+                        continue
+                    with self.subTest(key=key, invalid=invalid, group=group):
+                        st = default_settings_dict()
+                        if group:
+                            st["group_policies"] = {"123456": {key: invalid}}
+                        else:
+                            st["reply_policy"][key] = invalid
+                        with self.assertRaises(ValueError):
+                            validate_settings(st, set())
+                        with self.assertRaises(ValueError):
+                            normalize_settings(st, strict=True)
+                        self.assertEqual(normalize_settings(st), default_settings_dict())
+
     def test_bubble_delay_validation_and_normalization(self) -> None:
         st = default_settings_dict()
         self.assertEqual(st["reply_policy"].pop("bubble_delay_range"), [10.0, 20.0])

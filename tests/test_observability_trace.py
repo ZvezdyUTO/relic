@@ -429,6 +429,7 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
             rev, st = panel.state()
             st["enabled_groups"] = ["333333"]
             st["live_reply"] = True
+            st["group_policies"] = {"333333": {"text_cooldown_sec": 0}}
             st["stickers_enabled"] = True
             st["stickers"] = [{"id": asset_id, "text": "摊手的猫", "on": True}]
             panel.save(rev, st)
@@ -454,6 +455,12 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
                     from relic.domain.pipeline import CriticReport, DraftDecision
 
                     panel.record_corpus_usage("333333", "别着急，让监控再跑一会儿")
+                    # While the model was deciding, the group re-enabled time-only avoidance.
+                    rev, current = panel.state()
+                    current["group_policies"]["333333"] = {
+                        "text_cooldown_sec": 600, "text_avoid_recent_count": 0,
+                    }
+                    panel.save(rev, current)
                     action = {
                         "action": "reply",
                         "bubbles": ["别着急，让监控再跑一会儿"],
@@ -521,6 +528,7 @@ class TestObservabilityTrace(unittest.IsolatedAsyncioTestCase):
                 ],
             )
             self.assertTrue(panel.reply_cooling("这个锅先放着，等它自己凉", chat="333333"))
+            self.assertEqual(panel.snapshot("333333")["reply_policy"]["text_cooldown_sec"], 600)
             self.assertTrue(panel.sticker_cooling(asset_id, chat="333333"))
             obs.close()
             store.close()

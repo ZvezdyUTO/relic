@@ -51,6 +51,7 @@
 - **路由、会话控制与全局模型 SSE**：`GET /api/models/state`（兼容 `GET /api/harness`）返回所有已启用 Harness 健康态、路由链熔断状态与持久会话实时列表；`GET /api/models/stream` 通过 `ModelMonitorBus` 推送首帧 `snapshot`、增量状态事件（Harness 联机、会话动作态、熔断变更）与周期 `heartbeat`。熔断按额度池全局共享，可经 `POST /api/models/quota/reset` 手动解除；单会话支持经 `POST /api/models/sessions/cancel`（发 `session/cancel` 中断当前轮）与 `/close`（回收句柄）精细控制。
 - **本机 NapCat 实例重启**：`POST /api/bots/{bot_id}/napcat/restart` 仅允许对本机回环地址的 `onebot_v11` 角色生效，在 `per-bot` 锁内先停止该角色的托管单元，再按完整的 `--user-data-dir` 参数清理旧进程。使用 systemd 用户管理器时，每个角色按角色 ID 与实例目录创建独立的临时服务，重启 Relic 不会停止它。托管失败时返回错误，避免将 QQ 重新挂在 Relic 服务下。无用户管理器的独立运行环境沿用直接启动。两种路径均仅向 QQ 传入白名单环境变量。返回的 `systemd_unit` 为服务名或空串，`started_pid` 表示启动进程，QQ 登录状态须另查平台状态。
 - **乐观锁冲突**：角色设置更新接口校验 `rev`，版本不匹配时拒绝写入并返回 HTTP 409，调用方须重新拉取后重试。
+- **原话复用规则**。通过 `POST /api/bots/{bot_id}/save` 提交完整设置。角色的 `reply_policy` 和单群的 `group_policies[chat]` 均支持整数 `text_cooldown_sec`（0–2592000 秒）和 `text_avoid_recent_count`（0–1000 条）。单群省略或传 `null` 继承角色值，私聊按角色值执行。时间为 0 时关闭两项文字限制，条数为 0 时只按时间判断。
 - **角色连接**。创建角色或保存连接配置会自动建连。已移除 `POST /api/bots/{bot_id}/switch`，群聊回复通过角色设置中的 `live_reply` 和 `enabled_groups` 控制。
 - **角色改名**：人物记忆页通过 `PUT /api/bots/{bot_id}/name` 提交新名称 `name` 和原名 `original`。原名不匹配返回 HTTP 409。成功后更新运行中的点名识别，不重连平台，不修改账号、凭据或规则草稿。
 - **人物记忆编辑**：`PUT /api/bots/{bot_id}/persona-memory` 新建或编辑当前角色的结构化画像。请求须同时提供五项编辑内容和读取时的完整画像 `original`，首次新建也要提供原始空画像。数据库写事务内对比全部原始字段，防止同秒更新被覆盖。原始画像已变更或该角色正在提炼时返回 HTTP 409，客户端应保留草稿。手工编辑保留上次提炼的来源信息，不修改语料和角色设置版本。

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from relic.domain.harness import valid_backend
+from relic.domain.models import TEXT_AVOID_RECENT_COUNT, TEXT_AVOID_SECONDS
 
 SETTINGS_SCHEMA_VERSION = 2
 MAX_STICKERS = 800
@@ -25,6 +26,8 @@ def default_reply_policy_dict() -> dict[str, Any]:
     return {
         "bubble_range": [2, 5],
         "bubble_delay_range": list(DEFAULT_BUBBLE_DELAY_RANGE),
+        "text_cooldown_sec": TEXT_AVOID_SECONDS,
+        "text_avoid_recent_count": TEXT_AVOID_RECENT_COUNT,
         "direct_reply_prob": 1.0,
         "hourly_chat_turns": 15,
         "hourly_proactive_turns": 6,
@@ -194,6 +197,25 @@ def _validate_bubble_delay_range(val: Any) -> list[float]:
     return [round(float(x), 2) for x in val]
 
 
+_TEXT_COOLDOWN_LIMITS = {
+    "text_cooldown_sec": (30 * 86400, "原话复用冷却秒数"),
+    "text_avoid_recent_count": (1000, "原话避重条数"),
+}
+
+
+def _text_cooldown_fields(raw: dict[str, Any], *, strict: bool, group: bool = False) -> dict[str, int]:
+    fields = {}
+    for key, (limit, label) in _TEXT_COOLDOWN_LIMITS.items():
+        if key not in raw or (group and raw[key] is None):
+            continue
+        value = raw[key]
+        if type(value) is int and 0 <= value <= limit:
+            fields[key] = value
+        elif strict:
+            raise ValueError(f"{'分群' if group else ''}{label}需为 0–{limit} 的整数")
+    return fields
+
+
 def _validate_reply_policy(raw: Any) -> dict[str, Any]:
     base = default_reply_policy_dict()
     if raw is None:
@@ -201,6 +223,7 @@ def _validate_reply_policy(raw: Any) -> dict[str, Any]:
     _require(type(raw) is dict, "回复策略格式有误")
     _require(set(raw.keys()).issubset(set(base.keys())), "回复策略包含未知字段")
     out = dict(base)
+    out.update(_text_cooldown_fields(raw, strict=True))
     if "bubble_range" in raw:
         out["bubble_range"] = _validate_bubble_range(raw["bubble_range"])
     if "bubble_delay_range" in raw:
@@ -285,6 +308,7 @@ def effective_chat_model_override(
 
 GROUP_POLICY_ALLOWED_KEYS = {
     *_MODEL_FIELDS,
+    *_TEXT_COOLDOWN_LIMITS,
     "proactive_interval",
     "bubble_range",
     "bubble_delay_range",
@@ -309,6 +333,7 @@ def _validate_group_policies(raw: Any, platform: str) -> dict[str, dict[str, Any
         _require(_room_id_valid(s, platform), "分群策略中的会话 ID 格式不正确")
         _require(type(ov) is dict and set(ov.keys()).issubset(GROUP_POLICY_ALLOWED_KEYS), "分群策略包含未知字段")
         item: dict[str, Any] = _model_fields(ov, strict=True)
+        item.update(_text_cooldown_fields(ov, strict=True, group=True))
         if "proactive_interval" in ov and ov["proactive_interval"] is not None:
             iv = ov["proactive_interval"]
             _require(_valid_proactive_interval(iv), f"分群主动插话间隔需为 0 或 30–{MAX_PROACTIVE_INTERVAL_SECONDS} 秒")
@@ -352,6 +377,7 @@ def _normalize_reply_policy(raw: Any, *, strict: bool = False) -> dict[str, Any]
     base = default_reply_policy_dict()
     if not isinstance(raw, dict):
         return base
+    base.update(_text_cooldown_fields(raw, strict=strict))
     if isinstance(raw.get("bubble_range"), list) and len(raw["bubble_range"]) == 2:
         a, b = raw["bubble_range"]
         if type(a) is int and type(b) is int and 1 <= a <= b <= 8:
@@ -410,6 +436,7 @@ def _normalize_group_policies(raw: Any, *, platform: str, strict: bool = False) 
         if not _room_id_valid(s, platform) or not isinstance(ov, dict):
             continue
         item: dict[str, Any] = _model_fields(ov, strict=strict)
+        item.update(_text_cooldown_fields(ov, strict=strict, group=True))
         if _valid_proactive_interval(ov.get("proactive_interval")):
             item["proactive_interval"] = ov["proactive_interval"]
         if isinstance(ov.get("bubble_range"), list) and len(ov["bubble_range"]) == 2:

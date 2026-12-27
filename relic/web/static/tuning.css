@@ -1,7 +1,7 @@
 #tuning { container:tuner / inline-size; min-width:0; }
 .tc-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:0; }
 .tc-card {
-  display:grid; grid-template-rows:minmax(54px,auto) repeat(5,minmax(66px,1fr)); min-width:0;
+  display:grid; grid-template-rows:minmax(54px,auto); grid-auto-rows:minmax(66px,1fr); min-width:0;
   background:var(--card);
   container:tune-card / inline-size;
 }
@@ -33,6 +33,13 @@
 }
 .tc-box { width:91px; gap:6px; padding:0 8px; }
 [data-parameter=proactive_interval] .tc-box { flex:none; width:100px; }
+[data-parameter=text_cooldown_sec] .tc-box { flex:none; width:112px; }
+.tc-reuse {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;
+  padding:10px var(--gutter); border-top:1px solid var(--line);
+}
+.tc-reuse small { flex:1 1 150px; }
+.tc-reuse button { margin-left:auto; font-size:12px; }
 .tc-box span { color:var(--muted); }
 #tuning .tc-box input[type=number] {
   height:100%; padding:0; border:0; background:transparent; outline:none; font-size:14px;

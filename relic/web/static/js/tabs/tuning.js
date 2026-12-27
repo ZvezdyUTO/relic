@@ -2,6 +2,9 @@ import { $, button, icon, node, toggle } from "../dom.js";
 
 const INTERVAL = "proactive_interval";
 export const MAX_INTERVAL = 604800;
+const COOLDOWN = "text_cooldown_sec";
+const RECENT = "text_avoid_recent_count";
+export const MAX_COOLDOWN = 30 * 86400;
 const PROB = "direct_reply_prob";
 const NOTICE = "rate_limit_notice";
 const sections = [
@@ -11,6 +14,10 @@ const sections = [
     ["bubble_delay_range", "句间随机间隔", ""],
     [INTERVAL, "主动插话间隔", "按此间隔打包判断 · 最短 30 秒"],
     ["mention_suppress_enabled", "高频 @ 抑频", "频繁被 @ 时减少主动插话"],
+  ]],
+  ["book", "原话复用", "同一会话内生效 · 不影响表情包", [
+    [COOLDOWN, "原话冷却时间", "0 秒关闭冷却和条数限制，最长 30 天"],
+    [RECENT, "原话避重条数", "避开最近发过的原话，填 0 只看时间"],
   ]],
   ["clock", "小时限流", "滚动 60 分钟 · 0 表示不限", [
     ["hourly_chat_turns", "回复总轮数", "包含主动插话"],
@@ -22,12 +29,24 @@ const sections = [
 ];
 const labels = new Map(sections.flatMap(section => section[3]));
 export const ruleOverrideCount = overrides => Object.keys(overrides || {}).filter(key => labels.has(key)).length;
-const unit = key => key === "hourly_chat_bubbles" ? "条" : "轮";
+const unit = key => key === "hourly_chat_bubbles" || key === RECENT ? "条" : "轮";
 const percent = value => Number((value * 100).toFixed(2));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const base = (state, key) => key === INTERVAL ? state[key] : state.reply_policy[key];
 
+function duration(seconds) {
+  if (!seconds) return "关闭";
+  const parts = [];
+  for (const [size, label] of [[86400, "天"], [3600, "小时"], [60, "分钟"], [1, "秒"]]) {
+    if (seconds >= size) parts.push(Math.floor(seconds / size) + " " + label);
+    seconds %= size;
+  }
+  return parts.join(" ");
+}
+
 function display(key, value) {
+  if (key === COOLDOWN) return duration(value);
+  if (key === RECENT) return value + " 条";
   if (key === PROB) return percent(value) + "%";
   if (key === INTERVAL) return value ? value + " 秒" : "关闭";
   if (key === NOTICE) return value || "保持静默";
@@ -133,38 +152,48 @@ export function initTuning(s, { changed, savePolicy }) {
     paint(room);
   }
 
-  function confirmGlobal(key, value) {
+  function confirmGlobal(changes, label) {
     const heading = node("h2", "是否确认修改全局设置？");
     heading.id = "tc-question";
-    const diff = node("div", null, "tc-diff");
-    diff.append(node("strong", labels.get(key)), node("span", display(key, global(key))),
-      node("span", "→"), node("b", display(key, value)));
+    const diffs = changes.map(([key, value]) => {
+      const diff = node("div", null, "tc-diff");
+      diff.append(node("strong", labels.get(key)), node("span", display(key, global(key))),
+        node("span", "→"), node("b", display(key, value)));
+      return diff;
+    });
     const actions = node("div", null, "actions");
     const cancel = button("回退", () => dialog.close());
     cancel.autofocus = true;
     const confirm = button("应用到全部群聊", async () => {
-      const apply = globalEdit(s.state, key, value);
+      const edits = changes.map(([key, value]) => globalEdit(s.state, key, value));
+      const apply = (target, undo) => edits.forEach(edit => edit(target, undo));
       dialog.close();
       if (!await savePolicy(state => apply(state)) || s.controller.signal.aborted) return;
       undo = { room: "", apply };
-      paint(room, labels.get(key) + "已同步到全部群聊");
+      paint(room, label + "已同步到全部群聊");
     }, "primary");
     actions.append(cancel, confirm);
-    dialog.replaceChildren(heading, diff, actions);
+    dialog.replaceChildren(heading, ...diffs, actions);
     dialog.showModal();
   }
 
-  function edit(key, value, reset = false) {
-    if (!reset && same(effective(key), value)) return paint(room);
+  function editPolicy(changes, label, reset = false) {
+    if (!reset && changes.every(([key, value]) => same(effective(key), value))) return paint(room);
     if (!room) {
       paint(room);
-      return confirmGlobal(key, value);
+      return confirmGlobal(changes, label);
     }
     const next = { ...own() };
-    const inherit = reset || same(global(key), value) || (key === NOTICE && !value);
-    if (inherit) delete next[key];
-    else next[key] = value;
-    changeGroup(next, labels.get(key) + (inherit ? "已恢复全局值" : "已单独设置"));
+    for (const [key, value] of changes) {
+      if (reset || same(global(key), value) || (key === NOTICE && !value)) delete next[key];
+      else next[key] = value;
+    }
+    const custom = changes.some(([key]) => Object.hasOwn(next, key));
+    changeGroup(next, label + (custom ? "已单独设置" : "已恢复全局值"));
+  }
+
+  function edit(key, value, reset = false) {
+    editPolicy([[key, value]], labels.get(key), reset);
   }
 
   function control(key, field) {
@@ -206,6 +235,8 @@ export function initTuning(s, { changed, savePolicy }) {
       inputs.push(text);
       field.append(text);
       refresh.push(() => { text.value = read(); });
+    } else if (key === COOLDOWN) {
+      number(0, MAX_COOLDOWN, 1, "秒");
     } else if (key === PROB) {
       const slider = node("input");
       Object.assign(slider, { type: "range", min: 0, max: 100, step: 1 });
@@ -290,6 +321,21 @@ export function initTuning(s, { changed, savePolicy }) {
       });
       row.append(text, field);
       card.append(row);
+    }
+    if (rows.some(([key]) => key === COOLDOWN)) {
+      const info = node("div", null, "tc-reuse");
+      const summary = node("small");
+      const preset = button("小语料 · 10 分钟 / 0 条", () => {
+        editPolicy([[COOLDOWN, 600], [RECENT, 0]], "原话复用规则");
+      }, "thin");
+      refresh.push(() => {
+        const seconds = effective(COOLDOWN), count = effective(RECENT);
+        summary.textContent = seconds === 0 ? "已关闭原话冷却，最近条数不生效。"
+          : "同一句话至少间隔 " + duration(seconds) + (count ? "，还要避开最近 " + count + " 条。" : "就能再次使用。");
+        preset.disabled = seconds === 600 && count === 0;
+      });
+      info.append(summary, preset);
+      card.append(info);
     }
     cards.append(card);
   }

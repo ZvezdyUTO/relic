@@ -236,6 +236,49 @@ E99: 摊手的猫
                 p.record_corpus_usage("g1", f"新消息_{i}", now=now + i)
             self.assertFalse(p.reply_cooling("十天前的梗", chat="g1", now=now + 40))
 
+    async def test_text_cooldown_window_is_shared_by_prompt_and_presend(self) -> None:
+        from relic.pipeline.decision.coordinator import DecisionCoordinator
+
+        with tempfile.TemporaryDirectory() as td:
+            panel = CharacterPanel(Path(td))
+            texts = ["旧原话", "对方刚说的", "还没发完"]
+            panel.import_corpus("seed", "jsonl", [("", t, "角色", 0) for t in texts])
+            rev, state = panel.state()
+            state["reply_policy"].update(text_cooldown_sec=60, text_avoid_recent_count=0)
+            state["group_policies"] = {
+                "111111": {"text_cooldown_sec": 0, "text_avoid_recent_count": 30},
+                "222222": {"text_avoid_recent_count": 1},
+            }
+            rev = panel.save(rev, state)
+            now = 2_000_000
+            for chat, age, expected in (
+                ("111111", 0, False), ("222222", 61, True), ("333333", 60, False),
+                ("444444", 59, True), ("private:111111", 60, False),
+            ):
+                with self.subTest(chat=chat):
+                    panel.record_corpus_usage(chat, texts[0], now=now - age)
+                    self.assertEqual(panel.reply_cooling(texts[0], chat, now), expected)
+                    avoided = panel.get_chat_avoid_state(chat, now=now)
+                    self.assertEqual(text_digest(texts[0]) in avoided["text_hashes"], expected)
+            panel.record_corpus_usage("222222", "新原话", now=now)
+            self.assertFalse(panel.reply_cooling(texts[0], "222222", now))
+            panel.record_sticker_usage("111111", "stk", now=now)
+            cfg = panel.snapshot("111111")
+            cfg["labels"] = {"stk": "猫"}
+            with patch("relic.storage.corpus_repo.time.time", return_value=now):
+                prep = await DecisionCoordinator().prepare_full_corpus(
+                    panel=panel, rows=[("1", "甲", texts[1])], bot_name="角色", config=cfg,
+                    chat="111111", pending_texts={texts[2]},
+                )
+            self.assertEqual(prep.avoid_text_hashes, {text_digest(texts[2])})
+            self.assertIn(text_digest(texts[1]), prep.opponent_text_hashes)
+            self.assertEqual(prep.avoid_sticker_ids, {"stk"})
+            self.assertFalse(any(texts[0] in line for line in prep.avoid_lines))
+            # Disabling the check retains the usage ledger for later policy edits.
+            state["group_policies"].clear()
+            panel.save(rev, state)
+            self.assertTrue(panel.reply_cooling(texts[0], "111111", now))
+
     async def test_six_tier_fallback_quota_breaker_context_shrink_and_direct_vs_proactive(self) -> None:
         corpus = build_corpus_catalog(
             [

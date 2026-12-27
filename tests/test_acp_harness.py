@@ -134,6 +134,18 @@ class TestAcpHarness(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("避重", str(updates))
         self.bus.unsubscribe(events)
 
+    async def test_expired_avoidance_is_replaced_and_can_be_added_again(self):
+        for lines in [("旧句", "保留"), ("保留",), (), ("旧句",)]:
+            await self.pool.infer(self.target, replace(self.req, avoid_lines=lines))
+        prompts = [r["params"]["prompt"][0]["text"] for r in self.records("session/prompt")]
+        self.assertIn("清单已失效", prompts[1])
+        self.assertIn("保留", prompts[1])
+        self.assertNotIn("旧句", prompts[1])
+        self.assertIn("清单已失效", prompts[2])
+        self.assertNotIn("保留", prompts[2])
+        self.assertIn("旧句", prompts[3])
+        self.assertNotIn("语料库", prompts[3])
+
     async def test_chat_harness_isolation_and_restart_resume(self):
         a = await self.pool.infer(self.target, self.req)
         other = await self.pool.infer(self.target, replace(self.req, session_key="bot:other"))
