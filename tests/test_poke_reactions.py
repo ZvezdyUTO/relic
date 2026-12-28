@@ -543,7 +543,9 @@ class TestPokeRuntimeAndSenders(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*list(bot.jobs))
             self.assertEqual(sent, [])
 
-            # P1-5: ordinary hourly_chat_bubbles=1 limits preset_text and records usage
+            # Scripted preset_text is exempt from hourly rate limits & does NOT consume turns/bubbles!
+            st["reply_policy"]["hourly_chat_turns"] = 1
+            st["reply_policy"]["hourly_global_turns"] = 1
             st["reply_policy"]["hourly_chat_bubbles"] = 1
             st["reply_policy"]["hourly_direct_exempt"] = False
             st["poke_policy"]["steps"] = [{"preset_text": "限流测试", "call_model": False, "poke_back": False}]
@@ -561,8 +563,12 @@ class TestPokeRuntimeAndSenders(unittest.IsolatedAsyncioTestCase):
                     }
                 )
             await asyncio.gather(*list(bot.jobs))
-            self.assertEqual(len(sent), 1)
-            self.assertEqual(sent[0]["line"], "限流测试")
+            self.assertEqual(len(sent), 3)
+            self.assertEqual([m["line"] for m in sent], ["限流测试"] * 3)
+            usage_after_script = store.hourly_usage("888888")
+            self.assertEqual(usage_after_script["chat_turns"], 0)
+            self.assertEqual(usage_after_script["global_turns"], 0)
+            self.assertEqual(usage_after_script["chat_bubbles"], 0)
 
             # Explicit queue capacity guard (MAX_POKE_QUEUE)
             st["reply_policy"]["hourly_chat_bubbles"] = 0
@@ -776,6 +782,170 @@ class TestPokeRuntimeAndSenders(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(in_add.is_set())
             self.assertEqual(delivered, [])
             store.add = orig_add  # type: ignore[method-assign]
+            store.close()
+
+    async def test_hourly_limits_apply_only_to_model_replies_not_scripted_poke_actions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            panel = CharacterPanel(root)
+            panel.apply_import_atomic(
+                "seed.txt",
+                "txt",
+                [(f"戳{i}", f"模型原话{i}", "小雨", 1000 + i) for i in range(1, 8)],
+            )
+            rev, st = panel.state()
+            st["live_reply"] = True
+            st["enabled_groups"] = ["888888"]
+            st["reply_policy"]["bubble_delay_range"] = [0, 0]
+            st["reply_policy"]["hourly_chat_turns"] = 1
+            st["reply_policy"]["hourly_global_turns"] = 1
+            st["reply_policy"]["hourly_chat_bubbles"] = 1
+            st["reply_policy"]["hourly_direct_exempt"] = False
+            st["bot_peers"] = {"accounts": ["555555"], "hourly_limit": 1, "cooldown_sec": 0}
+            st["poke_policy"] = {
+                "enabled": True,
+                "scope": "per_user",
+                "reset_sec": 300,
+                "overflow_mode": "clamp",
+                "steps": [
+                    {"preset_text": "预定{count}", "call_model": False, "poke_back": True},
+                ],
+            }
+            rev = panel.save(rev, st)
+            store = ChatStateRepo(root / "state.db")
+            delivered: list[tuple[str, str]] = []
+
+            async def _fake_send(_ct, _cid, action, line=None, _i=0):
+                delivered.append((action["action"], line or ""))
+                return f"mid_{len(delivered)}"
+
+            class _FakeEngine:
+                name = "小雨"
+                model = "mock"
+                vision = ""
+                seq = 0
+
+                async def decide(self, *_args, **_kwargs):
+                    self.seq += 1
+                    return {"action": "reply", "bubbles": [f"模型原话{self.seq}"], "source": "corpus", "via": "model"}
+
+            bot = BotEngine(store, _FakeEngine(), _fake_send, owner=None, self_id="100001", name="小雨")
+            bot.panel = panel
+
+            # 1. Scripted-only pokes (poke_back + preset_text) NEVER hit or increment hourly limits!
+            for _ in range(3):
+                bot.receive(
+                    {
+                        "post_type": "notice",
+                        "notice_type": "notify",
+                        "sub_type": "poke",
+                        "self_id": 100001,
+                        "group_id": 888888,
+                        "user_id": 222222,
+                        "target_id": 100001,
+                    }
+                )
+            await asyncio.gather(*list(bot.jobs))
+            self.assertEqual(
+                delivered,
+                [
+                    ("poke", ""),
+                    ("reply", "预定1"),
+                    ("poke", ""),
+                    ("reply", "预定2"),
+                    ("poke", ""),
+                    ("reply", "预定3"),
+                ],
+            )
+            usage = store.hourly_usage("888888")
+            self.assertEqual(usage["chat_turns"], 0)
+            self.assertEqual(usage["global_turns"], 0)
+            self.assertEqual(usage["chat_proactive_turns"], 0)
+            self.assertEqual(usage["chat_bubbles"], 0)
+
+            # 2. Combo step (poke_back + preset_text + call_model): ONLY model reply consumes 1 turn & 1 bubble.
+            st["reply_policy"]["hourly_chat_bubbles"] = 10
+            st["poke_policy"]["steps"] = [{"preset_text": "组合{count}", "call_model": True, "poke_back": True}]
+            rev = panel.save(rev, st)
+            delivered.clear()
+            bot.receive(
+                {
+                    "post_type": "notice",
+                    "notice_type": "notify",
+                    "sub_type": "poke",
+                    "self_id": 100001,
+                    "group_id": 888888,
+                    "user_id": 222222,
+                    "target_id": 100001,
+                }
+            )
+            await asyncio.gather(*list(bot.jobs))
+            self.assertEqual(delivered, [("poke", ""), ("reply", "组合4"), ("reply", "模型原话1")])
+            usage = store.hourly_usage("888888")
+            self.assertEqual(usage["chat_turns"], 1)
+            self.assertEqual(usage["global_turns"], 1)
+            self.assertEqual(usage["chat_bubbles"], 1)
+
+            # 3. Now hourly_chat_turns=1/1 is exhausted: scripted actions STILL run, while ONLY call_model is rate-limited!
+            delivered.clear()
+            bot.receive(
+                {
+                    "post_type": "notice",
+                    "notice_type": "notify",
+                    "sub_type": "poke",
+                    "self_id": 100001,
+                    "group_id": 888888,
+                    "user_id": 222222,
+                    "target_id": 100001,
+                }
+            )
+            await asyncio.gather(*list(bot.jobs))
+            self.assertEqual(delivered, [("poke", ""), ("reply", "组合5")])
+            usage = store.hourly_usage("888888")
+            self.assertEqual(usage["chat_turns"], 1)
+            self.assertEqual(usage["global_turns"], 1)
+            self.assertEqual(usage["chat_bubbles"], 1)
+
+            # 4. bot_peer with hourly_limit=1: scripted preset does NOT eat bot_peer quota; ONLY call_model counts!
+            st["reply_policy"]["hourly_chat_turns"] = 10
+            st["reply_policy"]["hourly_global_turns"] = 10
+            rev = panel.save(rev, st)
+            delivered.clear()
+            bot.receive(
+                {
+                    "post_type": "notice",
+                    "notice_type": "notify",
+                    "sub_type": "poke",
+                    "self_id": 100001,
+                    "group_id": 888888,
+                    "user_id": 555555,
+                    "target_id": 100001,
+                }
+            )
+            await asyncio.gather(*list(bot.jobs))
+            # poke_back skipped for bot_peer; preset + call_model both sent; bot_peer_usage becomes 1
+            self.assertEqual(delivered, [("reply", "组合1"), ("reply", "模型原话2")])
+            self.assertEqual(store.bot_peer_usage("888888")[0], 1)
+            self.assertEqual(store.hourly_usage("888888")["chat_turns"], 2)
+            self.assertEqual(store.hourly_usage("888888")["chat_bubbles"], 2)
+
+            # Second poke from bot_peer: call_model blocked by bot_peer_hourly_limit=1, scripted preset still exempt
+            delivered.clear()
+            bot.receive(
+                {
+                    "post_type": "notice",
+                    "notice_type": "notify",
+                    "sub_type": "poke",
+                    "self_id": 100001,
+                    "group_id": 888888,
+                    "user_id": 555555,
+                    "target_id": 100001,
+                }
+            )
+            await asyncio.gather(*list(bot.jobs))
+            self.assertEqual(delivered, [("reply", "组合2")])
+            self.assertEqual(store.bot_peer_usage("888888")[0], 1)
+            self.assertEqual(store.hourly_usage("888888")["chat_turns"], 2)
             store.close()
 
     def test_web_api_saves_and_loads_global_and_group_poke_policy(self) -> None:

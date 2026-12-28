@@ -1622,7 +1622,7 @@ class BotEngine:
                         detail={"event_type": "poke", "action": "poke_back", "error": type(exc).__name__},
                     )
 
-        # 2. Optional preset static message (operator-configured static text; unified rate/bot_peer/lock/bookkeeping)
+        # 2. Optional preset static message (scripted static text; exempt from hourly rate limits & turn/bubble accounting)
         sent_preset_row: tuple[str, str, str] | None = None
         if step["preset_text"]:
             rendered = render_poke_preset(
@@ -1649,59 +1649,20 @@ class BotEngine:
                             snap = await _poke_ready()
                             if snap is None:
                                 return
-                            now_send = time.time()
-                            allow_preset = True
-                            # Enforce ordinary hourly limits and bot_peer limits INSIDE room.lock!
-                            if not private and self.panel:
-                                policy = dict(snap.get("reply_policy") or default_reply_policy_dict())
-                                ok_rate, rate_reason, rate_detail = await asyncio.to_thread(
-                                    self._check_hourly_limits,
-                                    chat,
-                                    direct=True,
-                                    private=False,
-                                    policy=policy,
-                                    now=now_send,
-                                    planned_bubbles=1,
-                                )
-                                if not ok_rate:
-                                    allow_preset = False
-                                    self._safe_metric("skip_rate_limit", chat)
-                                    self._safe_log_event(
-                                        "skip",
-                                        self._hourly_limit_message(rate_reason, rate_detail),
-                                        chat_key=chat,
-                                        sender_id=item.sender_id,
-                                        sender_name=item.speaker,
-                                        message_id=item.event_id,
-                                        trace_id=item.trace_id,
-                                        detail={"event_type": "poke", "action": "preset_text", "reason": rate_reason, **rate_detail},
-                                    )
                             cur_is_bot_peer = item.sender_id in (snap.get("bot_peer_accounts") or ())
-                            if allow_preset and cur_is_bot_peer and not private:
-                                bp_limit = int(snap.get("bot_peer_hourly_limit", 3))
-                                bp_cd = int(snap.get("bot_peer_cooldown_sec", 300))
-                                bp_reason = ""
-                                if bp_limit <= 0:
-                                    bp_reason = "bot_peer_blocked"
-                                elif hasattr(self.store, "bot_peer_usage"):
-                                    bp_used, bp_last = await asyncio.to_thread(self.store.bot_peer_usage, chat, now_send)
-                                    if bp_used >= bp_limit:
-                                        bp_reason = "bot_peer_hourly_limit"
-                                    elif bp_cd > 0 and bp_last > 0 and (now_send - bp_last) < bp_cd:
-                                        bp_reason = "bot_peer_cooldown"
-                                if bp_reason:
-                                    allow_preset = False
-                                    self._safe_metric("skip_rate_limit", chat)
-                                    self._safe_log_event(
-                                        "skip",
-                                        f"对方 {item.speaker} 触发机器人防互刷限制，跳过被戳预定消息",
-                                        chat_key=chat,
-                                        sender_id=item.sender_id,
-                                        sender_name=item.speaker,
-                                        message_id=item.event_id,
-                                        trace_id=item.trace_id,
-                                        detail={"event_type": "poke", "action": "preset_text", "reason": bp_reason},
-                                    )
+                            allow_preset = True
+                            if cur_is_bot_peer and not private and int(snap.get("bot_peer_hourly_limit", 3)) <= 0:
+                                allow_preset = False
+                                self._safe_log_event(
+                                    "skip",
+                                    f"对方 {item.speaker} 在机器人防互刷名单中已禁止回复，跳过被戳预定消息",
+                                    chat_key=chat,
+                                    sender_id=item.sender_id,
+                                    sender_name=item.speaker,
+                                    message_id=item.event_id,
+                                    trace_id=item.trace_id,
+                                    detail={"event_type": "poke", "action": "preset_text", "reason": "bot_peer_blocked"},
+                                )
                             if allow_preset:
                                 # Record causal trigger FIRST, then re-verify gates immediately before send!
                                 await _ensure_trigger_recorded()
@@ -1748,11 +1709,6 @@ class BotEngine:
                                         )
                                         if hasattr(self.store, "mark_answered"):
                                             await asyncio.to_thread(self.store.mark_answered, chat, item.event_id)
-                                    if not private:
-                                        self._record_rate_event(chat, "bubble", ts=sent_ts)
-                                        self._record_rate_event(chat, "direct_turn", ts=sent_ts)
-                                        if cur_is_bot_peer:
-                                            self._record_rate_event(chat, "bot_peer_reply", ts=sent_ts)
                                     sent_preset_row = (mid_str, BOT_SPEAKER, rendered)
                                     self._safe_log_event(
                                         "sent",
@@ -1813,7 +1769,6 @@ class BotEngine:
                         poke_epochs=(item.poke_policy_epoch, item.poke_live_epoch, item.arrival_seq),
                         extra_context_rows=(sent_preset_row,) if sent_preset_row else (),
                         allow_already_answered=bool(sent_preset_row),
-                        turn_already_counted=bool(sent_preset_row),
                     )
             finally:
                 room.active_direct -= 1
@@ -1845,7 +1800,6 @@ class BotEngine:
         poke_epochs: tuple[int, int, int] | None = None,
         extra_context_rows: tuple[tuple[str, str, str], ...] = (),
         allow_already_answered: bool = False,
-        turn_already_counted: bool = False,
     ) -> None:
         private = chat_type == "private"
         is_dry_run = pinned_mode == "observe_dry_run"
@@ -2116,7 +2070,6 @@ class BotEngine:
                     policy=policy,
                     now=now,
                     planned_bubbles=1,
-                    **({"continuing": True} if turn_already_counted else {}),
                 )
                 policy_trace["hourly_usage"] = rate_detail
                 if not ok_rate:
@@ -2741,7 +2694,7 @@ class BotEngine:
                             policy=fresh_pol,
                             now=time.time(),
                             planned_bubbles=1,
-                            continuing=(i > 0 or turn_already_counted),
+                            continuing=i > 0,
                         )
                         if not ok_rate:
                             self._safe_metric("skip_rate_limit", chat)
@@ -2843,7 +2796,7 @@ class BotEngine:
                         if not direct:
                             room.proactive_sent.append(room.last_sent)
                         if not private:
-                            if i == 0 and not turn_already_counted:
+                            if i == 0:
                                 self._record_rate_event(
                                     chat,
                                     "direct_turn" if direct else "proactive_turn",
