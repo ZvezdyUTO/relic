@@ -73,9 +73,10 @@ class CatalogSummary:
     avoid_sticker_count: int = 0
     sticker_count: int = 0
     elapsed_ms: int = 0
+    mode: str = "corpus"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "total_rows": self.total_rows,
             "unique_count": self.unique_count,
             "included_count": self.included_count,
@@ -88,6 +89,9 @@ class CatalogSummary:
             "sticker_count": self.sticker_count,
             "elapsed_ms": self.elapsed_ms,
         }
+        if self.mode and self.mode != "corpus":
+            out["mode"] = self.mode
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,8 +124,25 @@ class TurnContext:
     min_bubbles: int = 2
     max_bubbles: int = 5
     chat_model_override: Mapping[str, str] | None = None
+    reply_mode: str = "corpus"
+    allow_tools: bool = False
+    workspace_dir: str = ""
+    dry_run: bool = False
+    sandbox: bool = False
+    expected_tool_epoch: int | None = None
+    tool_auth_check: Any = None
 
     def __post_init__(self) -> None:
+        eff_mode = "ai" if self.reply_mode == "ai" else "corpus"
+        eff_dry_run = bool(self.dry_run)
+        eff_sandbox = bool(self.sandbox)
+        eff_tools = bool(self.allow_tools and eff_mode == "ai" and not eff_dry_run)
+        eff_ws = str(self.workspace_dir or "").strip() if eff_tools else ""
+        object.__setattr__(self, "reply_mode", eff_mode)
+        object.__setattr__(self, "dry_run", eff_dry_run)
+        object.__setattr__(self, "sandbox", eff_sandbox)
+        object.__setattr__(self, "allow_tools", eff_tools)
+        object.__setattr__(self, "workspace_dir", eff_ws)
         if self.chat_model_override:
             object.__setattr__(self, "chat_model_override", MappingProxyType(dict(self.chat_model_override)))
         lo = max(1, min(8, int(self.min_bubbles)))
@@ -262,6 +283,7 @@ class DraftDecision:
     elapsed_ms: int = 0
     error: str = ""
     error_detail: dict[str, Any] = field(default_factory=dict)
+    _trusted_ai_token: Any = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)

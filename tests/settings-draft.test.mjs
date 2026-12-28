@@ -1,8 +1,26 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { copyPage, dirtyPages, saveGroupChanges, syncSettings } from "../relic/web/static/js/tabs/settings-draft.js";
+import { paintMemoryControls, paintMemoryDraft, validateMemory } from "../relic/web/static/js/tabs/memory.js";
+import { copyPage, dirtyPages, resetHiddenCorpus, saveGroupChanges, syncSettings } from "../relic/web/static/js/tabs/settings-draft.js";
+
+test("creation includes the selected mode on both platforms and connection edits omit it", async t => {
+  // Importing the rules panel also registers the room avatar custom element.
+  const { customElements, HTMLElement } = globalThis;
+  t.after(() => Object.assign(globalThis, { customElements, HTMLElement }));
+  globalThis.customElements = { define() {} };
+  globalThis.HTMLElement = class {};
+  const { buildBotPayloadFromForm } = await import("../relic/web/static/js/tabs/rules.js");
+  for (const platform of ["onebot_v11", "generic_webhook"]) {
+    const raw = { bot_id: "demo", name: "测试角色", platform };
+    assert.ok(!Object.hasOwn(buildBotPayloadFromForm(raw), "reply_mode"));
+    for (const reply_mode of ["corpus", "ai"]) {
+      assert.equal(buildBotPayloadFromForm({ ...raw, reply_mode }).reply_mode, reply_mode);
+    }
+  }
+});
 
 const saved = {
+  reply_mode: "corpus", allow_harness_tools: false, harness_workspace: "",
   live_reply: false, persona: "a", enabled_groups: ["x"], group_policies: { x: { direct_reply_prob: 1 } },
   private_chat: { enabled: false, whitelist: [] }, auto_collect: { enabled: false, targets: [] },
   reply_policy: { hourly_global_turns: 60, direct_reply_prob: 1, mention_suppress_threshold: 3, mention_suppress_strength: 0.5, mention_suppress_window_min: 60 },
@@ -110,6 +128,125 @@ test("a conflict rolls back only unconfirmed group edits and never retries autho
 const conflict = () => Object.assign(Error("conflict"), { status: 409 });
 const session = () => ({ rev: 5, state: structuredClone(saved), saved: structuredClone(saved) });
 const snapshot = (state, rev = 6) => ({ rev, groups: { x: "A" }, state });
+
+test("only saving AI mode discards the now-hidden corpus draft and its conflict", () => {
+  const s = session();
+  s.conflicts = new Set(["corpus"]);
+  s.state.auto_collect.targets.push("12345");
+  s.state.reply_mode = "ai";
+  assert.equal(resetHiddenCorpus(s), false);
+  assert.deepEqual(s.state.auto_collect.targets, ["12345"]);
+  assert.ok(s.conflicts.has("corpus"));
+  copyPage(s.saved, s.state, "memory");
+  assert.equal(resetHiddenCorpus(s), true);
+  assert.deepEqual(dirtyPages(s.saved, s.state), new Set());
+  assert.equal(s.conflicts.size, 0);
+  assert.notEqual(s.state.auto_collect.targets, s.saved.auto_collect.targets);
+});
+
+test("remote AI mode restores the latest collection settings and preserves other drafts", () => {
+  for (const targets of [[], ["23456"], ["12345"]]) {
+    const s = session(), latest = structuredClone(saved);
+    s.conflicts = new Set(["corpus", "privateRules"]);
+    s.state.private_chat.enabled = true;
+    s.state.auto_collect.targets.push("12345");
+    latest.auto_collect.targets = targets;
+    latest.reply_mode = "ai";
+    const { dirty } = syncSettings(s, snapshot(latest));
+    assert.deepEqual(s.state.auto_collect, latest.auto_collect);
+    assert.deepEqual(dirty, new Set(["privateRules"]));
+    assert.deepEqual(s.conflicts, new Set(["privateRules"]));
+    assert.deepEqual(dirtyPages(s.saved, s.state), dirty);
+  }
+});
+
+test("persona, reply mode and tool permissions share one draft and one conflict boundary", () => {
+  const edits = { persona: "新的角色", reply_mode: "ai", allow_harness_tools: true, harness_workspace: "/work" };
+  for (const [key, value] of Object.entries(edits)) {
+    const s = session();
+    s.state[key] = value;
+    assert.deepEqual(dirtyPages(s.saved, s.state), new Set(["memory"]));
+    const latest = { ...saved, persona: "其他页面" };
+    syncSettings(s, snapshot(latest));
+    assert.deepEqual(s.conflicts, new Set(["memory"]));
+    assert.equal(s.state[key], value);
+    copyPage(s.state, s.saved, "memory");
+    assert.deepEqual(s.state, latest);
+  }
+});
+
+function memoryElements(t) {
+  const elements = {
+    persona: { maxLength: 4000 },
+    harnessWorkspace: {
+      setAttribute(key, value) { this[key] = value; },
+      setCustomValidity(value) { this.error = value; },
+      scrollIntoView() {},
+    },
+    profile: { querySelector: () => elements.empty, querySelectorAll: () => [] },
+    empty: {},
+  };
+  globalThis.document = { getElementById: id => elements[id] ??= {} };
+  t.after(() => { delete globalThis.document; });
+  return elements;
+}
+
+test("only saved AI mode hides extraction without a corpus, while the draft drives persona controls", t => {
+  const el = memoryElements(t), s = session();
+  s.corpus = { total_pairs: 0 };
+  s.bot = {};
+  s.refreshMemoryControls = () => paintMemoryControls(s, { ready: true });
+  paintMemoryDraft(s);
+  assert.equal(el.replyCorpus.checked, true);
+  assert.equal(el.personaLength.textContent, "1 / 4000");
+  assert.equal(el.harnessTools.hidden, true);
+  s.state.reply_mode = "ai";
+  paintMemoryDraft(s);
+  assert.equal(el.replyAI.checked, true);
+  assert.match(el.personaLabel.textContent, /System Prompt/);
+  assert.equal(el.harnessTools.hidden, false);
+  assert.equal(el.workspaceField.hidden, true);
+  assert.equal(el.openBuild.hidden, false);
+  assert.equal(el.openBuild.disabled, true);
+  copyPage(s.saved, s.state, "memory");
+  s.state.reply_mode = "corpus";
+  paintMemoryDraft(s);
+  assert.equal(el.openBuild.hidden, true);
+  assert.equal(el.addMemory.disabled, false);
+  assert.match(el.memoryMeta.textContent, /AI 提示词/);
+  assert.doesNotMatch(el.empty.textContent, /提炼/);
+  s.corpus.total_pairs = 5;
+  s.refreshMemoryControls();
+  assert.equal(el.openBuild.hidden, false);
+  assert.equal(el.openBuild.disabled, false);
+});
+
+test("workspace errors block saving while visible and revert only invalid hidden paths", t => {
+  const el = memoryElements(t), s = session();
+  s.saved.harness_workspace = "/original";
+  Object.assign(s.state, { reply_mode: "ai", allow_harness_tools: true });
+  for (const path of ["relative", "/dir/../file", "/dir/..", "/dir/\tfile", "/" + "a".repeat(512)]) {
+    s.state.harness_workspace = path;
+    assert.throws(() => validateMemory(s), /工作目录/);
+    assert.equal(el.harnessWorkspace["aria-invalid"], "true");
+    assert.equal(el.workspaceError.textContent, el.harnessWorkspace.error);
+  }
+  for (const path of ["", "/", " /a/..name ", "/a..b", "/a b/仓库"]) {
+    s.state.harness_workspace = path;
+    validateMemory(s);
+    assert.equal(el.harnessWorkspace.error, "");
+    assert.equal(el.workspaceError.textContent, "");
+  }
+  for (const change of [{ reply_mode: "corpus" }, { allow_harness_tools: false }]) {
+    Object.assign(s.state, { reply_mode: "ai", allow_harness_tools: true, harness_workspace: "../bad" }, change);
+    paintMemoryDraft(s);
+    assert.equal(el.workspaceField.hidden, true);
+    assert.equal(s.state.harness_workspace, "/original");
+    s.state.harness_workspace = "/edited";
+    paintMemoryDraft(s);
+    assert.equal(s.state.harness_workspace, "/edited");
+  }
+});
 
 test("a stale group save merges unrelated model edits and keeps concurrent edits and drafts local", async () => {
   const s = session(), latest = structuredClone(saved);

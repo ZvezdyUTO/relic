@@ -1,6 +1,7 @@
 import { botApi, current } from "../api.js";
 import { $, button, date, icon, node, timeShort, toast } from "../dom.js";
 import { describeEvent, groupReceipts, isOutcome, relatedDecision } from "../monitor-events.js";
+import { turnReplyMode } from "../policy.js";
 import { renderProgress, tickProgress } from "./progress.js";
 
 const icons = {
@@ -355,7 +356,9 @@ export function renderWorkers(s, snapshot = false) {
     old.delete(w.trace_id);
     el.dataset.start = w.started_at;
     el.querySelector(".track-room").textContent = w.chat_name || w.chat_key;
-    const stage = output ? "接收输出" : stages[w.stage] || w.stage;
+    const ai = (turnReplyMode(w) || s.saved?.reply_mode) === "ai";
+    const aiStage = ai && { preparing: "准备回复", selecting: "生成中", verifying: "检查发送条件" }[w.stage];
+    const stage = output ? "接收输出" : w.progress?.at(-1)?.event === "tool" ? "调用工具中" : aiStage || stages[w.stage] || w.stage;
     el.querySelector(".track-kind").textContent = w.batch?.count ? `打包 ${w.batch.count} 条 · ${stage}` : stage;
     el.querySelector(".track-summary").textContent = summary;
   }

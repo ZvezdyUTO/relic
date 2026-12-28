@@ -234,7 +234,11 @@ class OpenAICompatGateway:
                                   "timeout": _env_float(f"RELIC_{tier.upper()}_TIMEOUT", slot["timeout"])}, model)
 
     async def infer(
-        self, target: RouteTarget, req: InferenceRequest, *, on_progress: Callable[[str], None] | None = None,
+        self, target: RouteTarget, req: InferenceRequest, *,
+        on_progress: Callable[[str], None] | None = None,
+        on_tool_activity: Callable[[], None] | None = None,
+        expected_tool_epoch: int | None = None,
+        is_tool_allowed: Callable[[], bool] | None = None,
     ) -> InferenceResponse:
         if not self.allow_models:
             raise InferenceError("models disabled")
@@ -245,7 +249,11 @@ class OpenAICompatGateway:
             if target.kind == "acp":
                 if self._harness_cfg is not None:
                     await self.acp_pool.apply_config_hot(self._harness_cfg)
-                return await self.acp_pool.infer(target, req, on_progress=on_progress)
+                return await self.acp_pool.infer(
+                    target, req, on_progress=on_progress,
+                    on_tool_activity=on_tool_activity, expected_tool_epoch=expected_tool_epoch,
+                    is_tool_allowed=is_tool_allowed,
+                )
             return await self._openai_infer(target, req)
         except (TimeoutError, httpx.TimeoutException) as exc:
             raise BackendTimeoutError("Request timed out") from exc

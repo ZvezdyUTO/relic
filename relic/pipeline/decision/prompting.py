@@ -11,6 +11,7 @@ from relic.domain.inference import (
 
 from relic.domain.models import BOT_SPEAKER
 from relic.domain.pipeline import TurnContext
+from relic.domain.settings import PERSONA_MAX_LENGTH
 from relic.pipeline.decision.catalog import CorpusCatalog, StickerCatalog
 from relic.pipeline.decision.formatting import clip_head_tail, format_age
 from relic.pipeline.ingestion.text_utils import strip_leading_bot_mention
@@ -109,7 +110,12 @@ def format_conversation_block(ctx: TurnContext) -> str:
             lines.append(f"[被引用原消息] {q_label}: {q_body}")
 
         if is_last and ctx.inline_image_names:
-            body = f"{body} 【附带了本轮图片，请结合画面内容挑原话接话】"
+            cue = (
+                "【附带了本轮图片，请结合画面内容回复】"
+                if ctx.reply_mode == "ai"
+                else "【附带了本轮图片，请结合画面内容挑原话接话】"
+            )
+            body = f"{body} {cue}"
         elif is_last and ctx.visual_tags:
             body = f"{body} 【图片内容：{ctx.visual_tags}】"
 
@@ -134,9 +140,9 @@ def _system_parts(
 
     persona_bits: list[str] = []
     if ctx.persona:
-        persona_bits.append(ctx.persona.strip()[:600])
+        persona_bits.append(ctx.persona.strip()[:PERSONA_MAX_LENGTH])
     if ctx.persona_memory:
-        persona_bits.append(ctx.persona_memory.strip()[:900])
+        persona_bits.append(ctx.persona_memory.strip()[:1600])
     if persona_bits:
         parts.append("【人设与说话风格】\n" + "\n".join(persona_bits))
 

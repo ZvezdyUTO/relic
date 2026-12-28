@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <script src="/static/js/theme.js"></script>
-<title>Relic · 多平台纯原话记忆体控制台</title>
+<title>Relic · 炼化原话与 AI 直回控制台</title>
 <link rel="stylesheet" href="/static/styles.css">
 <link rel="stylesheet" href="/static/trace.css">
 <link rel="stylesheet" href="/static/monitor.css">
@@ -111,7 +111,7 @@
         <use href="#chip" x="124" y="29" width="112" height="112" color="#5eead4"/>
       </svg>
       <h2>创建你的第一个角色</h2>
-      <p class="sub">支持标准事件流网关与通用 HTTP Webhook 多平台接入。导入真实语料，全链路追踪每一次模型决策。</p>
+      <p class="sub">用历史语料炼化原话，或直连 Harness 与兼容模型，让 AI 按角色人格回复。每次判断和回复都可追踪。</p>
       <button id="firstRole" class="primary"><svg class="i"><use href="#plus"/></svg>新建角色</button>
     </section>
 
@@ -166,7 +166,7 @@
           <button data-tab="rules"><svg class="i"><use href="#people"/></svg>群聊规则</button>
           <button data-tab="privateRules"><svg class="i"><use href="#talk"/></svg>私聊规则</button>
           <button data-tab="crossRules"><svg class="i"><use href="#sliders"/></svg>跨群策略</button>
-          <button data-tab="character" aria-controls="memory"><svg class="i"><use href="#book"/></svg>人物记忆</button>
+          <button data-tab="character" aria-controls="memory"><svg class="i"><use href="#book"/></svg><span id="memoryTabLabel">人物记忆</span></button>
           <button data-tab="memory" aria-controls="corpus"><svg class="i"><use href="#database"/></svg>语料库</button>
           <button data-tab="stickers"><svg class="i"><use href="#smile"/></svg>表情包</button>
           <button data-tab="sandbox"><svg class="i"><use href="#talk"/></svg>试聊沙盒</button>
@@ -332,7 +332,7 @@
             </section>
             <section class="card stack">
               <label class="row check">
-                <span><strong>静默时试跑模型</strong><small>全局保险开启时仍执行选句，结果仅写入实时追踪。</small></span>
+                <span><strong>静默时试跑模型</strong><small>全局保险开启时仍执行回复决策，结果仅写入实时追踪。</small></span>
                 <input type="checkbox" class="toggle" id="dryRunObserve">
               </label>
               <p id="modeHint" class="notice"></p>
@@ -363,10 +363,37 @@
                 <button class="thin" id="saveName" disabled>改名</button>
               </form>
             </div>
+            <fieldset class="pm-mode" aria-describedby="replyModeHint">
+              <legend>回复模式</legend>
+              <div class="pm-choices">
+                <label>
+                  <input type="radio" name="reply_mode" id="replyCorpus" value="corpus" checked>
+                  <span><svg class="i" aria-hidden="true"><use href="#book"/></svg>炼化原话</span>
+                </label>
+                <label>
+                  <input type="radio" name="reply_mode" id="replyAI" value="ai">
+                  <span><svg class="i" aria-hidden="true"><use href="#talk"/></svg>AI 直回</span>
+                </label>
+              </div>
+              <small id="replyModeHint" aria-live="polite"></small>
+            </fieldset>
             <label class="field pm-description">
-              <span class="row">补充人设 <span id="personaLength" class="num"></span></span>
-              <textarea id="persona" maxlength="600" rows="5" placeholder="补充角色的性格、说话方式和选句偏好"></textarea>
+              <span class="row wrap"><span id="personaLabel">补充人设</span><span id="personaLength" class="num"></span></span>
+              <textarea id="persona" aria-labelledby="personaLabel" aria-describedby="personaLength" maxlength="4000" rows="5" placeholder="补充角色的性格、说话方式和选句偏好"></textarea>
             </label>
+            <div class="pm-tools" id="harnessTools" hidden>
+              <label class="row check">
+                <strong>允许 Harness 调用工具</strong>
+                <input type="checkbox" class="toggle" id="allowHarnessTools" aria-describedby="harnessToolsHint" aria-controls="workspaceField">
+              </label>
+              <small id="harnessToolsHint">默认禁止。工具可能读写文件或执行命令，仅建议在可信群聊或私聊中开启。</small>
+              <div id="workspaceField" hidden>
+                <label class="field" for="harnessWorkspace">工作目录（可选）</label>
+                <input id="harnessWorkspace" type="text" maxlength="512" placeholder="/path/to/workspace" autocomplete="off" spellcheck="false" aria-describedby="workspaceHint workspaceError">
+                <small id="workspaceHint">留空使用隔离临时目录。</small>
+                <p class="notice" id="workspaceError" role="alert"></p>
+              </div>
+            </div>
           </section>
           <section class="card pm-memory">
             <div class="pm-head">
@@ -528,9 +555,14 @@
           <details id="quote"><summary>模拟引用某条消息</summary>
             <div class="pair"><label class="field">引用发言人<input maxlength="20" id="quotedBy" placeholder="群友"></label><label class="field">被引用内容<input maxlength="300" id="quotedText" placeholder="输入被引用的原话"></label></div>
           </details>
-          <div class="flex"><input class="grow" id="message" aria-label="试聊消息" placeholder="输入消息，按 Enter 发送" maxlength="500" required><button class="primary" id="send"><svg class="i"><use href="#sendIcon"/></svg>发送</button></div>
-          <div class="actions"><label class="check"><input type="checkbox" id="direct" checked>模拟被 @</label><label class="check"><input type="checkbox" id="useModel" checked>调用大模型</label><label class="check"><input type="checkbox" id="recordTrace" checked>保存试聊记录</label></div>
-          <small id="chatHint"></small>
+          <div class="flex"><input class="grow" id="message" aria-label="试聊消息" placeholder="输入消息，按 Enter 发送" maxlength="500" required><button class="primary" id="send" aria-describedby="chatHint"><svg class="i"><use href="#sendIcon"/></svg>发送</button></div>
+          <div class="actions">
+            <label class="check"><input type="checkbox" id="direct" checked>模拟被 @</label>
+            <label class="check"><input type="checkbox" id="useModel" aria-describedby="chatHint" checked>调用大模型</label>
+            <label class="check" hidden><input type="checkbox" id="simAllowTools" aria-describedby="chatHint">本轮允许调用工具</label>
+            <label class="check"><input type="checkbox" id="recordTrace" checked>保存试聊记录</label>
+          </div>
+          <small id="chatHint" role="status"></small>
         </form>
       </section>
     </div>
@@ -605,7 +637,7 @@
             <label class="field">推理强度<select id="dt-gate-e" aria-label="全局判断是否回复的推理强度"></select></label>
           </div>
           <div>
-            <div class="actions"><svg class="i"><use href="#talk"/></svg><strong>选择回复</strong><small>从语料中挑选原话</small></div>
+            <div class="actions"><svg class="i"><use href="#talk"/></svg><strong>选择回复</strong><small>挑选原话或由 AI 生成回复</small></div>
             <label class="field">模型<select id="dt-reply-m" aria-label="全局选择回复的模型"></select></label>
             <label class="field">推理强度<select id="dt-reply-e" aria-label="全局选择回复的推理强度"></select></label>
           </div>
@@ -686,6 +718,13 @@
 <dialog id="create" aria-labelledby="createTitle">
   <form id="newForm" class="stack" autocomplete="off">
     <div class="row"><h2 id="createTitle">新建角色</h2><button type="button" class="bare" id="cancelNew" aria-label="关闭新建角色"><svg class="i"><use href="#x"/></svg></button></div>
+    <fieldset class="new-mode">
+      <legend>回复模式</legend>
+      <div class="pair">
+        <label><input type="radio" name="reply_mode" value="corpus" checked><span>炼化原话<small>从历史语料挑原句</small></span></label>
+        <label><input type="radio" name="reply_mode" value="ai"><span>AI 直回<small>Harness / 模型按人格自由回复</small></span></label>
+      </div>
+    </fieldset>
     <div id="newFields" class="stack"></div>
     <small>创建后默认开启全局保险，白名单为空。</small>
     <p class="notice" id="newMsg" role="alert"></p>

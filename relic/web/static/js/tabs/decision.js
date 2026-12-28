@@ -1,6 +1,7 @@
 import { button, format, icon, node, timeShort } from "../dom.js";
 import { batchInfo } from "../graph.js";
 import { decisionNodes } from "../decision-nodes.js";
+import { isDirectAI } from "../policy.js";
 import { messageImages } from "./messageMedia.js";
 
 function arrow(path) {
@@ -97,11 +98,12 @@ function evidence(pane, step, options) {
   if (step.id === "context") pane.append(origin(session, trace));
   if (step.replies?.length) {
     const heading = section(step.preview ? "试跑预览" : "实际回复", step.replies.length + " 条");
-    const corpus = button("查看语料", () => {
-      document.querySelector('[data-tab="memory"]').click();
-      document.getElementById("corpusCard")?.scrollIntoView({ block: "center" });
-    }, "bare dg-corpus");
-    heading.append(corpus);
+    if (!isDirectAI(trace) && session.saved?.reply_mode !== "ai") {
+      heading.append(button("查看语料", () => {
+        document.querySelector('[data-tab="memory"]').click();
+        document.getElementById("corpusCard")?.scrollIntoView({ block: "center" });
+      }, "bare dg-corpus"));
+    }
     pane.append(heading);
     for (const { text, id, receipt } of step.replies) {
       const card = node("div", null, "dg-reply");

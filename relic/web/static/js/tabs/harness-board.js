@@ -26,7 +26,7 @@ export function confirmSwitch(s, from, to, rooms, { global = false, reset = fals
   names.append(node("strong", nameOf(state, from)), " → ", node("mark", nameOf(preview, to)));
   content.append(scope, names);
   const target = defaults(preview, to);
-  for (const [key, title] of Object.entries(purposes)) {
+  for (const [key, title] of Object.entries(purposes(global ? null : rooms[0]))) {
     const row = node("div", null, "hb-target-model");
     row.append(node("span", title), node("code", modelName(preview, to, target[key])));
     content.append(row);
@@ -54,7 +54,7 @@ function roomEffort(s, room, change, backend, values, key, name) {
   const saved = room.override[prop] || "";
   const inherited = !custom || custom === values[key] ? values[key + "_effort"] : "";
   const select = node("select");
-  const title = purposes[key] + "推理强度";
+  const title = purposes(room)[key] + "推理强度";
   select.setAttribute("aria-label", name + " · " + title);
   const text = node("strong", "加载中", "rd-type");
   const field = choice(node("span", "强度", "rd-label"), text, select, "rd-choice rd-effort");
@@ -99,7 +99,10 @@ function roomCard(s, room, change) {
   const identity = node("div", null, "rg-name");
   const group = node("strong", groupName(room));
   group.title = groupName(room) + " · " + room.chat_key;
-  identity.append(group, node("small", botName(room)));
+  const owner = node("small");
+  owner.append(node("span", botName(room)));
+  if (room.reply_mode === "ai") owner.append(node("span", "AI 直回", "rg-ai"));
+  identity.append(group, owner);
   const status = node("span"), activity = node("div");
   header.append(face, identity, status);
   const provider = node("div", null, "rd-provider");
@@ -119,7 +122,7 @@ function roomCard(s, room, change) {
   article.append(header, provider);
   const values = defaults(state, backend);
   const models = catalog(state, backend).models || [];
-  for (const [key, title] of Object.entries(purposes)) {
+  for (const [key, title] of Object.entries(purposes(room))) {
     const prop = roomKeys[key], custom = room.override[prop];
     const select = node("select");
     select.setAttribute("aria-label", name + " · " + title + "模型");
@@ -158,10 +161,11 @@ function activityOf(state, room) {
   const process = processOf(state, backend);
   const session = state.runtime.active_sessions.find(w => w.bot_id === room.bot_id && w.chat_key === room.chat_key && "acp:" + w.harness_id === backend);
   if (process?.status === "degraded") return ["error", process.last_error || "连接异常"];
-  if (session && Object.hasOwn(actions, session.state)) return ["live", session.detail || actions[session.state]];
+  const tools = room.reply_mode === "ai" && session?.allow_tools === true ? " · 允许调用工具" : "";
+  if (session && Object.hasOwn(actions, session.state)) return ["live", (session.detail || actions[session.state]) + tools];
   if (session?.last_used) {
     const minutes = Math.floor(Math.max(0, Date.now() / 1000 - session.last_used) / 60);
-    return ["idle", (minutes ? minutes + " 分钟前" : "刚刚") + " · 已用 " + session.turns + " 轮"];
+    return ["idle", (minutes ? minutes + " 分钟前" : "刚刚") + " · 已用 " + session.turns + " 轮" + tools];
   }
   if (backend.startsWith("acp:") && !process) return ["error", "此实例已停用或不存在"];
   return ["idle", process?.status === "offline" ? "待启动" : process?.status === "starting" ? "正在连接" : "等待请求"];

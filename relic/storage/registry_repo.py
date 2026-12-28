@@ -480,7 +480,13 @@ class RegistryRepo:
                     next_cfg_rev,
                 ),
             )
-        self.panel(bot_id)
+        try:
+            self.panel(bot_id)
+        except Exception:
+            if existing is None:
+                # Roll back the newly inserted bots row while preserving permanent bindings.
+                self.delete_bot(bot_id)
+            raise
         return bot_id
 
     def bind_identity(self, bot_id: str, self_id: str) -> tuple[bool, str]:
@@ -523,6 +529,13 @@ class RegistryRepo:
                 "SELECT self_id FROM bot_accounts WHERE bot_id=?", (bot_id,)
             ).fetchone()
         return str(row["self_id"]) if row else ""
+
+    def get_bound_platform(self, bot_id: str) -> str:
+        with self.db() as db:
+            row = db.execute(
+                "SELECT platform FROM bot_platforms WHERE bot_id=?", (bot_id.strip().lower(),)
+            ).fetchone()
+        return str(row["platform"]) if row else ""
 
     def delete_bot(self, bot_id: str) -> bool:
         with self.db() as db:

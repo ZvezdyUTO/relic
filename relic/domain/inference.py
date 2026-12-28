@@ -31,6 +31,8 @@ class InferenceRequest:
     max_tokens: int = 2048
     timeout: float = 120.0
     allow_tools: bool = False
+    workspace_dir: str = ""
+    image_cue: str = ""
 
 
 def compute_system_digest(system_instruction: str, corpus_block: str) -> str:
@@ -50,7 +52,11 @@ def render_user_text(
         heading = "【新增要避开的话（请勿选用）】" if followup else "【本次要避开的话（请勿选用）】"
         sections.append(heading + "\n" + "\n".join(lines))
     if req.conversation_block:
-        cue = " 【附带了本轮图片，请结合画面内容挑原话接话】" if req.images else ""
+        cue = (
+            req.image_cue or " 【附带了本轮图片，请结合画面内容挑原话接话】"
+            if req.images
+            else ""
+        )
         sections.append("【当前对话】\n" + req.conversation_block + cue)
     return "\n\n".join(filter(None, sections))
 

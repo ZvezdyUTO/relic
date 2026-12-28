@@ -23,6 +23,22 @@ def _str_field(body: dict[str, Any], key: str) -> str:
     return val.strip()
 
 
+async def _await_uninterruptible(task: asyncio.Task[Any]) -> Any:
+    """Wait for a critical lock-held task to finish even under repeated outer cancellations."""
+    cancelled = False
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            if task.cancelled():
+                raise
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
+
+
 def build_bots_router(ctx: WebContext) -> APIRouter:
     router = APIRouter()
 
@@ -38,8 +54,12 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
             webui_url = _str_field(body, "webui_url")
             self_id = _str_field(body, "self_id")
             owner_raw = _str_field(body, "owner")
+            reply_mode = _str_field(body, "reply_mode") or DEFAULT_REPLY_MODE
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+
+        if reply_mode not in REPLY_MODES:
+            return JSONResponse({"error": "回复模式须为 corpus 或 ai"}, status_code=400)
 
         platform_config = body.get("platform_config")
         if platform_config is not None and not isinstance(platform_config, dict):
@@ -65,9 +85,8 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
         bot_id_norm = bot_id.strip().lower()
         async with ctx.manager.lock_for(bot_id_norm):
             existed_before = ctx.reg.get(bot_id_norm) is not None
-            try:
-                bot_id_saved = await asyncio.to_thread(
-                    ctx.reg.register,
+            def _register_and_init() -> str:
+                saved_id = ctx.reg.register(
                     bot_id_norm,
                     name or bot_id_norm,
                     ws_url,
@@ -83,8 +102,36 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
                     clear_access_token=clear_access_token,
                     clear_webui_token=clear_webui_token,
                 )
+                if not existed_before:
+                    try:
+                        panel = ctx.manager.get_panel_cached(saved_id)
+                        rev, state = panel.state()
+                        # Always stamp the chosen mode and reset sensitive live/tool/chat authorizations
+                        # atomically within the same worker call so request cancellation cannot skip reset.
+                        state["reply_mode"] = reply_mode
+                        state["allow_harness_tools"] = False
+                        state["harness_workspace"] = ""
+                        state["live_reply"] = False
+                        state["dry_run_in_observe"] = False
+                        state["enabled_groups"] = []
+                        state["private_chat"] = {"enabled": False, "whitelist": []}
+                        panel.save(rev, state)
+                    except Exception:
+                        ctx.reg.delete_bot(saved_id)
+                        ctx.manager._panels.pop(saved_id, None)
+                        raise
+                return saved_id
+
+            reg_task = asyncio.create_task(asyncio.to_thread(_register_and_init))
+            try:
+                bot_id_saved = await _await_uninterruptible(reg_task)
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
+            except Exception as exc:
+                return JSONResponse(
+                    {"error": f"角色初始模式写入失败：{type(exc).__name__}"},
+                    status_code=500,
+                )
             try:
                 await ctx.manager._start_bot_unlocked(bot_id_saved)
             except Exception as exc:
@@ -178,8 +225,31 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
                 raise HTTPException(status_code=404, detail="角色不存在")
             epoch = ctx.manager.epoch_for(bid)
             store = ctx.get_panel(bid)
+            _, prev_state = await asyncio.to_thread(store.state)
+            raw_state = body.get("state")
+            prev_tools = prev_state.get("reply_mode") == "ai" and bool(prev_state.get("allow_harness_tools"))
+            store_path = str(store.folder / "acp_sessions.json")
+
+            async def _save_and_revoke() -> int:
+                saved_rev = await asyncio.to_thread(store.save, body.get("rev"), raw_state)
+                # validate_settings updates raw_state in-place; revoke inside the same uninterruptible task
+                # so repeated client cancellations cannot release the bot lock before revocation finishes.
+                next_state = raw_state if isinstance(raw_state, dict) else {}
+                next_tools = next_state.get("reply_mode") == "ai" and bool(next_state.get("allow_harness_tools"))
+                prev_ws = str(prev_state.get("harness_workspace") or "")
+                next_ws = str(next_state.get("harness_workspace") or "")
+                scope_narrowed = (
+                    (bool(prev_state.get("live_reply")) and not bool(next_state.get("live_reply")))
+                    or bool(set(prev_state.get("enabled_groups") or ()) - set(next_state.get("enabled_groups") or ()))
+                    or prev_state.get("private_chat") != next_state.get("private_chat")
+                )
+                if prev_tools and (not next_tools or prev_ws != next_ws or scope_narrowed):
+                    await ctx.manager.acp_pool.revoke_bot_tools(bid, store_path=store_path)
+                return saved_rev
+
+            op_task = asyncio.create_task(_save_and_revoke())
             try:
-                rev = await asyncio.to_thread(store.save, body.get("rev"), body.get("state"))
+                rev = await _await_uninterruptible(op_task)
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
             except RuntimeError as exc:
@@ -203,13 +273,15 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
                 )
                 pc = st.get("private_chat") if isinstance(st.get("private_chat"), dict) else {}
                 priv_lbl = " · 私聊已开" if pc.get("enabled") else ""
+                reply_mode_lbl = " · AI 直回" if st.get("reply_mode") == "ai" else ""
                 await asyncio.to_thread(
                     obs.log_event,
                     EventLogEntry(
                         kind="config",
-                        summary=f"保存角色规则（{mode_lbl} · 白名单 {len(st.get('enabled_groups') or [])} 个群{priv_lbl}）",
+                        summary=f"保存角色规则（{mode_lbl}{reply_mode_lbl} · 白名单 {len(st.get('enabled_groups') or [])} 个群{priv_lbl}）",
                         detail={
                             "rev": rev,
+                            "reply_mode": str(st.get("reply_mode") or DEFAULT_REPLY_MODE),
                             "live_reply": bool(st.get("live_reply")),
                             "private_chat_enabled": bool(pc.get("enabled")),
                         },

@@ -98,6 +98,7 @@ aside { position:fixed; inset:0 auto 0 0; width:var(--rail); background:var(--si
 .role { position:relative; text-align:left; width:100%; justify-content:flex-start; }
 .role strong { display:block; font-size:15px; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
 .role small { margin-top:4px; line-height:1.45; font-size:12px; }
+#roles .role small:last-child { white-space:normal; text-wrap:balance; }
 .avatar { display:grid; place-items:center; background:var(--ink); color:var(--bg); font-weight:630; font-size:16px; border-radius:50%; width:36px; height:36px; flex:none; }
 .role-avatar {
   --ring:103 181 255;
@@ -117,6 +118,10 @@ main { margin-left:var(--rail); }
 header { position:sticky; top:0; z-index:3; background:var(--bg); }
 #roleTitle { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #identity { margin-top:4px; }
+#identity .identity-mode {
+  flex:none; padding:1px 6px; border-radius:3px; background:var(--teal);
+  color:var(--mint); font-size:12px; font-weight:650;
+}
 #replySafety { padding:7px 11px; gap:8px; background:var(--well); }
 #replySafety .i,#safetyLabel { color:var(--muted); }
 #safetyLabel { font-size:12px; font-weight:450; }
@@ -323,6 +328,16 @@ details.event-row > summary:hover, .outgoing[open] > summary { background:var(--
 #savebar .actions { flex:none; }
 #toast { position:fixed; z-index:8; left:50%; transform:translateX(-50%); bottom:96px; padding:11px 16px; width:max-content; max-width:92%; }
 dialog { padding:24px; width:min(650px,100% - 26px); color:inherit; background:var(--card); border:var(--keyline); border-radius:0; max-height:90dvh; }
+.new-mode legend { padding:0; margin-bottom:6px; font-size:13px; font-weight:550; }
+.new-mode .pair { gap:8px; align-items:stretch; }
+.new-mode label {
+  display:flex; gap:10px; align-items:center; padding:10px 12px; cursor:pointer;
+  background:var(--well); border:1px solid var(--line); border-radius:3px; font-weight:650;
+}
+.new-mode label:has(:checked) { border-color:var(--mint); background:var(--teal); }
+.new-mode label:has(:focus-visible) { outline:2px solid var(--mint); outline-offset:2px; }
+.new-mode input[type=radio] { flex:none; width:16px; height:16px; padding:0; cursor:pointer; }
+.new-mode small { font-size:12px; }
 #auth { max-width:400px; }
 @media(max-width:1160px) {
   :root { --rail:222px; }

@@ -642,8 +642,12 @@ def provision_bot(
         bot_name
         or _env("RELIC_NAPCAT_BOT_NAME", "TUNER_NAPCAT_BOT_NAME", "Relic 角色")
     ).strip()
-    existed_before = (data_dir / clean_id / "panel.db").exists()
+    panel_existed_before = (data_dir / clean_id / "panel.db").exists()
     reg = RegistryRepo(data_dir)
+    registered_before = reg.get(clean_id) is not None
+    was_deleted_before = (not registered_before) and bool(
+        reg.get_bound_platform(clean_id) or reg.get_bound_account(clean_id)
+    )
     reg.register(
         clean_id,
         resolved_name,
@@ -655,22 +659,57 @@ def provision_bot(
         webui_token=conn_info["webui_token"],
     )
 
-    store = CharacterPanel(data_dir / clean_id, platform="onebot_v11")
-    corpus_mounted = False
-    mount_status = "not_requested"
-    if mount_offline_corpus:
-        src = Path(mount_offline_corpus)
-        if src.is_file():
-            corpus_mounted = copy_corpus_tables_only(src, store)
-            mount_status = "mounted" if corpus_mounted else "skipped_non_empty_destination"
-        else:
-            mount_status = "source_not_found"
-
-    rev, state = store.state()
-    if default_live_reply is not None and not existed_before:
-        if state.get("live_reply") != bool(default_live_reply):
-            state["live_reply"] = bool(default_live_reply)
+    try:
+        store = CharacterPanel(data_dir / clean_id, platform="onebot_v11")
+        rev, state = store.state()
+        changed = False
+        if not registered_before:
+            # Reset sensitive permissions BEFORE optional corpus mounting so a mount failure
+            # can never leave behind a registered role inheriting historical authorizations.
+            if state.get("allow_harness_tools"):
+                state["allow_harness_tools"] = False
+                changed = True
+            if state.get("harness_workspace"):
+                state["harness_workspace"] = ""
+                changed = True
+            if was_deleted_before:
+                if state.get("reply_mode") != "corpus":
+                    state["reply_mode"] = "corpus"
+                    changed = True
+                target_live = bool(default_live_reply) if default_live_reply is not None else False
+                if state.get("live_reply") != target_live:
+                    state["live_reply"] = target_live
+                    changed = True
+                if state.get("dry_run_in_observe"):
+                    state["dry_run_in_observe"] = False
+                    changed = True
+                if state.get("enabled_groups"):
+                    state["enabled_groups"] = []
+                    changed = True
+                pc = state.get("private_chat")
+                if isinstance(pc, dict) and (pc.get("enabled") or pc.get("whitelist")):
+                    state["private_chat"] = {"enabled": False, "whitelist": []}
+                    changed = True
+            elif default_live_reply is not None and not panel_existed_before:
+                if state.get("live_reply") != bool(default_live_reply):
+                    state["live_reply"] = bool(default_live_reply)
+                    changed = True
+        if changed:
             store.save(rev, state)
+
+        corpus_mounted = False
+        mount_status = "not_requested"
+        if mount_offline_corpus:
+            src = Path(mount_offline_corpus)
+            if src.is_file():
+                corpus_mounted = copy_corpus_tables_only(src, store)
+                mount_status = "mounted" if corpus_mounted else "skipped_non_empty_destination"
+            else:
+                mount_status = "source_not_found"
+    except Exception:
+        if not registered_before:
+            reg.delete_bot(clean_id)
+        raise
 
     corpus_info = store.list_batches()
     return {

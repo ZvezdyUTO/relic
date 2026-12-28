@@ -454,8 +454,8 @@ class FullCorpusSelector:
                 active_corpus = corpus
             shrunk_on_ctx_err = False
 
-            # Sandbox runs must never reuse a live chat's history.
-            persistent = panel is not None and ctx.chat_key not in ("", "sandbox", "sim")
+            # Sandbox and observe dry-run turns must never reuse or mutate a live chat's ACP session.
+            persistent = panel is not None and not ctx.dry_run and not ctx.sandbox and bool(ctx.chat_key)
             session_key = f"{ctx.bot_id or ctx.bot_name}:{ctx.chat_key}" if persistent else ""
             panel_path = getattr(panel, "path", None)
             store_path = ""

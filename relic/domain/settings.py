@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import os
 import re
 from contextlib import suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from relic.domain.harness import valid_backend
 from relic.domain.models import TEXT_AVOID_RECENT_COUNT, TEXT_AVOID_SECONDS
 
 SETTINGS_SCHEMA_VERSION = 2
+REPLY_MODES = ("corpus", "ai")
+DEFAULT_REPLY_MODE = "corpus"
+PERSONA_MAX_LENGTH = 4000
+HARNESS_WORKSPACE_MAX_LENGTH = 512
 MAX_STICKERS = 800
 MAX_BUBBLE_DELAY_SECONDS = 60.0
 MAX_PROACTIVE_INTERVAL_SECONDS = 604800
@@ -116,6 +122,9 @@ def default_bot_peers_dict() -> dict[str, Any]:
 def default_settings_dict() -> dict[str, Any]:
     return {
         "schema_version": SETTINGS_SCHEMA_VERSION,
+        "reply_mode": DEFAULT_REPLY_MODE,
+        "allow_harness_tools": False,
+        "harness_workspace": "",
         "live_reply": False,
         "dry_run_in_observe": False,
         "enabled_groups": [],
@@ -130,6 +139,27 @@ def default_settings_dict() -> dict[str, Any]:
         "reply_policy": default_reply_policy_dict(),
         "group_policies": {},
     }
+
+
+def _validate_workspace_path(val: Any, *, strict: bool = True) -> str:
+    if val is None:
+        return ""
+    if not isinstance(val, str):
+        if strict:
+            raise ValueError("工作目录必须是文本路径")
+        return ""
+    s = val.strip()
+    if not s:
+        return ""
+    if len(s) > HARNESS_WORKSPACE_MAX_LENGTH or not s.isprintable():
+        if strict:
+            raise ValueError(f"工作目录路径不能超过 {HARNESS_WORKSPACE_MAX_LENGTH} 字符且不得包含控制字符")
+        return ""
+    if not os.path.isabs(s) or any(part == ".." for part in Path(s).parts):
+        if strict:
+            raise ValueError("工作目录必须是绝对路径，且不能包含 .. 上级目录跳转")
+        return ""
+    return s
 
 
 def _require(ok: bool, msg: str = "设置格式有误，请刷新后重试") -> None:
@@ -489,6 +519,9 @@ def validate_settings(
     _require(type(data) is dict)
     allowed_keys = {
         "schema_version",
+        "reply_mode",
+        "allow_harness_tools",
+        "harness_workspace",
         "live_reply",
         "dry_run_in_observe",
         "enabled_groups",
@@ -504,6 +537,14 @@ def validate_settings(
         "group_policies",
     }
     _require(set(data.keys()).issubset(allowed_keys))
+
+    reply_mode = data.get("reply_mode", DEFAULT_REPLY_MODE)
+    _require(isinstance(reply_mode, str) and reply_mode in REPLY_MODES, "回复模式须为 corpus 或 ai")
+
+    allow_harness_tools = data.get("allow_harness_tools", False)
+    _require(type(allow_harness_tools) is bool, "Harness 工具权限开关须为布尔值")
+
+    harness_workspace = _validate_workspace_path(data.get("harness_workspace", ""), strict=True)
 
     live_reply = data.get("live_reply", False)
     _require(type(live_reply) is bool)
@@ -544,7 +585,10 @@ def validate_settings(
         cleaned_stickers.append({"id": key, "text": text, "on": row["on"]})
 
     persona = data.get("persona", "")
-    _require(isinstance(persona, str) and len(persona) <= 600)
+    _require(
+        isinstance(persona, str) and len(persona) <= PERSONA_MAX_LENGTH,
+        f"人设长度不能超过 {PERSONA_MAX_LENGTH} 字",
+    )
 
     quiet = data.get("quiet_hours", [9, 23])
     _require(
@@ -618,6 +662,9 @@ def validate_settings(
 
     out = {
         "schema_version": SETTINGS_SCHEMA_VERSION,
+        "reply_mode": reply_mode,
+        "allow_harness_tools": allow_harness_tools,
+        "harness_workspace": harness_workspace,
         "live_reply": live_reply,
         "dry_run_in_observe": dry_run_in_observe,
         "enabled_groups": cleaned_groups,
@@ -664,6 +711,21 @@ def normalize_settings(
                 f"Settings schema_version {sv} is newer than supported {SETTINGS_SCHEMA_VERSION}"
             )
 
+    raw_mode = raw_data.get("reply_mode")
+    if raw_mode is not None:
+        if isinstance(raw_mode, str) and raw_mode in REPLY_MODES:
+            base["reply_mode"] = raw_mode
+        elif strict:
+            raise ValueError(f"Invalid reply_mode: {raw_mode!r}")
+    base["allow_harness_tools"] = _strict_bool(
+        raw_data.get("allow_harness_tools"),
+        default=False,
+        strict=strict,
+        field_name="allow_harness_tools",
+    )
+    base["harness_workspace"] = _validate_workspace_path(
+        raw_data.get("harness_workspace", ""), strict=strict
+    )
     base["live_reply"] = _strict_bool(
         raw_data.get("live_reply"), default=False, strict=strict, field_name="live_reply"
     )
@@ -695,7 +757,7 @@ def normalize_settings(
         and isinstance(raw_data["bank"][1], list)
     ):
         base["stickers"] = raw_data["bank"][1]
-    base["persona"] = str(raw_data.get("persona") or "").strip()[:600]
+    base["persona"] = str(raw_data.get("persona") or "").strip()[:PERSONA_MAX_LENGTH]
     qh = raw_data.get("quiet_hours")
     if (
         isinstance(qh, list)
@@ -763,6 +825,9 @@ class BotSettings:
     live_reply: bool
     dry_run_in_observe: bool
     stickers_enabled: bool
+    reply_mode: str = DEFAULT_REPLY_MODE
+    allow_harness_tools: bool = False
+    harness_workspace: str = ""
     labels: dict[str, str] = field(default_factory=dict)
     keys: dict[str, str] = field(default_factory=dict)
     persona: str = ""
@@ -787,6 +852,9 @@ class BotSettings:
             "live_reply": self.live_reply,
             "dry_run_in_observe": self.dry_run_in_observe,
             "stickers_enabled": self.stickers_enabled,
+            "reply_mode": self.reply_mode,
+            "allow_harness_tools": self.allow_harness_tools,
+            "harness_workspace": self.harness_workspace,
             "labels": dict(self.labels),
             "keys": dict(self.keys),
             "persona": self.persona,

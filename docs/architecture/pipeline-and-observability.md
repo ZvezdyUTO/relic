@@ -2,7 +2,7 @@
 
 决策管线（`relic/pipeline/`）将离线语料整理为去重短编号原话库，在线按「全量语料装配与按群避重 → 全量挑梗与双重核对 → 6:3:1 加权抽签与六级降级」产出纯原话回复；可观测性层（`relic/observability/` 与 `relic/storage/observability_repo.py`）记录全链路事件与回放图。
 
-入口：`relic/pipeline/decision/coordinator.py`、`relic/pipeline/decision/catalog.py`、`relic/pipeline/decision/prompting.py`、`relic/pipeline/decision/verifier.py`、`relic/pipeline/decision/sampler.py`、`relic/pipeline/decision/selector.py`、`relic/pipeline/retrieval/service.py`、`relic/pipeline/ingestion/`、`relic/observability/bus.py`、`relic/observability/tracer.py`。
+入口：`relic/pipeline/decision/coordinator.py`、`relic/pipeline/decision/catalog.py`、`relic/pipeline/decision/prompting.py`、`relic/pipeline/decision/verifier.py`、`relic/pipeline/decision/sampler.py`、`relic/pipeline/decision/selector.py`、`relic/pipeline/decision/direct_ai.py`、`relic/pipeline/retrieval/service.py`、`relic/pipeline/ingestion/`、`relic/observability/bus.py`、`relic/observability/tracer.py`。
 
 ## 离线语料与人物记忆
 
@@ -26,7 +26,8 @@
    - 当主路由目标声明原生图片能力（如 ACP `promptCapabilities.image`）且未单独配置 `vision` 槽位时，本轮图片直接作为标准多模态 `image` block 随当轮请求送入模型；否则回退到独立 `vision` 槽位生成简短文字描述。
    - 可用 `RELIC_DEEPSEEK_THINKING_BOTS` 指定以逗号分隔的角色 ID。仅这些角色走官方 `api.deepseek.com` 的 `deepseek-chat` 全库选句时启用推理，输出预算至少 8192 token。留空沿用服务商默认值。ACP 模型、其他服务商及降级顺序不受影响。
    - 模型无可用候选（超时、接口报错、返回为空、试图调用工具、零有效核对行或额度耗尽）时，依次尝试：① 常规请求（`primary`，若该群配置了分群模型/Harness 覆盖则优先尝试覆盖目标）→ ② 快速请求（`fast`）→ ③ 可选备用模型（`backup`）→ ④ 可选 Relay 兼容接口（`relay`）→ ⑤ 本地字词匹配（`local_match`）→ ⑥ 随机原句（`random_original`，仅 `direct`）。
-   - 多实例 ACP Harness 池（`relic/providers/acp_pool.py`）与 `QuotaCircuitBreaker`（`relic/providers/quota.py`）在 `BotManager` 层跨角色共享；ACP 子进程固定运行在隔离临时空目录，通过握手自动发现能力与 `configOptions` 目录，收到 `session/request_permission` 或未授权 `tool_call` 时直接回绝并触发 `session/cancel` 优雅中断当前轮而不销毁连接。
+   - 多实例 ACP Harness 池（`relic/providers/acp_pool.py`）与 `QuotaCircuitBreaker`（`relic/providers/quota.py`）在 `BotManager` 层跨角色共享；默认禁止工具调用，ACP 子进程在隔离临时空目录运行，收到 `session/request_permission` 或未授权 `tool_call` 时直接回绝并触发 `session/cancel` 优雅中断当前轮而不销毁连接。仅在 `ai` 模式角色显式开启 `allow_harness_tools` 且当轮未取消/未撤权时，协议层按单次 `allow_once` 审批并在每会话独立临时目录或已配置绝对工作目录执行（取消、超时、保存撤权或切换模式立即使授权失效并回收工具会话）。
+   - **AI 直回模式（`reply_mode="ai"`，`DirectAISelector`）**：跳过语料装载、文本避重与本地兜底（模型不可用时直接静默 `via="unavailable"`），直接将人格设定、长期记忆、可选表情包白名单与近期对话送入同一推理路由（复用主动插话门控、原生传图、持久会话、上下文超长缩容与额度熔断）。解析阶段在代码块外剥离成对 `<think>`/`<reasoning>` 并在发现未闭合标签时安全拦截，按气泡上限拆分连发（不拆碎代码块，不改变表情顺序）。一旦本轮观测到工具调用后发生中断或失败，禁止自动向下一路由层重放以防重复副作用；自定义 `ReplySelector` 插件不得伪造内置 `ai_direct` 来源绕过原话复核。
    - 识别到 429 或额度耗尽错误时，`QuotaCircuitBreaker` 对对应额度池熔断（按恢复提示跳过，最长 30 分钟；配置变更或控制台手动重置后立即解除）。
    - `direct` 轮次在语料非空时由六级降级兜底保证产出合法原话；`proactive` 轮次允许模型显式输出沉默，且模型全线异常时降级为静默（`via="unavailable"`）而不强行发送低置信本地匹配。
 4. **可插拔本地/混合召回与 PostReranker 安全护栏（`RetrievalPipeline`）**：
@@ -42,6 +43,6 @@
 - **SSE 实时总线**：`BotLiveBus`（`relic/observability/bus.py`）支持从工作线程通过 `call_soon_threadsafe` 投递事件，订阅队列满时丢弃最旧事件（有损实时流，不可替代持久化查询）。`pending_rooms` 通过递增 `seq` 防止旧任务清理误删新任务的待发状态。
 - **打包判断**。定时包按积攒的普通消息计数，通过前置检查的群聊直连额外计入触发消息。被拒绝的直连保留原待判断队列。已取出的定时包被前置策略拦截时仍记录条数和原因，不推进水位。
 - **上下文计数**。`context_count` 是本轮近期对话窗口的行数，`context_batch_count` 按消息 ID 统计其中来自本包的条数，不含独立补查的引用窗口，也不表示模型已收到请求。若旧消息 ID 已从有界缓存淘汰且无法准确区分来源，后者返回 `null`。预览仅保留最后 20 条消息和对应的 `message_ids`，每条正文最多 100 字，总数不受预览截断影响。
-- **观察模式试跑隔离**。`live_reply=False` 时默认零模型消耗。开启 `dry_run_in_observe=True` 后执行完整选句并记录 `mode="observe_dry_run"` 的 Trace，保留入站历史与符合条件的自动语料采集。试跑绝不外发消息、不写入 `rate_events`（包括提及和水位）或 `corpus_usage`，不标记触发消息已回复。
+- **观察模式试跑隔离**。`live_reply=False` 时默认零模型消耗。开启 `dry_run_in_observe=True` 后执行完整推理并记录 `mode="observe_dry_run"` 的 Trace，保留入站历史与符合条件的自动语料采集（仅 `corpus` 模式）。试跑强制关闭 Harness 工具权限、清空工作目录并采用单次隔离会话，绝不外发消息、不写入 `rate_events`（包括提及和水位）或 `corpus_usage`，不标记触发消息已回复。
 
 - **非白名单群隐私边界**：未开启白名单的群聊在进入记录前即被拦截，不产生 `messages`、`event_logs`、`decision_traces` 或 SSE 广播。

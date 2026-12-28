@@ -1,6 +1,6 @@
 import { date, format, timeShort } from "./dom.js";
 import { batchInfo, describe } from "./graph.js";
-import { reasonLabel, selectionFailure, selectionInfo } from "./policy.js";
+import { isDirectAI, reasonLabel, selectionFailure, selectionInfo } from "./policy.js";
 
 const has = obj => !!obj && Object.keys(obj).length > 0;
 const join = (...parts) => parts.filter(v => v || v === 0).join(" · ");
@@ -97,6 +97,7 @@ function catalogNode(trace, stage, { points, span }) {
 }
 
 function selectionNodes(trace, stage, { points, span }) {
+  const ai = isDirectAI(trace);
   const sel = stage?.data || {}, ver = sel.verification || {}, avoid = sel.avoidance || {};
   const info = selectionInfo(trace);
   const attempts = Array.isArray(sel.attempts) ? sel.attempts.filter(Boolean) : [];
@@ -118,8 +119,15 @@ function selectionNodes(trace, stage, { points, span }) {
     });
   }
   const request = points.select?.findLast(p => p.event === "request");
-  const modelRan = models.length || request || (!local && sel.tier !== "proactive_gate" && !points.gate && (stage || points.select));
-  if (modelRan) {
+  const modelRan = models.length || request || (!local && sel.tier !== "proactive_gate" && !points.gate && (has(sel) || points.select));
+  if (ai && modelRan) {
+    nodes.push({
+      id: "select", title: stage.title, icon: "chip", badge: duration(gate ? last?.elapsed_ms : sel.elapsed_ms),
+      summary: stage.subtitle || (trace.outcome === "working" ? "生成中" : "未记录生成详情"), error: stage.error, data: sel,
+      sections: [section("生成详情", fields), section("尝试与诊断", stage.diagnostics)],
+      points: [...points.select || [], ...points.verifying || []],
+    });
+  } else if (modelRan) {
     const model = last?.model || request?.model || sel.model || trace.model;
     const tier = reasonLabel(last?.tier || request?.tier || (local ? null : sel.tier));
     const state = ver.explicit_silent ? "选择静默" : ver.candidate_count != null ? "候选 " + ver.candidate_count : reasonLabel(last?.status);
@@ -136,6 +144,10 @@ function selectionNodes(trace, stage, { points, span }) {
     });
   } else if (nodes.length && points.select) {
     nodes[0].points = [...points.select, ...points.gate || []];
+  }
+  if (ai) {
+    if (nodes.length && points.preparing) nodes[0].points = [...points.preparing, ...nodes[0].points || []];
+    return nodes;
   }
   if ((!ver.explicit_silent && (has(ver) || has(avoid) || stage?.candidates?.length)) || (!local && points.verifying)) {
     const filtered = avoid.filtered_count, surviving = avoid.surviving_ranks;
@@ -223,9 +235,12 @@ export function decisionNodes(trace) {
   const batch = has(stages.batch) ? rows.shift()[0] : null;
   const context = rows.shift()[0], policy = has(stages.policy) ? rows.shift()[0] : null;
   const layers = inputs(trace, batch, context, policy, points);
+  const ai = isDirectAI(trace);
   // describe() owns the legacy parallel routes and the two full-corpus stages.
   const full = rows.at(-1)?.[0].diagnostics;
-  if (full || !rows.length) {
+  if (ai) {
+    for (const step of selectionNodes(trace, rows[0][0], progress)) layers.push([step]);
+  } else if (full || !rows.length) {
     const catalog = rows[0]?.[0], selection = rows[1]?.[0];
     if (has(catalog?.data) || points.preparing || trace.catalog_count != null) layers.push([catalogNode(trace, catalog, progress)]);
     for (const step of selectionNodes(trace, has(selection?.data) ? selection : null, progress)) layers.push([step]);
@@ -235,8 +250,13 @@ export function decisionNodes(trace) {
   if (!live && (has(delivery.data) || (trace.outcome && !batch?.data.skipped))) layers.push([deliveryNode(trace, delivery, progress)]);
   if (live) {
     const current = trace.stage || (stages.progress || trace.progress)?.at(-1)?.stage;
-    const fallback = { preparing: ["catalog", "检查与准备", "database"], selecting: ["select", "模型选句", "chip"],
-      verifying: ["verify", "核对原话", "shield"], sending: ["delivery", "发送回复", "sendIcon"] }[current];
+    const generated = layers.at(-1)[0].id === "select";
+    const fallback = {
+      preparing: ai ? ["preparing", "准备回复", "sliders"] : ["catalog", "检查与准备", "database"],
+      selecting: ["select", ai ? "AI 生成回复" : "模型选句", "chip"],
+      verifying: ai && generated ? null : ["verify", ai ? "检查发送条件" : "核对原话", "shield"],
+      sending: ["delivery", "发送回复", "sendIcon"],
+    }[current];
     if (fallback && !layers.flat().some(n => n.id === fallback[0] || (current === "selecting" && ["local", "gate"].includes(n.id)))) {
       const [id, title, icon] = fallback;
       layers.push([{ id, title, icon, badge: "", summary: trace.detail || trace.model || "进行中", data: { stage: current }, points: points[current] }]);

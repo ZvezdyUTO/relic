@@ -96,7 +96,7 @@ function navigate(view, id = "") {
   $("launch").hidden = view !== "empty";
   $("problem").hidden = $("savebar").hidden = $("roleActions").hidden = true;
   $("roleTitle").textContent = view === "api" ? "模型与接入" : "Relic";
-  $("identity").textContent = view === "api" ? "全局设置 · 所有角色共享" : view === "empty" ? "多平台纯原话记忆体控制台" : "正在加载角色…";
+  $("identity").textContent = view === "api" ? "全局设置 · 所有角色共享" : view === "empty" ? "多平台角色控制台 · 炼化原话与 AI 直回" : "正在加载角色…";
   $("toast").textContent = "";
   window.scrollTo(0, 0);
   renderRoles();
@@ -145,7 +145,9 @@ function renderRoles() {
     if (role.title !== title) role.title = title;
     const [name, ident, stats] = role.lastElementChild.children;
     const account = platform + " " + (bot.self_id || "待绑定");
-    const counts = format(bot.enabled_group_count) + " 个会话 · " + format(bot.corpus_total) + " 条语料";
+    const mode = bot.reply_mode === "ai" ? (bot.allow_harness_tools ? "AI 直回 · Agent" : "AI 直回")
+      : format(bot.corpus_total) + " 条语料";
+    const counts = format(bot.enabled_group_count) + " 个会话 · " + mode;
     if (name.textContent !== bot.name) name.textContent = bot.name;
     if (ident.textContent !== account) ident.textContent = account;
     if (stats.textContent !== counts) stats.textContent = counts;
@@ -163,6 +165,16 @@ function header(s) {
     dot(tone(bot)),
     node("span", [roleStatus(bot), bot.self_id ? `${plat} ${bot.self_id}` : `${plat} 待识别`, s.id].join(" · "))
   );
+  if (s.saved.reply_mode === "ai") {
+    $("identity").append(node("span", s.saved.allow_harness_tools ? "AI Agent" : "AI 直回", "identity-mode"));
+  }
+}
+
+function paintModeTabs(s) {
+  const ai = s.saved.reply_mode === "ai";
+  $("memoryTabLabel").textContent = ai ? "人格与记忆" : "人物记忆";
+  s.tabs.find(b => panelId(b) === "corpus").hidden = ai;
+  if (ai && s.tab === "corpus") showTab(s, "memory");
 }
 
 function patchRole(s, patch) {
@@ -171,6 +183,7 @@ function patchRole(s, patch) {
   const item = bots.find((b) => b.bot_id === s.id);
   if (item) Object.assign(item, patch);
   header(s);
+  if ("reply_mode" in patch) paintModeTabs(s);
   renderRoles();
 }
 
@@ -206,7 +219,7 @@ async function overview(preferredId) {
         if (bindingChanged && !session.connectionDirty) session.fillConnection();
         if (cameOnline) session.invalidateRooms();
         header(session);
-        session.refreshSafety?.();
+        session.refreshSettings?.();
         if (session.tab === "rules") session.refreshRooms?.();
         if (changed) session.refreshPeerShortcut();
         paintMemoryControls(session, config);
@@ -444,6 +457,7 @@ async function refreshNap(s, action = "status", uin) {
 }
 
 function showTab(s, tab) {
+  if (tab === "corpus" && s.saved.reply_mode === "ai") tab = "memory";
   s.tab = tab;
   rememberTab(s.id, tab);
   $("policyStatus").open = false;
@@ -499,6 +513,7 @@ async function selectRole(id, force = false) {
     initChat(s);
     initPlatformBar(s);
     s.tabs = [...document.querySelectorAll("[data-tab]")];
+    paintModeTabs(s);
     for (const b of s.tabs) b.onclick = () => showTab(s, panelId(b));
     // 窄屏上把用量放进概览，切换页面时保持导航栏可用宽度不变。
     const compact = matchMedia("(max-width: 970px)");

@@ -135,10 +135,64 @@ const minute = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
 });
 
+function paintWorkspaceValidity(s) {
+  const input = $("harnessWorkspace");
+  const path = (s.state.harness_workspace || "").trim();
+  let error = "";
+  if (path && (!path.startsWith("/") || path.split("/").includes(".."))) {
+    error = "工作目录须以 / 开头，且不能包含 .. 路径段。";
+  } else if ([...path].length > 512 || /[\p{C}\p{Z}]/u.test(path.replaceAll(" ", ""))) {
+    error = "工作目录最多 512 个字符，且不能包含不可打印字符。";
+  }
+  // 后端始终校验目录。隐藏输入框时只撤销无效路径，保留可复用的有效目录。
+  if (error && (s.state.reply_mode !== "ai" || !s.state.allow_harness_tools)) {
+    input.value = s.state.harness_workspace = s.saved.harness_workspace || "";
+    error = "";
+  }
+  input.setCustomValidity(error);
+  input.setAttribute("aria-invalid", String(!!error));
+  if ($("workspaceError").textContent !== error) feedback("workspaceError", error, "err");
+  return error;
+}
+
+export function validateMemory(s) {
+  const error = paintWorkspaceValidity(s);
+  if (error) {
+    $("harnessWorkspace").scrollIntoView({ block: "nearest" });
+    throw Error(error);
+  }
+}
+
+function paintPersonaLength() {
+  $("personaLength").textContent = $("persona").value.length + " / " + $("persona").maxLength;
+}
+
+export function paintMemoryDraft(s) {
+  const ai = s.state.reply_mode === "ai";
+  $("replyAI").checked = ai;
+  $("replyCorpus").checked = !ai;
+  $("replyModeHint").textContent = ai ? "AI 结合人格设定和长期记忆生成回复，无需导入语料。" : "从已导入或收集的语料中挑选原话回复。";
+  $("personaLabel").textContent = ai ? "AI 人格设定（System Prompt）" : "补充人设";
+  $("persona").placeholder = ai ? "描写角色的身份、性格、口癖、回答风格与边界；AI 将按此人格自由回复" : "补充角色的性格、说话方式和选句偏好";
+  $("persona").value = s.state.persona;
+  paintPersonaLength();
+  $("harnessTools").hidden = !ai;
+  $("allowHarnessTools").checked = !!s.state.allow_harness_tools;
+  $("workspaceField").hidden = !ai || !s.state.allow_harness_tools;
+  $("harnessWorkspace").value = s.state.harness_workspace || "";
+  paintWorkspaceValidity(s);
+  s.refreshMemoryControls?.();
+}
+
 export function paintMemoryControls(s, config) {
   const mem = s.persona_memory;
   const hasMemory = !!mem?.summary;
   const total = s.corpus.total_pairs;
+  const ai = s.saved.reply_mode === "ai";
+  const manualOnly = ai && !total;
+  $("openBuild").hidden = manualOnly;
+  const empty = $("profile").querySelector(".empty span");
+  if (empty) empty.textContent = manualOnly ? "点击「添加记忆」，先写一段人物概述。" : "添加人物概述，或从语料中提炼。";
   $("autoLabelNotice").hidden = !(s.bot.auto_cards ?? s.enrichment?.auto_cards);
   const changed = hasMemory && mem.sample_count > 0 && mem.corpus_total !== total;
   badge("memoryBadge", "语料已变化", "warn");
@@ -150,7 +204,7 @@ export function paintMemoryControls(s, config) {
   $("openBuild").disabled = $("buildMemory").disabled = !!s.building || !!hint;
   $("openBuild").title = $("buildMemory").title = hint;
   const updated = hasMemory && mem.updated_at ? "更新于 " + minute.format(mem.updated_at * 1000) : "";
-  $("memoryMeta").textContent = [updated, hint].filter(Boolean).join(" · ");
+  $("memoryMeta").textContent = [updated, ai && "长期记忆会加入 AI 提示词", !manualOnly && hint].filter(Boolean).join(" · ");
   $("memoryMeta").title = hasMemory && mem.model ? `抽样 ${format(mem.sample_count)} / ${format(mem.corpus_total)} 条 · ${mem.model}` : "";
 }
 
@@ -274,6 +328,29 @@ function editMemory(s, key, repaint) {
 }
 
 export function initMemory(s, { getConfig, patchRole }) {
+  s.refreshMemoryControls = () => paintMemoryControls(s, getConfig());
+  for (const mode of [$("replyCorpus"), $("replyAI")]) {
+    mode.onchange = () => {
+      s.state.reply_mode = mode.value;
+      paintMemoryDraft(s);
+      s.updateDraft();
+    };
+  }
+  $("persona").oninput = () => {
+    s.state.persona = $("persona").value;
+    paintPersonaLength();
+    s.updateDraft();
+  };
+  $("allowHarnessTools").onchange = () => {
+    s.state.allow_harness_tools = $("allowHarnessTools").checked;
+    paintMemoryDraft(s);
+    s.updateDraft();
+  };
+  $("harnessWorkspace").oninput = () => {
+    s.state.harness_workspace = $("harnessWorkspace").value;
+    paintWorkspaceValidity(s);
+    s.updateDraft();
+  };
   $("addMemory").onclick = () => editMemory(s, null, paintMemory);
 
   function paintMemory() {
@@ -307,7 +384,7 @@ export function initMemory(s, { getConfig, patchRole }) {
     }
     if (!profile.childElementCount) {
       const empty = node("div", null, "empty");
-      empty.append(node("strong", "还没有长期记忆"), node("span", "添加人物概述，或从语料中提炼。"));
+      empty.append(node("strong", "还没有长期记忆"), node("span"));
       profile.append(empty);
     }
     paintMemoryControls(s, getConfig());

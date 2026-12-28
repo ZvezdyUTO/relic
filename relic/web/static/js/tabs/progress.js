@@ -1,7 +1,7 @@
 import { button, date, format, icon as symbol, node, timeShort, toast } from "../dom.js";
 import { messageImages, senderAvatar } from "./messageMedia.js";
 import { renderDecision } from "./decision.js";
-import { reasonLabel, selectionFailure } from "../policy.js";
+import { isDirectAI, reasonLabel, selectionFailure, turnReplyMode } from "../policy.js";
 
 const stages = {
   queued: "消息排队", preparing: "检查与准备", vision: "识别图片",
@@ -50,8 +50,9 @@ const dispositions = new Map(Object.entries({
 function status(worker, trace, event) {
   if (worker) {
     const last = worker.progress?.at(-1);
-    const state = { request: "等待模型", thinking: "推理中", output: "接收输出中", response: "响应已返回", failure: "调用失败", local: "本地匹配" };
-    return [state[last?.event] || active[worker.stage] || "执行中", "live"];
+    const state = { request: "等待模型", thinking: "推理中", tool: "调用工具中", output: "接收输出中", response: "响应已返回", failure: "调用失败", local: "本地匹配" };
+    const aiStage = isDirectAI(worker) && { selecting: "生成中", verifying: "检查发送条件" }[worker.stage];
+    return [state[last?.event] || aiStage || active[worker.stage] || "执行中", "live"];
   }
   if (!trace && event?.kind === "received") {
     if (event.chat_key?.startsWith("private:")) return ["私聊", ""];
@@ -61,7 +62,9 @@ function status(worker, trace, event) {
   if (!trace && event?.kind === "batch" && event.detail?.skipped) return ["已跳过", "warn"];
   const outcome = trace?.outcome || event?.kind;
   if (trace?.stages?.delivery?.partial_delivery || event?.detail?.partial) return ["部分发送", "warn"];
-  if (outcome === "silent" && selectionFailure(trace?.stages?.select || event?.detail)) return ["选句失败", "err"];
+  if (outcome === "silent" && selectionFailure(trace?.stages?.select || event?.detail)) {
+    return [isDirectAI(trace) ? "生成失败" : "选句失败", "err"];
+  }
   const tone = { sent: "good", error: "err", dry_run: "purple", silent: "purple" };
   return [kinds[outcome] || outcome || "已记录", tone[outcome] || ""];
 }
@@ -159,7 +162,7 @@ export function tickProgress(root, worker) {
 }
 
 // Keep each request's samples separate. A retry starts its own clock and character count.
-function executionLog(points, live) {
+function executionLog(points, live, ai) {
   const log = node("div", null, "dg-times");
   let attempt;
   function entry(point, label, value) {
@@ -174,7 +177,7 @@ function executionLog(points, live) {
     const failed = last.event === "failure";
     const pending = active && !failed && last.event !== "response";
     const label = failed ? "调用失败" : last.event === "response" ? "模型输出结束"
-      : first ? "接收输出中" : last.event === "thinking" ? "模型推理中" : "等待模型响应";
+      : last.event === "tool" ? "调用工具中" : first ? "接收输出中" : last.event === "thinking" ? "模型推理中" : "等待模型响应";
     const info = join(start.model, start.tier === "proactive_gate" ? "主动插话门控" : reasonLabel(start.tier),
       chars != null && format(chars) + " 字", first && "首段延迟 " + seconds(first.at_ms - start.at_ms),
       failed && last.detail);
@@ -182,7 +185,7 @@ function executionLog(points, live) {
       const row = node("div", null, "pp-wait row");
       row.append(node("strong", label, "pp-thinking"), clock(start.at_ms));
       log.append(row);
-    } else entry(last, label, info || last.detail);
+    } else if (last.event !== "tool") entry(last, label, info || last.detail);
     attempt = null;
   }
   for (const p of points) {
@@ -195,12 +198,16 @@ function executionLog(points, live) {
       if (p.event === "output") attempt.first ||= p;
       if (p.chars != null) attempt.chars = p.chars;
       if (p.event === "response" || p.event === "failure") flush();
+    } else if (p.event === "tool") {
+      if (attempt) attempt.last = p;
+      entry(p, reasonLabel(p.event), p.model);
     } else if (p.event === "session") {
       if (p.detail && !attempt) entry(p, p.detail);
     } else {
       flush();
-      if (p.event === "stage" && p.stage !== "selecting") entry(p, stages[p.stage] || p.stage, p.detail);
-      else if (p.event === "done") entry(p, "本轮结束");
+      if (p.event === "stage" && p.stage !== "selecting") {
+        entry(p, ai && p.stage === "verifying" ? "检查发送条件" : stages[p.stage] || p.stage, p.detail);
+      } else if (p.event === "done") entry(p, "本轮结束");
       else if (p.event === "sent") entry(p, "发送成功", p.detail);
       else if (p.event === "local" && p.detail) entry(p, p.detail);
     }
@@ -281,6 +288,9 @@ function rawEvent(data) {
 export function renderProgress({ session, worker, trace, event, relatedBatch, onRelated, onMessage }) {
   const received = event?.kind === "received";
   if (received) worker = trace = null;
+  if (worker && !worker.reply_mode) {
+    worker = { ...worker, reply_mode: turnReplyMode(worker) || turnReplyMode(trace) || session.saved?.reply_mode };
+  }
   const head = heading(worker, trace, event);
   const turn = worker || trace || event;
   const batch = [worker?.batch, trace?.stages?.batch, event?.kind === "batch" && event.detail]
@@ -304,7 +314,7 @@ export function renderProgress({ session, worker, trace, event, relatedBatch, on
     const foot = worker?.stage === "selecting" ? liveOutput(stages.progress) : null;
     return renderDecision({
       session, trace: record, eventKind: event?.kind, head, foot, onMessage, origin, raw: rawEvent,
-      log: executionLog, tick: panel => tickProgress(panel, worker),
+      log: (points, live) => executionLog(points, live, isDirectAI(record)), tick: panel => tickProgress(panel, worker),
     });
   }
   const root = node("div", null, "progress-pane");

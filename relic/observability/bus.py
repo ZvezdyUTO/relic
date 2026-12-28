@@ -103,6 +103,7 @@ class BotLiveBus:
         progress: list[dict[str, Any]] | None = None,
         catalog_count: int | None = None,
         batch: dict[str, Any] | None = None,
+        reply_mode: str = "",
     ) -> None:
         now = time.time()
         with self._lock:
@@ -129,6 +130,8 @@ class BotLiveBus:
             }
             if batch is not None:
                 entry["batch"] = batch
+            if reply_mode:
+                entry["reply_mode"] = reply_mode
             self._active_stages[trace_id] = entry
         self.emit("stage", entry)
 

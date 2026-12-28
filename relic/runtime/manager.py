@@ -513,6 +513,8 @@ class BotManager:
                 return False
             self.bump_epoch(bid)
             deleted = self.reg.delete_bot(bid)
+            store_path = str(self.reg.folder / bid / "acp_sessions.json")
+            await self.acp_pool.revoke_bot_tools(bid, store_path=store_path)
             await self._stop_bot_unlocked(bid, update_db=False, cancel_all_jobs=True)
             self._panels.pop(bid, None)
             self._webhook_seen.pop(bid, None)
@@ -633,6 +635,9 @@ class BotManager:
                     if job and job.running:
                         continue
                     store = self.get_panel_cached(bot_id)
+                    _, st_mode = await asyncio.to_thread(store.state)
+                    if st_mode.get("reply_mode") == "ai":
+                        continue
                     cid = await asyncio.to_thread(store.next_auto_card, after)
                     if cid is None:
                         continue

@@ -18,6 +18,8 @@ const reasons = new Map(Object.entries({
   mention_suppress_prob: "高频 @ 降低了主动通过率",
   select_unavailable: "选句阶段失败（降级静默）",
   model_silent: "模型主动选择静默",
+  ai_direct: "AI 直回",
+  tool: "调用工具",
   critic_reject: "历史审核未通过",
   observe_dry_run: "观察试跑，未实际发送",
   sandbox_simulate: "沙盒试聊，未实际发送",
@@ -35,6 +37,8 @@ const reasons = new Map(Object.entries({
   no_valid_candidates: "模型输出未通过编号+原文双重核对",
   empty_response: "模型返回为空",
   tool_call_rejected: "模型试图调用工具，已作废",
+  tool_turn_interrupted: "工具调用后中断（未自动重放）",
+  thinking_leak_rejected: "模型思考标签未闭合，已拦截",
   quota_exhausted: "模型额度用尽，已熔断跳过",
   quota_skipped: "处于额度熔断窗口，已跳过",
   all_avoided: "全部候选命中本群避重",
@@ -66,6 +70,15 @@ const reasons = new Map(Object.entries({
   pass: "通过", allowed: "通过",
 }));
 export const reasonLabel = code => reasons.get(code) || code;
+export const turnReplyMode = trace => trace?.reply_mode || trace?.stages?.catalog?.mode;
+
+export function isDirectAI(trace) {
+  const mode = turnReplyMode(trace);
+  if (mode) return mode === "ai";
+  const select = trace?.stages?.select;
+  return select?.source === "ai_direct" ||
+    select?.verification?.mode === "ai_direct" || (typeof select?.tool === "string" && select.tool.startsWith("ai_direct:"));
+}
 
 export function selectionInfo(trace, meta = {}) {
   const select = trace.stages?.select || {};

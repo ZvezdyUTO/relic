@@ -1,4 +1,10 @@
-export const purposes = { gate: "判断是否回复", reply: "选择回复" };
+export function purposes(room) {
+  return {
+    gate: "判断是否回复",
+    reply: !room ? "选择或生成回复" : room.reply_mode === "ai" ? "生成回复" : "选择回复",
+  };
+}
+
 export const slots = { gate: "proactive_gate", reply: "primary" };
 export const roomKeys = { gate: "gate_model_id", reply: "model_id" };
 export const primary = state => state.config.routing.primary.backend;

@@ -33,8 +33,9 @@
 #rg-cards .rg-face .i { width:24px; height:24px; }
 #rg-cards .rg-name { flex:1; min-width:0; }
 #rg-cards .rg-name strong { display:block; font-size:15px; }
-#rg-cards .rg-name small { font-size:12px; }
-#rg-cards :is(.rg-name > *,.rd-instance,.rd-type,.rg-activity span) { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+#rg-cards .rg-name small { display:flex; align-items:center; gap:6px; font-size:12px; }
+#rg-cards .rg-ai { flex:none; padding:0 5px; border-radius:2px; background:var(--teal); color:var(--mint); font-weight:600; white-space:nowrap; }
+#rg-cards :is(.rg-name strong,.rg-name small span:first-child,.rd-instance,.rd-type,.rg-activity span) { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
 #rg-cards .rd-provider { display:flex; align-items:center; justify-content:space-between; gap:10px; }
 #rg-cards .rd-harness { position:relative; display:flex; align-items:center; min-width:0; min-height:30px; gap:7px; font-size:13px; }
 #rg-cards .rd-follow { font-size:12px; white-space:nowrap; color:var(--faint); }

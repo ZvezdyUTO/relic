@@ -16,6 +16,12 @@ from relic.pipeline.decision.coordinator import (
     Engine,
     PreparedTurn,
 )
+from relic.pipeline.decision.direct_ai import (
+    DirectAISelector,
+    ParsedAIReply,
+    build_ai_inference_request,
+    parse_ai_reply,
+)
 from relic.pipeline.decision.formatting import (
     CRITIC_CONTEXT_LIMIT,
     PLAN_CONTEXT_LIMIT,
@@ -51,15 +57,18 @@ __all__ = [
     "CorpusCatalog",
     "DEFAULT_DECISION_COORDINATOR",
     "DecisionCoordinator",
+    "DirectAISelector",
     "DrawResult",
     "Engine",
     "FullCorpusSelector",
     "MAX_AVOID_PROMPT_LINES",
     "PLAN_CONTEXT_LIMIT",
+    "ParsedAIReply",
     "PreparedTurn",
     "SILENT_ACTION",
     "StickerCatalog",
     "VerificationResult",
+    "build_ai_inference_request",
     "build_catalog_from_hits",
     "build_corpus_catalog",
     "build_full_corpus_messages",
@@ -77,6 +86,7 @@ __all__ = [
     "local_fallback_select",
     "make_reply_action",
     "normalize_for_match",
+    "parse_ai_reply",
     "parse_and_verify_candidates",
     "texts_roughly_match",
 ]

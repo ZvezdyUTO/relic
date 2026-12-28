@@ -3,7 +3,7 @@ const pages = {
   rules: ["enabled_groups", "group_policies"],
   privateRules: ["private_chat"],
   crossRules: ["bot_peers", "quiet_hours", "dry_run_in_observe"],
-  memory: ["persona"],
+  memory: ["persona", "reply_mode", "allow_harness_tools", "harness_workspace"],
   corpus: ["auto_collect"],
   stickers: ["stickers", "stickers_enabled"],
 };
@@ -35,6 +35,13 @@ export function copyPage(target, source, page) {
   if (page === "crossRules") {
     for (const key of Object.values(crossPolicy)) target.reply_policy[key] = source.reply_policy[key];
   }
+}
+
+export function resetHiddenCorpus(s) {
+  if (s.saved.reply_mode !== "ai") return false;
+  s.conflicts?.delete("corpus");
+  copyPage(s.state, s.saved, "corpus");
+  return true;
 }
 
 // 只合并不同字段的单群参数。白名单与保险需要用户按最新授权范围重新确认。
@@ -72,6 +79,10 @@ export function syncSettings(s, latest, mergeGroups = false) {
   if (policies) next.group_policies = structuredClone(policies);
   s.state = next;
   s.saved = latest.state;
+  if (resetHiddenCorpus(s) && dirty.delete("corpus")) {
+    // 即使收集配置没变，隐藏栏目也要重绘，并停止重试该页的旧保存请求。
+    remote.add("corpus");
+  }
   s.rev = latest.rev;
   s.groups = latest.groups;
   return { merged: !!policies, remote, dirty };

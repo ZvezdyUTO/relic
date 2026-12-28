@@ -650,7 +650,7 @@ class TestHarnessApi(unittest.TestCase):
         draft = {**self.draft, "defaults": {"a": {"gate": "m1", "reply": "m2", "reply_effort": "high"}}}
         response = self.post(draft).json()
         self.assertEqual(response["rooms"], [{"bot_id": "staff", "bot_name": "Staff", "group_name": "书房",
-                                              "chat_key": "public", "override": {}, "rev": rev}])
+                                              "chat_key": "public", "reply_mode": "corpus", "override": {}, "rev": rev}])
         config = response["config"]
         self.assertEqual(config["defaults"]["a"]["reply_effort"], "high")
         self.assertEqual(self.post({**config, "defaults": {"missing": {}}}).status_code, 400)

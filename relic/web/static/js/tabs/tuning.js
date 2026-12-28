@@ -329,6 +329,7 @@ export function initTuning(s, { changed, savePolicy }) {
         editPolicy([[COOLDOWN, 600], [RECENT, 0]], "原话复用规则");
       }, "thin");
       refresh.push(() => {
+        card.hidden = s.saved?.reply_mode === "ai";
         const seconds = effective(COOLDOWN), count = effective(RECENT);
         summary.textContent = seconds === 0 ? "已关闭原话冷却，最近条数不生效。"
           : "同一句话至少间隔 " + duration(seconds) + (count ? "，还要避开最近 " + count + " 条。" : "就能再次使用。");

@@ -1,4 +1,4 @@
-import { policyStage, reasonLabel, selectionFailure, selectionInfo } from "./policy.js";
+import { isDirectAI, policyStage, reasonLabel, selectionFailure, selectionInfo } from "./policy.js";
 import { button, date, node } from "./dom.js";
 
 const ms = value => value == null ? "—" : value + " ms";
@@ -9,7 +9,9 @@ function result(t, reason) {
   const outcome = t.outcome || delivery?.outcome;
   switch (outcome) {
     case "sent": return delivery?.partial_delivery ? "部分发送" : "已发送";
-    case "silent": return reason === "select_unavailable" ? "选句失败（静默）" : "保持静默";
+    case "silent":
+      if (reason === "select_unavailable") return isDirectAI(t) ? "生成失败（静默）" : "选句失败（静默）";
+      return "保持静默";
     case "dry_run": return t.mode === "simulate" ? "沙盒试聊" : "观察试跑";
     case "skipped": return "已跳过";
     case "preempted": return "已抢占";
@@ -22,16 +24,50 @@ const records = value => Array.isArray(value) ? value.filter(v => v && typeof v 
 const join = parts => parts.filter(Boolean).join(" · ");
 const count = (label, value) => value == null ? "" : label + " " + value;
 
-function attemptText(a) {
+function attemptText(a, directAI = false) {
   return join([
-    reasonLabel(a.tier), a.model, reasonLabel(a.status), a.elapsed_ms != null && ms(a.elapsed_ms),
+    a.tier === "proactive_gate" ? "主动插话判断" : reasonLabel(a.tier), a.model,
+    a.status === "reject" ? "未通过" : reasonLabel(a.status), a.elapsed_ms != null && ms(a.elapsed_ms),
     a.new_chars != null && `缩至 ${a.new_chars} 字符`,
     a.remaining_sec != null && `剩余 ${a.remaining_sec} 秒`,
     a.skip_sec != null && `暂停 ${a.skip_sec} 秒`,
     count("候选", a.candidate_count), a.chosen_rank > 0 && `选中第 ${a.chosen_rank} 名`, reasonLabel(a.strategy),
-    count("丢弃行", a.dropped_count), count("原话", a.count),
+    count("丢弃行", a.dropped_count), count(directAI ? "消息" : "原话", a.count),
     a.kind === "sticker" && "表情包", a.relaxed_avoid && "放宽避重", a.error || a.reason, a.message,
   ]);
+}
+
+function directAIStage(t, catalog, select) {
+  const ver = select.verification || {};
+  const attempts = records(select.attempts);
+  const last = attempts.at(-1);
+  const progress = t.stages?.progress || t.progress || [];
+  const request = progress.findLast(p => p.event === "request");
+  const model = last?.model || request?.model || select.model || t.model;
+  const tier = last?.tier || request?.tier || select.tier || (typeof select.tool === "string" ? select.tool.split(":")[1] : "");
+  const gateOnly = tier === "proactive_gate";
+  const failure = (select.error_detail?.reason || select.error) === "model_unavailable" ? "没有可用的生成模型" : selectionFailure(select);
+  const bubbles = ver.bubble_count ?? select.draft_bubbles?.length;
+  const stickers = ver.sticker_count ?? (select.sticker_id ? 1 : 0);
+  let state = join([bubbles != null && `${bubbles} 条气泡`, stickers > 0 && `${stickers} 张表情包`]);
+  if (gateOnly) state = last?.status === "reject" ? "未通过" : reasonLabel(last?.status);
+  if (ver.explicit_silent) state = "选择静默";
+  return {
+    title: gateOnly ? "主动插话判断" : "AI 生成回复", data: select, error: failure,
+    subtitle: join([model, !gateOnly && reasonLabel(tier)?.split(" · ")[0], failure || state]),
+    fields: {
+      回复模式: reasonLabel("ai_direct"), 模型: model, 请求层级: gateOnly ? "主动插话判断" : reasonLabel(tier),
+      允许调用工具: ver.allow_tools == null ? null : ver.allow_tools ? "是" : "否",
+      气泡条数: bubbles, 生成内容: select.draft_bubbles, 表情包数量: stickers || null, 表情包: select.sticker_id,
+      可用表情包: catalog.sticker_count || null, 避重表情包: catalog.avoid_sticker_count || null,
+      跳过重复表情包: ver.avoided_sticker_dropped ? "是" : null,
+      输出字数: progress.findLast(p => p.event === "response" && p.chars != null)?.chars,
+    },
+    diagnostics: {
+      尝试记录: attempts.map(attempt => attemptText(attempt, true)),
+      失败原因: failure, 异常信息: select.error_detail?.message,
+    },
+  };
 }
 
 function itemText(item) {
@@ -95,7 +131,7 @@ function fullCorpusStages(t, catalog, select) {
       表情包: select.sticker_id,
     },
     diagnostics: {
-      尝试记录: records(select.attempts).map(attemptText),
+      尝试记录: records(select.attempts).map(attempt => attemptText(attempt)),
       [fallback ? "降级原因" : "失败原因"]: failure,
       异常信息: diag.message,
       丢弃行预览: ver.dropped_preview || diag.dropped_preview,
@@ -191,13 +227,15 @@ export function describe(t) {
     }]);
   }
   if (present(s.policy)) rows.push([policyStage(s.policy)]);
-  if (full) rows.push(...fullCorpusStages(t, s.catalog || {}, select));
+  if (isDirectAI(t)) rows.push([directAIStage(t, s.catalog || {}, select)]);
+  else if (full) rows.push(...fullCorpusStages(t, s.catalog || {}, select));
   else if ([plan, recall, critic, select].some(present)) rows.push(...legacyStages({ plan, recall, select, critic }));
   rows.push([{
     title: "投递结果", data: delivery, subtitle: outcome, showSubtitleOnError: true,
     error: delivery.error || (delivery.partial_delivery ? "仅部分投递成功" : ""),
     fields: {
-      结果: outcome, 原因: reasonLabel(reason), 计划: t.planned_bubbles || delivery.planned_bubbles,
+      结果: outcome, 原因: reason === "select_unavailable" && isDirectAI(t) ? "AI 生成失败" : reasonLabel(reason),
+      计划: t.planned_bubbles || delivery.planned_bubbles,
       实发: delivery.sent_bubbles, 表情: t.sticker_id || delivery.sticker_id, 回执: delivery.sent_mids, 全程耗时: ms(t.elapsed_ms),
     },
   }]);
@@ -305,7 +343,7 @@ export function renderGraph(t) {
     graph.append(row);
   }
   const all = layers.flat();
-  inspect(all.find(item => item.error) || all.find(item => item.candidates && !item.route && !item.missing)
+  inspect(all.find(item => item.error) || all.find(item => (item.candidates || (isDirectAI(t) && item.data === t.stages?.select)) && !item.route && !item.missing)
     || all.find(item => !item.missing) || all[0]);
   return root;
 }

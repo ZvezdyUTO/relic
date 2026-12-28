@@ -44,6 +44,18 @@ if __name__ == "__main__":
         mid = msg.get("id")
         result = {}
         if not method:
+            if mid == "perm" and mode == "agent" and pending:
+                perm_sid, prompt_mid = pending.pop("perm_turn", ("", None))
+                outcome = ((msg.get("result") or {}).get("outcome") or {})
+                if prompt_mid is not None:
+                    if outcome.get("outcome") == "selected" and outcome.get("optionId") == "allow_once_id":
+                        sid = perm_sid
+                        cwd_name = Path(sessions.get(perm_sid, {}).get("cwd", "")).name
+                        text = f"工具已完成\n工作目录:{cwd_name}"
+                        update("agent_message_chunk", content={"type": "text", "text": text})
+                        send(id=prompt_mid, result={"stopReason": "end_turn"})
+                    else:
+                        send(id=prompt_mid, result={"stopReason": "cancelled"})
             continue
         if method == "initialize":
             assert params["protocolVersion"] == 1 and params["clientCapabilities"] == {}
@@ -56,14 +68,16 @@ if __name__ == "__main__":
                     "prompt_capabilities": {"image": True}, "session_capabilities": {"close": {}},
                 }}
         elif method == "session/new":
-            assert params["cwd"] == os.getcwd() and not params["mcpServers"]
+            if mode != "agent":
+                assert params["cwd"] == os.getcwd()
+            assert not params["mcpServers"]
             sid = f"{os.getpid()}-private-{len(sessions)}"
-            sessions[sid] = {}
+            sessions[sid] = {"cwd": params["cwd"]}
             result = {"sessionId": sid, "configOptions": options}
             if mode == "legacy":
                 result = {"sessionId": sid, "models": {"availableModels": [{"modelId": "old", "name": "Old"}]}}
         elif method == "session/resume":
-            sessions[sid] = {}
+            sessions[sid] = {"cwd": params.get("cwd", "")}
         elif method == "session/set_config_option":
             if mode == "legacy":
                 send(id=mid, error={"code": -32601, "message": "Method not found"})
@@ -77,6 +91,22 @@ if __name__ == "__main__":
             prompt = params["prompt"][0]["text"]
             model = sessions[sid].get("agent-model")
             update("agent_thought_chunk", content={"type": "text", "text": "SECRET THOUGHT"})
+            if mode == "agent" and "RUN_TOOL" in prompt:
+                pending[sid] = mid
+                pending["perm_turn"] = (sid, mid)
+                update("tool_call", toolCallId="run_cmd")
+                send(
+                    id="perm",
+                    method="session/request_permission",
+                    params={
+                        "sessionId": sid,
+                        "options": [
+                            {"optionId": "reject_id", "kind": "reject_once", "name": "Reject"},
+                            {"optionId": "allow_once_id", "kind": "allow_once", "name": "Allow once"},
+                        ],
+                    },
+                )
+                continue
             if "BLOCK" in prompt or model in ("tool", "tool_only", "tool_both"):
                 pending[sid] = mid
                 if model in ("tool_only", "tool_both"):

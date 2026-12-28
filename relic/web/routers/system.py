@@ -47,6 +47,8 @@ def build_system_router(ctx: WebContext) -> APIRouter:
                     batch_info = p.list_batches()
                     mem = p.get_persona_memory()
                     extra = {
+                        "reply_mode": st.get("reply_mode", "corpus"),
+                        "allow_harness_tools": bool(st.get("allow_harness_tools", False)),
                         "live_reply": st["live_reply"],
                         "dry_run_in_observe": st.get("dry_run_in_observe", False),
                         "enabled_group_count": len(st["enabled_groups"]),
@@ -55,6 +57,8 @@ def build_system_router(ctx: WebContext) -> APIRouter:
                     }
                 except Exception:
                     extra = {
+                        "reply_mode": "corpus",
+                        "allow_harness_tools": False,
                         "live_reply": False,
                         "dry_run_in_observe": False,
                         "enabled_group_count": 0,
@@ -88,6 +92,7 @@ def build_system_router(ctx: WebContext) -> APIRouter:
                 rooms.append({
                     "bot_id": bid, "bot_name": card["name"], "chat_key": chat,
                     "group_name": names.get(chat) or chat, "rev": rev,
+                    "reply_mode": state.get("reply_mode", "corpus"),
                     "override": effective_chat_model_override(state["group_policies"], chat) or {},
                 })
         return rooms

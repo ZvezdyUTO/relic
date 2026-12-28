@@ -69,7 +69,8 @@ function paintCached(s) {
 function stickerHint(s) {
   const enabled = s.state.stickers_enabled;
   $("allowStickers").checked = enabled;
-  feedback("stickerHint", enabled ? "已允许使用启用的表情包。文字回复仍只使用历史原话。" : "已关闭，AI 不会调用表情包，仅使用纯原话回复。", enabled ? "good" : "");
+  const text = s.saved.reply_mode === "ai" ? "文字回复由 AI 按人格生成。" : "文字回复只使用历史原话。";
+  feedback("stickerHint", (enabled ? "可使用已启用的表情包。" : "已关闭表情包。") + text, enabled ? "good" : "");
 }
 
 export function paintStickers(s) {

@@ -31,6 +31,7 @@ from relic.pipeline.decision.catalog import (
     fit_catalog_to_budget,
     max_corpus_chars_budget,
 )
+from relic.pipeline.decision.direct_ai import DirectAISelector, rebuild_trusted_ai_action
 from relic.pipeline.decision.prompting import MAX_AVOID_PROMPT_LINES
 from relic.pipeline.decision.selector import FullCorpusSelector, SILENT_ACTION, make_reply_action
 from relic.pipeline.ingestion.text_utils import strip_leading_bot_mention
@@ -65,6 +66,8 @@ def _draft_to_action(draft: DraftDecision, critic: CriticReport) -> dict[str, An
             "items": list(draft.items) if draft.items else [{"type": "sticker", "id": draft.sticker_id}],
             "via": draft.via,
         }
+        if draft.source:
+            out["source"] = draft.source
         if draft.meta:
             out["meta"] = dict(draft.meta)
         return out
@@ -141,6 +144,7 @@ class CharacterEngine:
         self.rng = rng or random.Random()
         self.planner: RetrievalPlanner | None = planner
         self.selector: ReplySelector = selector or FullCorpusSelector(self.gateway, rng=self.rng)
+        self.ai_selector = DirectAISelector(self.gateway)
         self.critic: ReplyCritic | None = critic
 
     async def close(self) -> None:
@@ -246,12 +250,23 @@ class CharacterEngine:
 
         labels = dict(eff_cfg.get("labels") or {})
         stk_catalog = stickers if stickers is not None else build_sticker_catalog(labels)
+        reply_mode = "ai" if eff_cfg.get("reply_mode") == "ai" else "corpus"
+        is_dry_run = bool(eff_cfg.get("_dry_run", False))
+        is_sandbox = bool(eff_cfg.get("_sandbox", False))
+        expected_tool_epoch = eff_cfg.get("_tool_epoch") if type(eff_cfg.get("_tool_epoch")) is int else None
+        tool_auth_check = eff_cfg.get("_tool_auth_check") if callable(eff_cfg.get("_tool_auth_check")) else None
+        allow_tools = bool(reply_mode == "ai" and not is_dry_run and eff_cfg.get("allow_harness_tools", False))
+        workspace_dir = str(eff_cfg.get("harness_workspace") or "").strip() if allow_tools else ""
         opp_hashes = (
-            set(opponent_text_hashes)
-            if opponent_text_hashes is not None
-            else _compute_opponent_hashes(rows, self.name, quoted_message, corpus)
+            set()
+            if reply_mode == "ai"
+            else (
+                set(opponent_text_hashes)
+                if opponent_text_hashes is not None
+                else _compute_opponent_hashes(rows, self.name, quoted_message, corpus)
+            )
         )
-        merged_avoid_text = set(avoid_text_hashes or ()) | set(eff_cfg.get("cooling") or ())
+        merged_avoid_text = set() if reply_mode == "ai" else (set(avoid_text_hashes or ()) | set(eff_cfg.get("cooling") or ()))
         merged_avoid_stk = set(avoid_sticker_ids or ()) | set(eff_cfg.get("avoid_sticker_ids") or ())
 
         ctx = TurnContext(
@@ -280,16 +295,34 @@ class CharacterEngine:
             avoid_sticker_ids=merged_avoid_stk,
             opponent_text_hashes=opp_hashes,
             options=resolved_options,
-            enable_critic=bool(self.critic is not None and eff_cfg.get("enable_critic", True)),
+            enable_critic=bool(reply_mode != "ai" and self.critic is not None and eff_cfg.get("enable_critic", True)),
             has_corpus=corpus.unique_count > 0,
             min_bubbles=min_b,
             max_bubbles=max_b,
+            reply_mode=reply_mode,
+            allow_tools=allow_tools,
+            workspace_dir=workspace_dir,
+            dry_run=is_dry_run,
+            sandbox=is_sandbox,
+            expected_tool_epoch=expected_tool_epoch,
+            tool_auth_check=tool_auth_check,
         )
         eff_plan = plan or RetrievalPlan()
         allowed_replies = set(corpus.by_id.values())
         allowed_stickers = set(labels.keys())
+        used_builtin_ai = False
 
-        if isinstance(self.selector, FullCorpusSelector):
+        if ctx.reply_mode == "ai" and isinstance(self.selector, FullCorpusSelector):
+            used_builtin_ai = True
+            draft = await self.ai_selector.generate(
+                ctx,
+                stk_catalog,
+                panel=panel,
+                turn_images=turn_images,
+                on_progress=on_progress,
+            )
+            corpus_map: dict[str, dict[str, Any]] = {}
+        elif isinstance(self.selector, FullCorpusSelector):
             draft = await self.selector.select_from_catalog(
                 ctx,
                 corpus,
@@ -317,15 +350,56 @@ class CharacterEngine:
             )
 
         final_act = _draft_to_action(draft, critic)
-        # Strict canonical verification guard: every text bubble MUST exist verbatim in corpus, every sticker MUST be enabled!
+        trusted_ai_act = (
+            rebuild_trusted_ai_action(draft, final_act)
+            if used_builtin_ai and final_act.get("source") == "ai_direct"
+            else None
+        )
+        is_ai_direct = trusted_ai_act is not None
+        if is_ai_direct:
+            final_act = trusted_ai_act
+        else:
+            # Strip any spoofed built-in AI source and sanitize backup candidates from custom plugins.
+            if final_act.get("source") == "ai_direct":
+                final_act["source"] = "corpus"
+            meta = final_act.get("meta")
+            if isinstance(meta, dict) and isinstance(meta.get("backup_candidates"), list):
+                safe_backups: list[dict[str, Any]] = []
+                for bc in meta["backup_candidates"]:
+                    if not isinstance(bc, dict) or not isinstance(bc.get("items"), list):
+                        continue
+                    bc_ok = all(
+                        isinstance(it, dict)
+                        and (
+                            (it.get("type") == "text" and str(it.get("text") or "") in allowed_replies)
+                            or (it.get("type") == "sticker" and str(it.get("id") or "") in allowed_stickers)
+                        )
+                        for it in bc["items"]
+                    )
+                    if bc_ok and bc["items"]:
+                        safe_backups.append(bc)
+                meta["backup_candidates"] = safe_backups
+        # Strict canonical verification guard: in corpus mode every text bubble MUST exist verbatim in corpus;
+        # in both modes every sticker MUST be enabled in allowed_stickers.
         if final_act.get("action") == "reply":
             bubbles = list(final_act.get("bubbles") or [])
             items = list(final_act.get("items") or [])
-            text_ok = all(isinstance(b, str) and b in allowed_replies for b in bubbles)
+            text_ok = (
+                all(isinstance(b, str) and bool(b.strip()) for b in bubbles)
+                if is_ai_direct
+                else all(isinstance(b, str) and b in allowed_replies for b in bubbles)
+            )
             items_ok = all(
                 isinstance(it, dict)
                 and (
-                    (it.get("type") == "text" and str(it.get("text") or "") in allowed_replies)
+                    (
+                        it.get("type") == "text"
+                        and (
+                            bool(str(it.get("text") or "").strip())
+                            if is_ai_direct
+                            else str(it.get("text") or "") in allowed_replies
+                        )
+                    )
                     or (it.get("type") == "sticker" and str(it.get("id") or "") in allowed_stickers)
                 )
                 for it in items
@@ -461,7 +535,8 @@ class DecisionCoordinator:
         if tracer is not None:
             tracer.mark_stage("preparing")
 
-        if not panel or not await asyncio.to_thread(panel.has_corpus):
+        reply_mode = "ai" if config.get("reply_mode") == "ai" else "corpus"
+        if reply_mode == "ai" or not panel or not await asyncio.to_thread(panel.has_corpus):
             empty_cat = build_corpus_catalog(())
             avoid_sticker_ids: set[str] = set(pending_stickers)
             if panel and stickers.count > 0:
@@ -477,6 +552,7 @@ class DecisionCoordinator:
                 avoid_sticker_count=len(avoid_sticker_ids),
                 sticker_count=stickers.count,
                 elapsed_ms=int((time.monotonic() - t0) * 1000),
+                mode=reply_mode,
             )
             if tracer is not None:
                 tracer.record_catalog(summary)
@@ -649,9 +725,34 @@ class DecisionCoordinator:
                 tracer=None,
             )
 
+        # Unified unforgeable trusted-source guard: only an intact _TrustedAISnapshot from
+        # built-in DirectAISelector may emit source="ai_direct", rebuilt from immutable items.
+        # Non-AI actions are isolated with deepcopy so external engines cannot mutate returned dicts later.
+        if action.get("source") == "ai_direct":
+            rebuilt = rebuild_trusted_ai_action(draft, action)
+            if rebuilt is None:
+                action = {**SILENT_ACTION, "via": action.get("via") or "model"}
+                draft = DraftDecision(
+                    action="silent",
+                    via=draft.via,
+                    tier="silent",
+                    model=draft.model,
+                    elapsed_ms=draft.elapsed_ms,
+                    error="non_canonical_reply_rejected",
+                )
+            else:
+                action = rebuilt
+        else:
+            action = copy.deepcopy(action)
+
         if tracer is not None:
             if action.get("action") in {"reply", "sticker"}:
-                tracer.mark_stage("verifying", model=draft.model, detail="复核原话与发送条件")
+                verify_detail = (
+                    "复核回复与发送条件"
+                    if eff_cfg.get("reply_mode") == "ai"
+                    else "复核原话与发送条件"
+                )
+                tracer.mark_stage("verifying", model=draft.model, detail=verify_detail)
             tracer.record_selection(draft)
             if critic.enabled or critic.verdict != "skipped":
                 tracer.record_critic(critic)
@@ -810,7 +911,10 @@ class DecisionCoordinator:
                 **({"visual": visual} if visual else {}),
             )
             ms = int((time.monotonic() - t0) * 1000)
-            if action.get("action") == "reply" and allowed_replies:
+            if action.get("source") == "ai_direct":
+                # Only the built-in DirectAISelector may emit trusted ai_direct replies.
+                action = {**SILENT_ACTION, "via": action.get("via") or "model"}
+            elif action.get("action") == "reply" and allowed_replies:
                 bubbles = list(action.get("bubbles") or [])
                 if not bubbles or not all(isinstance(b, str) and b in allowed_replies for b in bubbles):
                     action = {**SILENT_ACTION, "via": action.get("via") or "model"}
@@ -830,6 +934,23 @@ class DecisionCoordinator:
                 input_bubbles=list(draft.bubbles),
                 final_bubbles=list(draft.bubbles),
             )
+
+        if action.get("source") == "ai_direct":
+            rebuilt = rebuild_trusted_ai_action(draft, action)
+            if rebuilt is None:
+                action = {**SILENT_ACTION, "via": action.get("via") or "model"}
+                draft = DraftDecision(
+                    action="silent",
+                    via=draft.via,
+                    tier="silent",
+                    model=draft.model,
+                    elapsed_ms=draft.elapsed_ms,
+                    error="non_canonical_reply_rejected",
+                )
+            else:
+                action = rebuilt
+        else:
+            action = copy.deepcopy(action)
 
         if tracer is not None:
             tracer.record_selection(draft)

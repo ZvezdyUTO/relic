@@ -29,9 +29,22 @@ class _RpcError(InferenceError):
 class _Prompt:
     progress: Callable[[str], None] | None
     allow_tools: bool
+    is_tool_allowed: Callable[[], bool] | None = None
+    on_tool_activity: Callable[[], None] | None = None
+    revoked: bool = False
     abort: asyncio.Future[BaseException] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
     chunks: list[str] = field(default_factory=list)
     chars: int = 0
+
+    def tools_active(self) -> bool:
+        if not self.allow_tools or self.revoked or self.abort.done():
+            return False
+        if self.is_tool_allowed is not None:
+            try:
+                return bool(self.is_tool_allowed())
+            except Exception:
+                return False
+        return True
 
 
 def _choices(options: list[dict]) -> list[dict[str, str]]:
@@ -44,6 +57,23 @@ def _choices(options: list[dict]) -> list[dict[str, str]]:
         if isinstance(value, str):
             result.append({"id": value, "name": opt.get("name") or value})
     return result
+
+
+def _pick_allow_permission_option(params: dict[str, Any]) -> str:
+    """Select ONLY an explicit single-use `allow_once` optionId when tools are enabled for the turn."""
+    raw_opts = params.get("options")
+    if not isinstance(raw_opts, list):
+        return ""
+    for opt in raw_opts:
+        if not isinstance(opt, dict):
+            continue
+        opt_id = opt.get("optionId") or opt.get("option_id") or opt.get("id")
+        if not isinstance(opt_id, str) or not opt_id:
+            continue
+        kind = str(opt.get("kind") or "").lower()
+        if kind == "allow_once":
+            return opt_id
+    return ""
 
 
 class AcpConnection:
@@ -65,6 +95,7 @@ class AcpConnection:
         self._readers: list[asyncio.Task] = []
         self._serial = 0
         self._pending: dict[int, asyncio.Future] = {}
+        self._prompt_rpcs: dict[int, _Prompt] = {}
         self._prompts: dict[str, _Prompt] = {}
         self._session_models: dict[str, str] = {}
 
@@ -111,15 +142,18 @@ class AcpConnection:
         stream.write(json.dumps({"jsonrpc": "2.0", **data}, ensure_ascii=False).encode() + b"\n")
         await stream.drain()
 
-    async def _rpc(self, method: str, params: dict) -> dict:
+    async def _rpc(self, method: str, params: dict, *, prompt_turn: _Prompt | None = None) -> dict:
         self._serial += 1
         key = self._serial
         future = self._pending[key] = asyncio.get_running_loop().create_future()
+        if prompt_turn is not None:
+            self._prompt_rpcs[key] = prompt_turn
         try:
             await self._write({"method": method, "params": params, "id": key})
             return await future
         finally:
             self._pending.pop(key, None)
+            self._prompt_rpcs.pop(key, None)
 
     async def _read_stderr(self) -> None:
         async for line in self.process.stderr:
@@ -149,9 +183,15 @@ class AcpConnection:
                 if "method" in msg:
                     await self._server_message(msg)
                     continue
-                future = self._pending.get(msg.get("id"))
+                req_id = msg.get("id")
+                future = self._pending.get(req_id)
                 if future is None or future.done():
                     continue
+                # Synchronously close tool approval the moment the prompt RPC settles,
+                # before reading any subsequent message queued in the same pipe buffer.
+                settled_turn = self._prompt_rpcs.pop(req_id, None)
+                if settled_turn is not None:
+                    settled_turn.revoked = True
                 if msg.get("error"):
                     future.set_exception(self._error(msg["error"]))
                 else:
@@ -178,8 +218,26 @@ class AcpConnection:
         turn = self._prompts.get(sid)
         if "id" in msg:
             if msg["method"] == "session/request_permission":
-                await self._write({"id": msg["id"], "result": {"outcome": {"outcome": "cancelled"}}})
-                self._reject_tool(sid, turn)
+                if turn and turn.tools_active():
+                    opt_id = _pick_allow_permission_option(params)
+                    if opt_id:
+                        # Record tool side-effect BEFORE writing bytes so a drain/write error can never replay.
+                        if turn.on_tool_activity:
+                            with suppress(Exception):
+                                turn.on_tool_activity()
+                        await self._write({
+                            "id": msg["id"],
+                            "result": {"outcome": {"outcome": "selected", "optionId": opt_id}},
+                        })
+                        if turn.progress:
+                            with suppress(Exception):
+                                turn.progress("正在调用工具…")
+                    else:
+                        await self._write({"id": msg["id"], "result": {"outcome": {"outcome": "cancelled"}}})
+                else:
+                    await self._write({"id": msg["id"], "result": {"outcome": {"outcome": "cancelled"}}})
+                    if not (turn and turn.allow_tools):
+                        self._reject_tool(sid, turn)
             else:
                 await self._write({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
             return
@@ -203,8 +261,16 @@ class AcpConnection:
             elif kind == "agent_thought_chunk" and turn.progress:
                 with suppress(Exception):
                     turn.progress("模型深度思考中…")
-            elif kind == "tool_call" and not turn.allow_tools:
-                self._reject_tool(sid, turn)
+            elif kind == "tool_call":
+                if turn.tools_active():
+                    if turn.on_tool_activity:
+                        with suppress(Exception):
+                            turn.on_tool_activity()
+                    if turn.progress:
+                        with suppress(Exception):
+                            turn.progress("正在调用工具…")
+                else:
+                    self._reject_tool(sid, turn)
 
     def _update_catalog(self, data: dict, *, probe: bool = False, model: str = "") -> None:
         options = data.get("configOptions", data.get("config_options", []))
@@ -272,26 +338,36 @@ class AcpConnection:
     async def prompt(
         self, session_id: str, blocks: list[dict], timeout: float,
         on_update: Callable[[str], None] | None = None, *, allow_tools: bool = False,
+        is_tool_allowed: Callable[[], bool] | None = None,
+        on_tool_activity: Callable[[], None] | None = None,
     ) -> str:
-        turn = self._prompts[session_id] = _Prompt(on_update, allow_tools)
-        rpc = asyncio.create_task(self._rpc("session/prompt", {"sessionId": session_id, "prompt": blocks}))
+        turn = self._prompts[session_id] = _Prompt(
+            on_update, allow_tools, is_tool_allowed=is_tool_allowed, on_tool_activity=on_tool_activity,
+        )
+        rpc = asyncio.create_task(
+            self._rpc("session/prompt", {"sessionId": session_id, "prompt": blocks}, prompt_turn=turn)
+        )
         try:
             done, _ = await asyncio.wait((rpc, turn.abort), timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
             if turn.abort.done():
+                turn.revoked = True
                 raise turn.abort.result()
             if not done:
+                turn.revoked = True
                 raise BackendTimeoutError("ACP prompt timed out")
             result = rpc.result()
             if result.get("stopReason") == "cancelled":
                 raise InferenceError("ACP prompt cancelled")
             return "".join(turn.chunks)
         except (asyncio.CancelledError, BackendTimeoutError, ToolCallRejectedError):
+            turn.revoked = True
             with suppress(Exception):
                 async with asyncio.timeout(3):
                     await self._write({"method": "session/cancel", "params": {"sessionId": session_id}})
                     await asyncio.shield(rpc)
             raise
         finally:
+            turn.revoked = True
             self._prompts.pop(session_id, None)
             if not rpc.done():
                 rpc.cancel()
@@ -300,6 +376,7 @@ class AcpConnection:
     async def cancel(self, session_id: str) -> None:
         turn = self._prompts.get(session_id)
         if turn:
+            turn.revoked = True
             if not turn.abort.done():
                 turn.abort.set_result(asyncio.CancelledError())
         else:

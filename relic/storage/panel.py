@@ -412,6 +412,9 @@ class CharacterPanel:
                 mem_text = self.persona.get_profile().format_prompt_block()
                 cached = (
                     (int(rev), mem_ts),
+                    str(data.get("reply_mode") or "corpus"),
+                    bool(data.get("allow_harness_tools", False)),
+                    str(data.get("harness_workspace") or ""),
                     bool(data["live_reply"]),
                     bool(data.get("dry_run_in_observe", False)),
                     frozenset(data["enabled_groups"]),
@@ -436,6 +439,9 @@ class CharacterPanel:
 
         (
             (rev_val, _mem_ts),
+            reply_mode,
+            allow_harness_tools,
+            harness_workspace,
             live_reply,
             dry_run_in_observe,
             enabled_groups,
@@ -473,6 +479,9 @@ class CharacterPanel:
             live_reply=live_reply,
             dry_run_in_observe=dry_run_in_observe,
             stickers_enabled=stickers_enabled,
+            reply_mode=reply_mode,
+            allow_harness_tools=allow_harness_tools,
+            harness_workspace=harness_workspace,
             labels=dict(labels_map),
             keys=dict(keys),
             persona=persona,

@@ -45,8 +45,10 @@ class TurnTraceBuilder:
         trigger_text: str = "",
         bus: BotLiveBus | None = None,
         queued_at: tuple[float, float] | None = None,
+        reply_mode: str = "",
     ) -> None:
         self.trace_id = trace_id or new_trace_id()
+        self.reply_mode = "ai" if reply_mode == "ai" else ("corpus" if reply_mode == "corpus" else "")
         started_at, self.started_mono = queued_at or (time.time(), time.monotonic())
         self._attempt = 0
         self._progress: list[dict[str, Any]] = []
@@ -128,6 +130,7 @@ class TurnTraceBuilder:
                 progress=self._progress,
                 catalog_count=self.trace.stages["catalog"].get("included_count"),
                 batch=self.trace.stages.get("batch"),
+                reply_mode=self.reply_mode or self.trace.stages["catalog"].get("mode", ""),
             )
 
     def selection_progress(self, model: str, detail: str) -> None:
@@ -140,6 +143,8 @@ class TurnTraceBuilder:
             event, tier = "request", match[1]
         elif detail == "模型深度思考中…":
             event = "thinking"
+        elif detail == "正在调用工具…":
+            event = "tool"
         elif match := re.fullmatch(r"正在生成回复（已输出 ([0-9]{1,10}) 字）…", detail):
             event, chars = "output", int(match[1])
         elif match := re.fullmatch(r"模型输出结束（([0-9]{1,10}) 字）", detail):

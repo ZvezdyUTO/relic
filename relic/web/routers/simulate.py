@@ -23,8 +23,6 @@ def build_simulate_router(ctx: WebContext) -> APIRouter:
     async def simulate(bot_id: str, request: Request) -> Any:
         bid = bot_id.strip().lower()
         body = await read_json_bounded(request)
-        epoch = ctx.manager.epoch_for(bid)
-        store = ctx.get_panel(bid)
         raw_msg = body.get("message")
         if not isinstance(raw_msg, str):
             return JSONResponse({"error": "请输入 1-500 字的模拟消息"}, status_code=400)
@@ -36,6 +34,10 @@ def build_simulate_router(ctx: WebContext) -> APIRouter:
         use_model = body.get("use_model", True) is True
         record_trace = body.get("record_trace", True) is not False
         exclude_current = body.get("exclude_current", True) is not False
+        allow_tools_opt_in = body.get("allow_tools", False) is True
+        expected_rev = body.get("expected_rev")
+        if expected_rev is not None and type(expected_rev) is not int:
+            return JSONResponse({"error": "角色设置版本号格式无效"}, status_code=400)
         history = body.get("history")
         quoted = body.get("quoted_message")
         quoted_message: tuple[str, str] | None = None
@@ -48,12 +50,41 @@ def build_simulate_router(ctx: WebContext) -> APIRouter:
                     rows.append((f"sim_h{idx}", str(item[0])[:20], str(item[1])[:300]))
         rows.append(("sim_cur", OWNER_SPEAKER, message))
 
-        cfg = await asyncio.to_thread(store.snapshot, "sim")
-        bot_card = ctx.reg.get(bid)
+        # Coordinate snapshot read with per-bot lifecycle lock so sandbox cannot observe pre-reset state
+        # during bot creation/recreation or deletion, then release the lock before model inference.
+        async with ctx.manager.lock_for(bid):
+            epoch = ctx.manager.epoch_for(bid)
+            start_tool_epoch = ctx.manager.acp_pool.tool_epoch(bid)
+            bot_card = ctx.reg.get(bid)
+            if not bot_card:
+                return JSONResponse({"error": "角色不存在或已删除"}, status_code=404)
+            store = ctx.get_panel(bid)
+            cfg = await asyncio.to_thread(store.snapshot, "sim")
+        if ctx.manager.epoch_for(bid) != epoch or not ctx.reg.get(bid):
+            return JSONResponse({"error": "角色已变更或已删除"}, status_code=409)
+        if expected_rev is not None and cfg.get("rev") != expected_rev:
+            return JSONResponse({"error": "角色设置已变更，请刷新后再试聊"}, status_code=409)
+        # Sandbox never executes real Harness tools unless the request explicitly opts in for this turn.
+        cfg = {
+            **cfg,
+            "_sandbox": True,
+            "_tool_epoch": start_tool_epoch,
+            "_tool_auth_check": lambda _snap=None: ctx.manager.epoch_for(bid) == epoch and bool(ctx.reg.get(bid)),
+        }
+        if not allow_tools_opt_in:
+            cfg["allow_harness_tools"] = False
+            cfg["harness_workspace"] = ""
         bot_name = bot_card["name"] if bot_card else "Relic"
         platform = bot_card["platform"] if bot_card else "onebot_v11"
         provider = ctx.reg.get_api_config if use_model else (lambda: {})
-        eng = CharacterEngine(bot_name, provider, allow_models=use_model)
+        eng = CharacterEngine(
+            bot_name,
+            provider,
+            allow_models=use_model,
+            acp_pool=ctx.manager.acp_pool if use_model else None,
+            quota_breaker=ctx.manager.quota_breaker if use_model else None,
+            monitor_bus=ctx.manager.model_bus if use_model else None,
+        )
 
         tracer = TurnTraceBuilder(
             bot_id=bid,
@@ -66,6 +97,7 @@ def build_simulate_router(ctx: WebContext) -> APIRouter:
             trigger_uid="sandbox_user",
             trigger_speaker=OWNER_SPEAKER,
             trigger_text=message,
+            reply_mode="ai" if cfg.get("reply_mode") == "ai" else "corpus",
         )
         tracer.record_context(window_count=len(rows), quoted_message=quoted_message)
         pol = dict(cfg.get("reply_policy") or {})

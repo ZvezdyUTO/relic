@@ -2,7 +2,8 @@ import { confirmAction } from "../controls.js";
 import { botApi, current, request, run } from "../api.js";
 import { $, button, feedback, first, formData, onSubmit, toast, validRoomId, validUserId } from "../dom.js";
 import { lastRoom, panelId, rememberRoom } from "../navigation.js";
-import { copyPage, crossPolicy, dirtyPages, saveGroupChanges, syncSettings } from "./settings-draft.js";
+import { copyPage, crossPolicy, dirtyPages, resetHiddenCorpus, saveGroupChanges, syncSettings } from "./settings-draft.js";
+import { paintMemoryDraft, validateMemory } from "./memory.js";
 import { initRoomRail } from "./room-rail.js";
 import { initTuning, MAX_COOLDOWN, MAX_INTERVAL } from "./tuning.js";
 
@@ -24,6 +25,7 @@ export function buildBotPayloadFromForm(raw) {
     self_id: raw.self_id || "",
     owner: raw.owner || "",
   };
+  if (raw.reply_mode) body.reply_mode = raw.reply_mode;
   if (platform === "onebot_v11") {
     Object.assign(body, {
       ws_url: raw.ws_url || "",
@@ -214,22 +216,22 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       : "全部静默。只记录授权会话，不执行回复推理。", silent ? "good" : "");
   }
 
-  s.refreshSafety = async () => {
-    if (s.saving || s.groupSaving || s.syncingSafety || typeof s.bot.live_reply !== "boolean") return;
-    const stale = s.bot.live_reply !== s.saved.live_reply;
+  s.refreshSettings = async () => {
+    if (s.saving || s.groupSaving || s.syncingSettings) return;
+    const stale = typeof s.bot.live_reply === "boolean" && s.bot.live_reply !== s.saved.live_reply;
     if (!!s.safetyStale !== stale) {
       s.safetyStale = stale;
       paintSafety();
       tuning.refreshStatus();
     }
-    if (!stale) return;
-    s.syncingSafety = true;
+    if (!stale && !modeChanged()) return;
+    s.syncingSettings = true;
     try {
       await reloadSettings(false, true);
     } catch {
-      if (current(s)) feedback("modeHint", "保险状态同步失败，稍后自动重试。", "warn");
+      if (current(s)) feedback("modeHint", "角色设置同步失败，稍后自动重试。", "warn");
     } finally {
-      s.syncingSafety = false;
+      s.syncingSettings = false;
     }
   };
 
@@ -307,10 +309,9 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     $("savebar").hidden = !dirty.has(s.tab);
     $("save").disabled = !!error || !!s.saving || !!s.uploading;
     $("discard").disabled = !!s.uploading;
-    const hint = s.tab === "memory" ? "仅保存补充人设" : "仅保存当前栏目";
+    const hint = s.tab === "memory" ? "仅保存角色模式与人格设定" : "仅保存当前栏目";
     $("saveHint").textContent = error || (s.uploading ? "正在上传表情包…" : hint + " · " + s.bot.name);
     $("groupCount").textContent = "已启用 " + s.state.enabled_groups.length + " / " + s.rooms.size;
-    $("personaLength").textContent = s.state.persona.length + " / 600";
     chatHint(s);
   }
   s.updateDraft = updateDraft;
@@ -448,10 +449,25 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     }
   }
 
+  function modeChanged() {
+    return s.bot.reply_mode != null && (s.bot.reply_mode !== s.saved.reply_mode ||
+      !!s.bot.allow_harness_tools !== !!s.saved.allow_harness_tools);
+  }
+
+  function patchSavedRole() {
+    patchRole(s, {
+      enabled_group_count: s.saved.enabled_groups.length,
+      live_reply: s.saved.live_reply,
+      dry_run_in_observe: s.saved.dry_run_in_observe,
+      reply_mode: s.saved.reply_mode,
+      allow_harness_tools: s.saved.allow_harness_tools,
+    });
+  }
+
   async function reloadSettings(mergeGroups = false, background = false) {
     const rev = s.rev;
     const latest = await botApi(s, "/state");
-    if (background && (rev !== s.rev || s.saving || s.groupSaving || !s.safetyStale)) return;
+    if (background && (rev !== s.rev || s.saving || s.groupSaving || (!s.safetyStale && !modeChanged()))) return;
     ensurePolicy(latest.state);
     ensurePrivateChat(latest.state);
     ensureBotPeers(latest.state);
@@ -461,15 +477,12 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     $("tuning").querySelector("dialog")?.close();
     s.rooms = new Map(Object.entries(s.groups));
     tuning.resetUndo();
-    patchRole(s, {
-      enabled_group_count: s.saved.enabled_groups.length,
-      live_reply: s.saved.live_reply,
-      dry_run_in_observe: s.saved.dry_run_in_observe,
-    });
+    patchSavedRole();
     paintRules("rules");
     for (const page of result.remote) {
       if (page !== "rules" && page !== "stickers" && !result.dirty.has(page)) paintRules(page);
     }
+    if (result.remote.has("memory") && result.dirty.has("memory")) s.refreshMemoryControls?.();
     if (s.tab === "stickers") paintStickers(s);
     if ($("roomPicker").open) rail.paintGroups();
     return result;
@@ -581,7 +594,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       paintSuppression();
       paintBotPeers();
     }
-    if (!page || page === "memory") $("persona").value = st.persona;
+    if (!page || page === "memory") paintMemoryDraft(s);
     if (!page || page === "privateRules") {
       $("privateWhitelist").value = st.private_chat.whitelist.join(", ");
       paintPrivateChat();
@@ -703,7 +716,6 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     paintSafety();
     updateDraft();
   };
-  $("persona").oninput = () => { s.state.persona = $("persona").value; updateDraft(); };
 
   for (const [id, key] of Object.entries(crossPolicy)) {
     $(id).oninput = () => {
@@ -771,7 +783,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     s.conflicts?.delete(s.tab);
     copyPage(s.state, s.saved, s.tab);
     paintRules(s.tab);
-    toast(s.tab === "memory" ? "已放弃补充人设的更改" : "已放弃当前栏目的更改");
+    toast(s.tab === "memory" ? "已放弃角色模式与人格设定的更改" : "已放弃当前栏目的更改");
   };
 
   $("save").onclick = () => {
@@ -791,6 +803,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     $("savebar").inert = $("roleActions").inert = true;
     await run(s, $("botView"), null, async () => {
       if (s.groupSaving && !await s.groupSaving && !safetyOnly) return;
+      if (!edit && page === "memory") validateMemory(s);
       if (!edit && s.conflicts?.has(page) && !await confirmAction(
         "其他页面也修改了这个栏目。继续保存会用当前草稿覆盖该栏目的最新设置。", {
           title: "确认保存当前栏目？", confirmLabel: "覆盖保存", signal: s.controller.signal,
@@ -801,7 +814,10 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
         if (edit) edit(draft);
         else {
           copyPage(draft, s.state, page);
-          if (page === "memory") draft.persona = draft.persona.trim();
+          if (page === "memory") {
+            draft.persona = draft.persona.trim();
+            if (draft.harness_workspace != null) draft.harness_workspace = draft.harness_workspace.trim();
+          }
         }
         try {
           result = await writeSettings(draft, s.rev);
@@ -819,13 +835,12 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       s.groups = result.groups;
       if (edit) edit(s.state);
       else copyPage(s.state, draft, page);
+      const changedMode = draft.reply_mode !== s.saved.reply_mode;
       s.saved = draft;
-      patchRole(s, {
-        enabled_group_count: draft.enabled_groups.length,
-        live_reply: draft.live_reply,
-        dry_run_in_observe: draft.dry_run_in_observe,
-      });
+      if (changedMode && resetHiddenCorpus(s)) paintRules("corpus");
+      patchSavedRole();
       tuning.resetUndo();
+      if (changedMode) tuning.paint(rail.selectedRoom);
       if (safetyOnly) {
         paintSafety();
         tuning.refreshStatus();

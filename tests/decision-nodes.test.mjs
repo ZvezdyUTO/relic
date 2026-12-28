@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decisionNodes } from "../relic/web/static/js/decision-nodes.js";
+import { describe } from "../relic/web/static/js/graph.js";
+import { reasonLabel } from "../relic/web/static/js/policy.js";
 
 const nodes = trace => decisionNodes(trace).flat();
 const keys = trace => nodes(trace).map(n => n.id);
@@ -136,4 +138,90 @@ test("a live gate and the following model request own separate execution samples
   assert.equal(all.at(-2).points.length, 2);
   assert.equal(all.at(-1).id, "select");
   assert.deepEqual(all.at(-1).points, [progress.at(-1)]);
+});
+
+test("direct AI keeps generated replies, tools and sticker evidence together in both graphs", () => {
+  const progress = [
+    { stage: "preparing", event: "stage" },
+    { stage: "selecting", event: "request", model: "test-model", tier: "primary" },
+    { stage: "selecting", event: "tool" },
+    { stage: "selecting", event: "response", chars: 7 },
+    { stage: "verifying", event: "stage" },
+  ];
+  const trace = { outcome: "dry_run", stages: {
+    progress, catalog: { mode: "ai", included_count: 0, sticker_count: 3, avoid_sticker_count: 1 },
+    select: {
+      source: "ai_direct", model: "test-model", tier: "primary", draft_bubbles: ["早", "午安"], sticker_id: "s2",
+      verification: { mode: "ai_direct", allow_tools: true, bubble_count: 2, sticker_count: 1, avoided_sticker_dropped: true },
+      attempts: [{ tier: "primary", model: "test-model", status: "ok", count: 3 }],
+    },
+    delivery: { planned_bubbles: ["早", "午安"], sent_bubbles: [] },
+  } };
+  assert.deepEqual(keys(trace), ["context", "select", "delivery"]);
+  const [, generation, delivery] = nodes(trace);
+  assert.deepEqual(describe(trace).flat().map(n => n.title), ["消息上下文", "AI 生成回复", "投递结果"]);
+  assert.equal(generation.title, "AI 生成回复");
+  assert.match(generation.summary, /test-model.*第 1 层.*2 条气泡/);
+  assert.deepEqual(generation.points, progress);
+  const fields = generation.sections[0].fields;
+  assert.equal(fields.允许调用工具, "是");
+  assert.equal(fields.避重表情包, 1);
+  assert.equal(fields.表情包, "s2");
+  delete trace.stages.select.sticker_id;
+  assert.equal(nodes(trace)[1].sections[0].fields.表情包数量, 1);
+  assert.equal(fields.跳过重复表情包, "是");
+  assert.equal(fields.输出字数, 7);
+  assert.doesNotMatch(generation.sections[1].fields.尝试记录.join(" "), /原话|候选/);
+  assert.equal(delivery.preview, true);
+  assert.equal(reasonLabel("tool"), "调用工具");
+});
+
+test("a prepared AI turn needs evidence of selection before showing generation", () => {
+  const stages = { catalog: { mode: "ai" }, select: {}, progress: [{ stage: "preparing", event: "stage" }],
+    delivery: { reason: "preempted_after_prepare" } };
+  assert.deepEqual(keys({ outcome: "preempted", stages }), ["context", "delivery"]);
+  assert.deepEqual(keys({ stages: { catalog: stages.catalog } }), ["context"]);
+  const worker = { outcome: "working", reply_mode: "ai", stage: "selecting" };
+  assert.equal(nodes(worker).at(-1).title, "AI 生成回复");
+  assert.equal(nodes({ ...worker, stage: "verifying" }).at(-1).title, "检查发送条件");
+  stages.progress.push({ stage: "selecting", event: "request", tier: "primary" });
+  assert.deepEqual(keys({ outcome: "preempted", stages }), ["context", "select", "delivery"]);
+  assert.equal(reasonLabel("tool_turn_interrupted"), "工具调用后中断（未自动重放）");
+  assert.equal(reasonLabel("thinking_leak_rejected"), "模型思考标签未闭合，已拦截");
+});
+
+test("direct AI traces can be identified from each recorded marker, including silence and failure", () => {
+  assert.equal(nodes({ stages: { catalog: { mode: "ai" }, select: { tier: "primary" } } }).at(-1).title, "AI 生成回复");
+  for (const marker of [{ source: "ai_direct" }, { verification: { mode: "ai_direct" } }, { tool: "ai_direct:backup" }]) {
+    const trace = { stages: { select: { ...marker, draft_bubbles: ["好"] } } };
+    assert.equal(nodes(trace).at(-1).title, "AI 生成回复");
+  }
+  const trace = { outcome: "silent", stages: { catalog: { mode: "ai" },
+    select: { tier: "primary", verification: { explicit_silent: true, allow_tools: false } },
+    delivery: { reason: "model_silent" },
+  } };
+  assert.equal(nodes(trace)[1].sections[0].fields.允许调用工具, "否");
+  assert.match(nodes(trace)[1].summary, /静默/);
+  trace.stages.select = { via: "unavailable", tier: "silent", error: "model_unavailable" };
+  assert.match(nodes(trace).at(-1).title, /生成失败/);
+  trace.stages.select = { tier: "proactive_gate", attempts: [{ tier: "proactive_gate", status: "reject" }] };
+  assert.deepEqual(keys(trace), ["context", "gate", "delivery"]);
+  assert.equal(describe(trace)[1][0].title, "主动插话判断");
+});
+
+test("live direct AI tracks tool calls and sending checks without a corpus or verification node", () => {
+  const progress = [{ stage: "preparing", event: "stage" }];
+  const worker = { outcome: "working", reply_mode: "ai", catalog_count: 0, progress };
+  assert.equal(nodes(worker).at(-1).title, "准备回复");
+  progress.push({ stage: "selecting", event: "request", tier: "proactive_gate", model: "judge" });
+  assert.equal(nodes(worker).at(-1).id, "gate");
+  progress.push({ stage: "selecting", event: "request", tier: "backup", model: "model-b" },
+    { stage: "selecting", event: "tool" });
+  assert.deepEqual(keys(worker), ["context", "gate", "select"]);
+  assert.match(nodes(worker).at(-1).summary, /model-b.*第 3 层/);
+  progress.push({ stage: "verifying", event: "stage" });
+  assert.equal(nodes(worker).at(-1).title, "AI 生成回复");
+  assert.deepEqual(nodes(worker).flatMap(n => n.points || []), progress);
+  progress.push({ stage: "sending", event: "stage" });
+  assert.deepEqual(keys(worker), ["context", "gate", "select", "delivery"]);
 });

@@ -27,7 +27,8 @@ function setup() {
   };
   const writes = [];
   const changed = () => writes.push(structuredClone(state));
-  const tuning = initTuning({ state, controller: new AbortController() }, {
+  const saved = structuredClone(state);
+  const tuning = initTuning({ saved, state, controller: new AbortController() }, {
     changed, savePolicy(apply) { apply(state); changed(); return true; },
   });
   const all = node => [node, ...node.children.flatMap(all)];
@@ -36,8 +37,27 @@ function setup() {
   const summary = () => all(root).find(n => n.className === "tc-reuse").children[0].textContent;
   const dialog = root.children.at(-1);
   const undo = root.children[1].children.at(-1);
-  return { tuning, state, writes, find, input, summary, dialog, undo };
+  return { tuning, state, saved, cards: root.children[0].children, writes, find, input, summary, dialog, undo };
 }
+
+test("only saved AI mode hides corpus reuse, preserving room overrides", () => {
+  const { tuning, state, saved, cards, writes, input } = setup();
+  state.reply_mode = "ai";
+  tuning.paint("x");
+  assert.equal(cards[1].hidden, false);
+  saved.reply_mode = "ai";
+  for (const id of ["", "x", "y"]) {
+    tuning.paint(id);
+    assert.deepEqual(cards.filter(card => !card.hidden), [cards[0], cards[2]]);
+  }
+  saved.reply_mode = "corpus";
+  tuning.paint("x");
+  assert.equal(cards[1].hidden, false);
+  assert.equal(input("原话冷却时间").valueAsNumber, 60);
+  tuning.paint("y");
+  assert.equal(input("原话避重条数").valueAsNumber, 5);
+  assert.equal(writes.length, 0);
+});
 
 test("per-room changes support zero time, time-only cooldown and inheritance", () => {
   const { tuning, state, writes, find, input, summary } = setup();

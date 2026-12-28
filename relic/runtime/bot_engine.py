@@ -809,11 +809,12 @@ class BotEngine:
             if not private and not is_dry_run and not is_mute_cmd and not is_stop_cmd:
                 self._record_rate_event(chat, "mention")
 
-        # Auto-collect plain text utterances from watched target accounts in enabled groups.
+        # Auto-collect plain text utterances from watched target accounts in enabled groups (corpus mode only).
         will_collect = False
         if (
             not private
             and cfg
+            and cfg.get("reply_mode", "corpus") != "ai"
             and cfg.get("auto_collect_enabled")
             and uid in cfg.get("auto_collect_targets", ())
             and not ev.has_media
@@ -1348,6 +1349,8 @@ class BotEngine:
                 if not direct and not continuing and snap.get("proactive_interval", 180) <= 0:
                     return None
                 if action:
+                    if action.get("source") == "ai_direct" and snap.get("reply_mode") != "ai":
+                        return None
                     check_stk_ids: list[str] = []
                     if action.get("action") == "sticker" and action.get("id"):
                         check_stk_ids.append(str(action["id"]))
@@ -1368,6 +1371,8 @@ class BotEngine:
 
         try:
             now = time.time()
+            gw_pool = getattr(getattr(self.engine, "gateway", None), "acp_pool", None)
+            turn_tool_epoch = gw_pool.tool_epoch(self.bot_id) if gw_pool is not None else None
             config = await ready(now)
             if config is None:
                 return
@@ -1645,7 +1650,7 @@ class BotEngine:
                         skip_timer_batch("proactive_cooldown" if active else "entered_quiet_hours")
                     return
 
-                if suppression["active"] and suppression["proactive_pass_prob"] < 1.0:
+                if not manual and suppression["active"] and suppression["proactive_pass_prob"] < 1.0:
                     pro_roll = self.rng.random()
                     policy_trace["proactive_suppress_roll"] = round(pro_roll, 4)
                     if pro_roll >= suppression["proactive_pass_prob"]:
@@ -1719,6 +1724,7 @@ class BotEngine:
             )
 
             # Start end-to-end DecisionTrace once context is anchored!
+            turn_reply_mode = "ai" if (config or {}).get("reply_mode") == "ai" else "corpus"
             tracer = TurnTraceBuilder(
                 trace_id=corr_trace_id,
                 bot_id=self.bot_id,
@@ -1733,6 +1739,7 @@ class BotEngine:
                 trigger_text=rows[-1][2],
                 bus=self.bus,
                 queued_at=queued_at,
+                reply_mode=turn_reply_mode,
             )
             tracer.record_policy(policy_trace)
             room.active_trace_id = tracer.trace_id
@@ -1818,11 +1825,34 @@ class BotEngine:
                     cur_pending_texts = set(self.pending_replies.get(chat) or ())
                     cur_pending_stickers = set(self.pending_stickers.get(chat) or ())
 
+                # Observe dry-run must never execute real Harness tools or touch live ACP persistent sessions.
+                turn_config = dict(config or {})
+                turn_config["_sandbox"] = False
+                if turn_tool_epoch is not None:
+                    turn_config["_tool_epoch"] = turn_tool_epoch
+
+                def _turn_tool_auth_ok(snap_now: dict[str, Any] | None) -> bool:
+                    if not _sync_ok(time.time()):
+                        return False
+                    if snap_now is None:
+                        return True
+                    if not snap_now.get("live_reply"):
+                        return False
+                    if private:
+                        return self._private_chat_allowed(chat_id, snap_now)
+                    return bool(snap_now.get("enabled"))
+
+                turn_config["_tool_auth_check"] = _turn_tool_auth_ok
+                if is_dry_run:
+                    turn_config["allow_harness_tools"] = False
+                    turn_config["harness_workspace"] = ""
+                    turn_config["_dry_run"] = True
+
                 prepared = await self.coordinator.prepare_full_corpus(
                     panel=self.panel,
                     rows=rows,
                     bot_name=str(getattr(self.engine, "name", self.name) or self.name),
-                    config=config or {},
+                    config=turn_config,
                     chat=chat,
                     quoted_message=quoted_message,
                     pending_texts=cur_pending_texts,
@@ -1843,7 +1873,7 @@ class BotEngine:
                     bot_id=self.bot_id,
                     chat_key=chat,
                     private=private,
-                    config=config,
+                    config=turn_config,
                     options=options,
                     timing=timing,
                     quoted_message=quoted_message,
@@ -1934,6 +1964,12 @@ class BotEngine:
 
                 relaxed_avoid = bool((action.get("meta") or {}).get("relaxed_avoid"))
                 backup_candidates = list((action.get("meta") or {}).get("backup_candidates") or ())
+                turn_is_ai_action = (
+                    (config or {}).get("reply_mode") == "ai"
+                    and action.get("source") == "ai_direct"
+                    and is_trusted_ai_draft(_draft)
+                )
+                is_ai_action = turn_is_ai_action
 
                 if self.panel:
                     # Atomic pre-send re-check & reservation under _reserve_lock (派经 d.2, f.1, h.1).
@@ -1950,6 +1986,12 @@ class BotEngine:
                         fresh_snap = await asyncio.to_thread(self.panel.snapshot, chat)
                         fresh_stk_on = bool(fresh_snap.get("stickers_enabled"))
                         fresh_labels = dict(fresh_snap.get("labels") or {})
+                        if turn_is_ai_action and fresh_snap.get("reply_mode") != "ai":
+                            # Never downgrade an AI-generated turn into a corpus turn if mode switched mid-flight.
+                            _close_trace("preempted", reason="reply_mode_switched_to_corpus")
+                            return
+                        fresh_ai_action = turn_is_ai_action
+                        is_ai_action = fresh_ai_action
                         for choice_idx, cand_items in enumerate(candidate_choices):
                             cand_texts = [it["text"] for it in cand_items if it["type"] == "text"]
                             cand_stks = [it["id"] for it in cand_items if it["type"] == "sticker"]
@@ -1960,7 +2002,7 @@ class BotEngine:
                                 if choice_idx == 0:
                                     block_reason = "sticker_disabled_or_unknown"
                                 continue
-                            if cand_texts and hasattr(self.panel, "has_exact_replies"):
+                            if not fresh_ai_action and cand_texts and hasattr(self.panel, "has_exact_replies"):
                                 exact_ok = await asyncio.to_thread(
                                     self.panel.has_exact_replies, cand_texts
                                 )
@@ -1971,14 +2013,16 @@ class BotEngine:
                             # 2. Check concurrent in-flight collisions for THIS chat!
                             chat_pending_t = self.pending_replies[chat]
                             chat_pending_s = self.pending_stickers[chat]
-                            if (set(cand_texts) & chat_pending_t) or (set(cand_stks) & chat_pending_s):
+                            if (not fresh_ai_action and (set(cand_texts) & chat_pending_t)) or (
+                                set(cand_stks) & chat_pending_s
+                            ):
                                 if choice_idx == 0:
                                     block_reason = "concurrent_duplicate_reply"
                                 continue
                             # 3. Check per-chat avoidance window in panel.db!
                             if not relaxed_avoid:
                                 cooling_hit = False
-                                if cand_texts:
+                                if not fresh_ai_action and cand_texts:
                                     cooling_hit = await asyncio.to_thread(
                                         lambda ts=cand_texts: any(
                                             self.panel.reply_cooling(
@@ -1998,9 +2042,10 @@ class BotEngine:
                                         block_reason = "reply_entered_cooldown"
                                     continue
                             chosen_items = cand_items
-                            self.pending_replies[chat].update(cand_texts)
+                            if not fresh_ai_action:
+                                self.pending_replies[chat].update(cand_texts)
+                                reserved_texts = set(cand_texts)
                             self.pending_stickers[chat].update(cand_stks)
-                            reserved_texts = set(cand_texts)
                             reserved_stickers = set(cand_stks)
                             break
 
@@ -2057,9 +2102,17 @@ class BotEngine:
                             return
 
                     item_gate_action: dict[str, Any] = (
-                        {"action": "sticker", "id": item["id"]}
+                        {
+                            "action": "sticker",
+                            "id": item["id"],
+                            **({"source": "ai_direct"} if turn_is_ai_action else {}),
+                        }
                         if item["type"] == "sticker"
-                        else {"action": "reply", "bubbles": planned_text_bubbles}
+                        else {
+                            "action": "reply",
+                            "bubbles": planned_text_bubbles,
+                            **({"source": "ai_direct"} if turn_is_ai_action else {}),
+                        }
                     )
                     fresh_cfg = await ready(time.time(), continuing=i > 0, action=item_gate_action)
                     if fresh_cfg is not None and not private and self.panel:
@@ -2193,7 +2246,7 @@ class BotEngine:
                                     await asyncio.to_thread(
                                         self.panel.record_sticker_usage, chat, outgoing["id"]
                                     )
-                                elif line:
+                                elif line and not is_ai_action:
                                     await asyncio.to_thread(
                                         self.panel.record_corpus_usage, chat, line
                                     )
