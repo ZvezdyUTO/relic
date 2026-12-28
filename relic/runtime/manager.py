@@ -228,6 +228,16 @@ class BotManager:
                 "account_unbound": is_account_unbound(updated),
             }
 
+    def nudge_bridge_reconnect(self, bot_id: str) -> bool:
+        rt = self.runtimes.get(self._norm_id(bot_id))
+        if self._stopping or rt is None or rt.task.done() or rt.bot.stopped or rt.bridge.connected:
+            return False
+        nudge = getattr(rt.bridge, "nudge_reconnect", None)
+        if nudge is None:
+            return False
+        nudge()
+        return True
+
     async def _start_bot_unlocked(self, bot_id: str) -> None:
         bid = self._norm_id(bot_id)
         if self._stopping:
@@ -308,12 +318,22 @@ class BotManager:
                 bot_obj = holder.get("bot")
                 if bot_obj:
                     bot_obj.self_id = uid
+                if epoch_ok():
+                    bus.emit("platform_status", {"status": "已验证", "self_id": uid})
                 return True
 
         async def on_connected() -> None:
             sender_obj = holder.get("sender")
             if not sender_obj or not epoch_ok():
                 return
+            rt = self.runtimes.get(bot_id)
+            if rt and isinstance(rt.bridge, OneBotBridge) and rt.account_online is None:
+                online = await rt.bridge.initial_online()
+                if not epoch_ok():
+                    return
+                # A heartbeat received during the probe takes precedence.
+                if rt.account_online is None:
+                    self._account_status(rt, online)
             try:
                 rooms = await sender_obj.get_group_list()
                 if rooms and epoch_ok():
@@ -326,12 +346,6 @@ class BotManager:
             bot_obj = holder.get("bot")
             if bot_obj and epoch_ok():
                 bot_obj.schedule_history_backfill(reason="connected")
-                rt = self.runtimes.get(bot_id)
-                if rt and isinstance(rt.bridge, OneBotBridge) and rt.account_online is None:
-                    online = await rt.bridge.initial_online()
-                    # A heartbeat received during the probe takes precedence.
-                    if epoch_ok() and rt.account_online is None:
-                        self._account_status(rt, online)
 
         def on_raw_event(ev: dict[str, Any]) -> None:
             bot_obj = holder.get("bot")
@@ -420,7 +434,10 @@ class BotManager:
             raise
 
     def _account_status(self, rt: BotRuntime, online: bool | None) -> None:
+        previous = rt.account_online
         rt.account_online = online
+        if previous is not online:
+            self.obs_hub.bus_for(rt.bot_id).emit("platform_status", {"status": "已连接", "online": online})
         if online is not False:
             rt.offline_since = None
             return

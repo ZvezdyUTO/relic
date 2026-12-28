@@ -269,6 +269,8 @@ export async function startMonitorStream(s) {
           s.streamDisconnectedOnce = false;
           s.streamRetryMs = 1500;
           if (payload.type === "heartbeat") updateMetrics(s);
+        } else if (payload.type === "platform_status") {
+          s.onPlatformStatus?.(payload);
         } else if (payload.type === "pending") {
           s.stageRevision++;
           s.runtime = { ...s.runtime, pending_rooms: payload.pending_rooms || [] };
@@ -310,7 +312,8 @@ export async function startMonitorStream(s) {
   }
 }
 
-export function initMonitor(s) {
+export function initMonitor(s, { onPlatformStatus } = {}) {
+  s.onPlatformStatus = onPlatformStatus;
   s.stageRevision = 0;
   const usage = $("policyStatus");
   document.addEventListener("click", e => {

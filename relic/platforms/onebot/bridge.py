@@ -52,6 +52,7 @@ class OneBotBridge:
         self._conn_pending: dict[Any, dict[str, asyncio.Future[Any]]] = {}
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._stop = asyncio.Event()
+        self._wake = asyncio.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def _spawn_bg(self, coro: Any) -> asyncio.Task[Any]:
@@ -64,6 +65,10 @@ class OneBotBridge:
     @property
     def connected(self) -> bool:
         return self._ws is not None
+
+    def nudge_reconnect(self) -> None:
+        if not self.connected and not self._stop.is_set():
+            self._wake.set()
 
     async def initial_online(self) -> bool | None:
         # Only the verified socket can attest to its account. Never fall back to HTTP here.
@@ -168,6 +173,7 @@ class OneBotBridge:
                 return
             prev = self._ws
             self._ws = ws
+            self._wake.clear()
             if prev is not None and prev is not ws:
                 try:
                     await prev.close(1000, "replaced")
@@ -193,6 +199,7 @@ class OneBotBridge:
         if verified:
             prev = self._ws
             self._ws = ws
+            self._wake.clear()
             if prev is not None and prev is not ws:
                 try:
                     await prev.close(1000, "replaced")
@@ -290,11 +297,12 @@ class OneBotBridge:
                         log.warning("OneBot WS connect error: %s", type(exc).__name__)
                 if not self._stop.is_set():
                     self._set_status("重连中")
-                    try:
-                        await asyncio.wait_for(self._stop.wait(), timeout=backoff)
-                    except TimeoutError:
-                        pass
-                    backoff = min(backoff * 1.8, 30.0)
+                    await self._wait_for_reconnect(backoff)
+                    if self._wake.is_set():
+                        self._wake.clear()
+                        backoff = 1.5
+                    else:
+                        backoff = min(backoff * 1.8, 30.0)
         finally:
             bg = list(self._bg_tasks)
             for t in bg:
@@ -302,6 +310,15 @@ class OneBotBridge:
                     t.cancel()
             if bg:
                 await asyncio.gather(*bg, return_exceptions=True)
+
+    async def _wait_for_reconnect(self, backoff: float) -> None:
+        waiters = [asyncio.create_task(signal.wait()) for signal in (self._stop, self._wake)]
+        try:
+            await asyncio.wait(waiters, timeout=backoff, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
+            await asyncio.gather(*waiters, return_exceptions=True)
 
     def stop(self) -> None:
         self._stop.set()

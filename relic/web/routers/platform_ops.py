@@ -75,7 +75,12 @@ def build_platform_ops_router(ctx: WebContext) -> APIRouter:
             webui_client=ctx.napcat,
         )
 
+        rt = ctx.manager.runtime_summary(bid)
+        result["runtime_connected"] = bool(rt["connected"])
+        result["runtime_online"] = rt["online"]
         if entry["platform"] == "onebot_v11":
+            if result.get("online") and entry.get("active") and not rt["connected"]:
+                ctx.manager.nudge_bridge_reconnect(bid)
             policy = await asyncio.to_thread(login_policy, ctx.reg, entry)
             result["auto_login"] = policy.auto
             if policy.blocked and not result.get("online"):
@@ -116,7 +121,7 @@ def build_platform_ops_router(ctx: WebContext) -> APIRouter:
         bound = ctx.reg.get_bound_account(bid) or entry["self_id"] or ""
         driver = ctx.manager.platforms.get(entry["platform"])
         try:
-            return await driver.quick_login(
+            result = await driver.quick_login(
                 entry,
                 uin=uin,
                 bound_self_id=bound,
@@ -126,6 +131,9 @@ def build_platform_ops_router(ctx: WebContext) -> APIRouter:
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
             return JSONResponse({"error": f"快速登录失败：{type(exc).__name__}"}, status_code=502)
+        if result.get("ok"):
+            ctx.manager.nudge_bridge_reconnect(bid)
+        return result
 
     @router.post("/api/bots/{bot_id}/napcat/restart")
     async def napcat_restart(bot_id: str) -> Any:

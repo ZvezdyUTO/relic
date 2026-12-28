@@ -166,6 +166,7 @@ class NapCatWebUIClient:
             "qrcode_data_uri": "",
             "has_qrcode": False,
             "can_login": False,
+            "login_phase": "",
             "login_error": "",
             "quick_accounts": [],
             "checked_at": time.time(),
@@ -174,41 +175,19 @@ class NapCatWebUIClient:
         if not result["configured"]:
             return result
 
-        if has_http:
-            try:
-                st = await self._onebot_call(http_url, access_token, "get_status", timeout=4.0)
-                result["onebot_ok"] = True
-                if isinstance(st, dict) and st.get("online"):
-                    result["online"] = True
-                    result["state"] = "online"
-                else:
-                    result["state"] = "offline"
-                try:
-                    info = await self._onebot_call(http_url, access_token, "get_login_info", timeout=4.0)
-                    if isinstance(info, dict):
-                        if info.get("user_id"):
-                            result["uin"] = str(info["user_id"])
-                        if info.get("nickname"):
-                            result["nickname"] = str(info["nickname"])[:40]
-                except Exception:
-                    pass
-            except Exception as exc:
-                result["errors"].append(_safe_error("OneBot", exc))
-
         if has_webui:
             try:
                 ws = await self._webui_post(webui_url, webui_token, "QQLogin/CheckLoginStatus") or {}
-                result["webui_ok"] = True
                 is_login = bool(ws.get("isLogin"))
                 is_offline = bool(ws.get("isOffline"))
                 phase = str(ws.get("loginPhase") or "").strip()
+                result["webui_ok"] = True
+                result["login_phase"] = phase
                 result["login_error"] = str(ws.get("loginError") or "")[:160]
                 if is_login and not is_offline:
                     result["online"] = True
                     result["state"] = "online"
                 else:
-                    result["online"] = False
-                    result["errors"] = [e for e in result["errors"] if not e.startswith("OneBot:")]
                     result["state"] = "offline"
                     # CheckLoginStatus retains the last QR even after login or disconnection.
                     # Only the QR phase (or an older WebUI with no phase) accepts a new login.
@@ -221,36 +200,56 @@ class NapCatWebUIClient:
                         return result
                     result["can_login"] = True
                     qr_raw = str(ws.get("qrcodeurl") or ws.get("qrcode") or "").strip()
-                    if not qr_raw:
+                    if qr_raw:
                         try:
-                            qr_data = (
-                                await self._webui_post(webui_url, webui_token, "QQLogin/GetQQLoginQrcode")
-                                or {}
-                            )
-                            qr_raw = str(qr_data.get("qrcode") or qr_data.get("qrcodeurl") or "").strip()
+                            qlist = await self._webui_post(webui_url, webui_token, "QQLogin/GetQuickLoginListNew")
                         except Exception:
-                            pass
+                            qlist = None
+                    else:
+                        qr_data, qlist = await asyncio.gather(
+                            self._webui_post(webui_url, webui_token, "QQLogin/GetQQLoginQrcode"),
+                            self._webui_post(webui_url, webui_token, "QQLogin/GetQuickLoginListNew"),
+                            return_exceptions=True,
+                        )
+                        if isinstance(qr_data, dict):
+                            qr_raw = str(qr_data.get("qrcode") or qr_data.get("qrcodeurl") or "").strip()
                     data_uri = render_qr_data_uri(qr_raw)
                     if data_uri:
                         result["qrcode_data_uri"] = data_uri
                         result["has_qrcode"] = True
                         result["state"] = "waiting_qr"
-                    try:
-                        qlist = await self._webui_post(webui_url, webui_token, "QQLogin/GetQuickLoginListNew")
-                        if isinstance(qlist, list):
-                            result["quick_accounts"] = [
-                                {
-                                    "uin": str(item.get("uin") or "").strip(),
-                                    "nickName": str(item.get("nickName") or "").strip()[:40],
-                                }
-                                for item in qlist[:8]
-                                if isinstance(item, dict)
-                                and QQ_ID_RE.fullmatch(str(item.get("uin") or "").strip())
-                            ]
-                    except Exception:
-                        pass
+                    if isinstance(qlist, list):
+                        result["quick_accounts"] = [
+                            {
+                                "uin": str(item.get("uin") or "").strip(),
+                                "nickName": str(item.get("nickName") or "").strip()[:40],
+                            }
+                            for item in qlist[:8]
+                            if isinstance(item, dict)
+                            and QQ_ID_RE.fullmatch(str(item.get("uin") or "").strip())
+                        ]
             except Exception as exc:
                 result["errors"].append(_safe_error("WebUI", exc))
+
+        if has_http and (not result["webui_ok"] or result["online"]):
+            timeout = 2.5 if has_webui else 4.0
+            try:
+                st = await self._onebot_call(http_url, access_token, "get_status", timeout=timeout)
+                result["onebot_ok"] = True
+                if not result["online"]:
+                    result["online"] = isinstance(st, dict) and bool(st.get("online"))
+                    result["state"] = "online" if result["online"] else "offline"
+                try:
+                    info = await self._onebot_call(http_url, access_token, "get_login_info", timeout=timeout)
+                    if isinstance(info, dict):
+                        if info.get("user_id"):
+                            result["uin"] = str(info["user_id"])
+                        if info.get("nickname"):
+                            result["nickname"] = str(info["nickname"])[:40]
+                except Exception:
+                    pass
+            except Exception as exc:
+                result["errors"].append(_safe_error("OneBot", exc))
 
         return result
 
@@ -279,16 +278,21 @@ class NapCatWebUIClient:
             raise ValueError("未配置 NapCat WebUI 地址")
         try:
             await self._webui_post(webui_url, webui_token, "QQLogin/RefreshQRcode")
-            await asyncio.sleep(0.35)
         except Exception:
             pass
-        return await self.probe_status(
-            webui_url=webui_url,
-            webui_token=webui_token,
-            http_url=http_url,
-            access_token=access_token,
-            cached_self_id=cached_self_id,
-        )
+        for attempt in range(4):
+            if attempt:
+                await asyncio.sleep(0.2)
+            result = await self.probe_status(
+                webui_url=webui_url,
+                webui_token=webui_token,
+                http_url=http_url,
+                access_token=access_token,
+                cached_self_id=cached_self_id,
+            )
+            if result.get("online") or result.get("has_qrcode") or not result.get("can_login"):
+                break
+        return result
 
     async def quick_login(
         self,

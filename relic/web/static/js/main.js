@@ -14,6 +14,7 @@ import {
   setActiveSession,
 } from "./api.js";
 import { $, badge, button, dot, feedback, format, formData, node, onSubmit, qqRe, toast } from "./dom.js";
+import { napOnline, nextNapPollDelay, nextOverviewPollDelay } from "./nap-login.js";
 import { refreshRoleAvatars, roleAvatar, syncPersonaAvatar } from "./role-avatar.js";
 import { initMemory, paintMemoryControls } from "./tabs/memory.js";
 import { initModels, refreshHarness, startModelStream, stopModelStream } from "./tabs/models.js";
@@ -23,7 +24,7 @@ import { chatHint, initChat } from "./tabs/sandbox.js";
 import { initStickers, paintStickers } from "./tabs/stickers.js";
 
 const workspaceTemplate = $("botView").cloneNode(true);
-let overviewSeq = 0, overviewTimer;
+let overviewSeq = 0, latestOverviewTicket, overviewTimer;
 let bots = [], config = {}, apiDirty = false, apiBusy = false, creating = false;
 
 initControls();
@@ -61,6 +62,8 @@ window.addEventListener("beforeunload", (e) => {
 function clearTimers(s) {
   clearTimeout(s?.napTimer);
   clearTimeout(s?.searchTimer);
+  clearTimeout(s?.platformStatusTimer);
+  if (s) s.platformStatusTimer = null;
   stopModelStream(s);
   stopMonitorStream(s);
 }
@@ -190,7 +193,7 @@ function patchRole(s, patch) {
 
 async function overview(preferredId) {
   clearTimeout(overviewTimer);
-  const ticket = ++overviewSeq;
+  const ticket = latestOverviewTicket = ++overviewSeq;
   try {
     const result = await request("overview");
     if (ticket !== overviewSeq) return;
@@ -214,9 +217,16 @@ async function overview(preferredId) {
     } else if (session.bot) {
       const bot = bots.find((item) => item.bot_id === session.id);
       if (bot) {
-        const cameOnline = !roleOnline(session.bot) && roleOnline(bot);
+        const online = roleOnline(bot);
+        const cameOnline = !roleOnline(session.bot) && online;
+        const boundAccount = !session.bot.self_id && Boolean(bot.self_id);
         applyBotPatch(session, bot);
+        if (online) {
+          session.fastOverviewUntil = 0;
+          session.napLoginSynced = false;
+        }
         if (cameOnline) session.invalidateRooms();
+        if (cameOnline || boundAccount) refreshNap(session);
         header(session);
         session.refreshSettings?.();
         if (session.tab === "rules") session.refreshRooms?.();
@@ -232,9 +242,9 @@ async function overview(preferredId) {
     $("serverState").textContent = "连接中断";
     if (!getActiveSession() || authCancelled) problem(e.message, () => overview(preferredId));
   } finally {
-    if (!authCancelled) {
-      clearTimeout(overviewTimer);
-      if (!document.hidden) overviewTimer = setTimeout(() => overview(), 4000);
+    // 本地配置更新可以使快照失效，最新的请求仍要继续轮询。
+    if (ticket === latestOverviewTicket && !authCancelled && !document.hidden) {
+      overviewTimer = setTimeout(() => overview(), nextOverviewPollDelay(getActiveSession()?.fastOverviewUntil));
     }
   }
 }
@@ -254,11 +264,12 @@ function initPlatformMenu(s) {
     window.removeEventListener("resize", position);
   };
   panel.addEventListener("beforetoggle", event => {
-    if (event.newState === "closed") return stop();
+    if (event.newState !== "open") return stop();
     position();
     observer.observe(trigger);
     observer.observe(trigger.closest("header"));
     window.addEventListener("resize", position);
+    refreshNap(s);
   });
   s.controller.signal.addEventListener("abort", stop, { once: true });
 }
@@ -319,12 +330,12 @@ function initPlatformBar(s) {
     fields.webui_token.value = "";
     fields.webui_token.placeholder = result.has_webui_token ? "已设置，留空保留" : "选填";
     feedback("webMsg", "WebUI 配置已保存。", "good");
-    refreshNap(s);
+    refreshNap(s, { force: true });
   }));
   initPlatformMenu(s);
   initAccount(s, { patchRole, overview, refreshNap });
   $("restartNap").onclick = () => restartNap(s);
-  $("refreshQr").onclick = () => refreshNap(s, "refresh-qr");
+  $("refreshQr").onclick = () => refreshNap(s, { action: "refresh-qr" });
   refreshNap(s);
 }
 
@@ -342,9 +353,11 @@ async function restartNap(s) {
   $("napState").prepend(dot("warn"));
   feedback("napError");
   showGatewayAccount(s);
+  let delay = 2500;
   try {
     const res = await botApi(s, "/napcat/restart", {});
     if (!valid()) return;
+    delay = 800;
     const killed = (res.killed_pids || []).length;
     toast(`已重启网关（清理 ${killed} 个旧进程，新 PID ${res.started_pid}），等待重连…`);
     overview();
@@ -356,14 +369,15 @@ async function restartNap(s) {
   } finally {
     if (valid()) {
       s.napBusy = $("restartNap").disabled = false;
-      if (!authCancelled) s.napTimer = setTimeout(() => refreshNap(s), 2500);
+      scheduleNap(s, delay);
     }
   }
 }
 
 function showNap(s, data) {
   const isWebhook = s.bot.platform === "generic_webhook";
-  const online = data.online || data.state === "online";
+  const online = napOnline(data);
+  const confirming = !online && data.login_phase === "waiting_confirm";
   const identity = [data.nickname, data.uin && "(" + data.uin + ")"].filter(Boolean).join(" ");
   const names = {
     unconfigured: isWebhook ? "未设置签名密钥" : "未配置登录检测",
@@ -373,17 +387,17 @@ function showNap(s, data) {
   };
   const label = online
     ? (isWebhook ? "Webhook 就绪" : "已连接") + (identity ? " · " + identity : "")
-    : names[data.state] || "检查中";
-  const kind = online ? "good" : data.configured ? "warn" : "";
+    : confirming ? "已扫码 · 等待确认" : names[data.state] || "检查中";
+  const kind = online ? "good" : confirming || data.configured ? "warn" : "";
   badge("napState", data.auto_login ? label + " · 自动登录已开" : label, kind);
   $("napState").prepend(dot(kind));
   $("monitorNapToggle").title = label;
-  $("monitorNapToggle").querySelector(".track-check").textContent = {
-    unconfigured: "未配置", unreachable: "连接失败", waiting_qr: "待扫码", offline: "离线",
-  }[data.state] || "检查中";
+  $("monitorNapToggle").querySelector(".track-check").textContent = confirming ? "待确认" : {
+    online: "在线", unconfigured: "未配置", unreachable: "连接失败", waiting_qr: "待扫码", offline: "离线",
+  }[online ? "online" : data.state] || "检查中";
 
   const login = $("napLogin");
-  login.hidden = isWebhook || online || !data.has_webui || data.can_login === false;
+  login.hidden = isWebhook || online || confirming || !data.has_webui || data.can_login === false;
   const img = $("qr");
   const uri = data.state === "waiting_qr" ? data.qrcode_data_uri || "" : "";
   img.hidden = login.hidden || !/^data:image\/(?:svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(uri);
@@ -391,8 +405,8 @@ function showNap(s, data) {
   else if (img.getAttribute("src") !== uri) img.src = uri;
   $("qrTitle").textContent = img.hidden ? "暂未获取到二维码" : "扫码登录";
   $("qrHint").textContent = img.hidden ? "请刷新二维码或检查下方 WebUI 设置。" : "请使用客户端扫码并确认，请勿转发二维码。";
-  showGatewayAccount(s, data);
-  feedback("napStatusError", [data.login_error, ...(data.errors || [])].filter(Boolean).join(" · "), "err");
+  showGatewayAccount(s, { online, uin: data.uin });
+  feedback("napStatusError", [data.login_error, ...(data.errors || [])].filter(Boolean).join(" · "), confirming ? "warn" : "err");
   const accounts = login.hidden ? [] : data.quick_accounts || [];
   if (JSON.stringify(accounts) !== s.quickKey) {
     s.quickKey = JSON.stringify(accounts);
@@ -401,36 +415,48 @@ function showNap(s, data) {
     for (const a of accounts) {
       if (!qqRe.test(a.uin)) continue;
       $("quickLogins").append(button([a.nickName, a.uin].filter(Boolean).join(" · "),
-        () => refreshNap(s, "quick-login", String(a.uin)), "chip"));
+        () => refreshNap(s, { action: "quick-login", uin: String(a.uin) }), "chip"));
     }
   }
 }
 
 function handleNapLogin(s, data) {
   if (s.bot.platform !== "onebot_v11") return;
-  if (data.state === "waiting_qr" || data.state === "offline") {
-    s.awaitingNapLogin = true;
+  if (!napOnline(data)) {
+    s.awaitingNapLogin = Boolean(data.configured);
+    s.napLoginSynced = false;
     return;
   }
-  if (!s.awaitingNapLogin || !(data.online || data.state === "online")) return;
+  const online = roleOnline(s.bot);
+  if (s.napLoginSynced || (!s.awaitingNapLogin && online)) return;
   if (data.uin && s.bot.self_id && String(data.uin) !== s.bot.self_id) return;
 
   // WebUI 可能先于角色连接上线。保留当前工作区和草稿，账号绑定以服务端概览为准。
   s.awaitingNapLogin = false;
+  s.napLoginSynced = true;
+  if (!online) s.fastOverviewUntil = Date.now() + 20000;
   s.invalidateRooms();
   overview();
   syncPersonaAvatar(s.bot, true);
   s.refreshMemory();
   if (s.tab === "monitor") refreshMonitorAll(s);
+  if (s.tab === "rules") s.refreshRooms?.();
 }
 
-async function refreshNap(s, action = "status", uin) {
+function scheduleNap(s, delay) {
+  if (!authCancelled && !document.hidden) s.napTimer = setTimeout(() => refreshNap(s), delay);
+}
+
+async function refreshNap(s, { action = "status", uin, force = false } = {}) {
   if (!current(s) || s.napBusy) return;
+  const write = action !== "status";
+  if (!write && !force && s.napInFlight === s.napSeq) return;
   clearTimeout(s.napTimer);
   const ticket = ++s.napSeq;
   const valid = () => current(s) && ticket === s.napSeq;
-  let delay = 4000;
-  s.napBusy = $("napLogin").inert = action !== "status";
+  let delay = action === "quick-login" ? 700 : 4000;
+  if (write) s.napBusy = $("napLogin").inert = true;
+  else s.napInFlight = ticket;
   try {
     let data = await botApi(s, "/napcat/" + action, action === "status" ? undefined : uin ? { uin } : {});
     if (!valid()) return;
@@ -441,7 +467,10 @@ async function refreshNap(s, action = "status", uin) {
     }
     showNap(s, data);
     handleNapLogin(s, data);
-    delay = (data.online || !data.configured) ? 5000 : 3000;
+    delay = nextNapPollDelay({
+      data, action, popoverOpen: $("nap").matches?.(":popover-open"), runtimeOnline: roleOnline(s.bot),
+      awaitingLogin: s.awaitingNapLogin,
+    });
   } catch (e) {
     if (valid()) {
       clearNapLogin(s);
@@ -452,10 +481,31 @@ async function refreshNap(s, action = "status", uin) {
       feedback("napStatusError", e.message, "err");
     }
   } finally {
+    if (s.napInFlight === ticket) s.napInFlight = null;
     if (valid()) {
-      s.napBusy = $("napLogin").inert = false;
-      if (!authCancelled && !document.hidden) s.napTimer = setTimeout(() => refreshNap(s), delay);
+      if (write) s.napBusy = $("napLogin").inert = false;
+      scheduleNap(s, delay);
     }
+  }
+}
+
+function onPlatformStatus(s, payload) {
+  if (payload?.online === undefined && !payload?.self_id &&
+      (payload?.status === "连接中" || payload?.status === "重连中")) return;
+
+  const refresh = () => {
+    s.platformStatusTimer = null;
+    if (!current(s) || document.hidden) return;
+    s.nextPlatformStatusRefresh = Date.now() + 200;
+    overview();
+    refreshNap(s, { force: true });
+  };
+  const delay = (s.nextPlatformStatusRefresh ?? 0) - Date.now();
+  if (delay <= 0) {
+    clearTimeout(s.platformStatusTimer);
+    refresh();
+  } else if (s.platformStatusTimer == null) {
+    s.platformStatusTimer = setTimeout(refresh, delay);
   }
 }
 
@@ -501,10 +551,10 @@ async function selectRole(id, force = false) {
     s.rooms = new Map(Object.entries(data.groups));
     $("botView").hidden = $("roleActions").hidden = false;
     header(s);
-    initMonitor(s);
+    initMonitor(s, { onPlatformStatus: payload => onPlatformStatus(s, payload) });
     initRules(s, {
       patchRole,
-      refreshNap,
+      refreshNap: () => refreshNap(s, { force: true }),
       navigate,
       overview,
       getBots: () => bots,
