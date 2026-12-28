@@ -16,8 +16,8 @@ def send(**msg):
     print(json.dumps(dict(jsonrpc="2.0", **msg)), flush=True)
 
 
-def update(kind, **data):
-    send(method="session/update", params={"sessionId": sid, "update": {"sessionUpdate": kind, **data}})
+def update(event_kind, **data):
+    send(method="session/update", params={"sessionId": sid, "update": {"sessionUpdate": event_kind, **data}})
 
 
 if __name__ == "__main__":
@@ -91,6 +91,10 @@ if __name__ == "__main__":
             prompt = params["prompt"][0]["text"]
             model = sessions[sid].get("agent-model")
             update("agent_thought_chunk", content={"type": "text", "text": "SECRET THOUGHT"})
+            if model in ("web", "local_search"):
+                source = "webSearch" if model == "web" else "mcpToolCall"
+                update("tool_call", toolCallId="q", kind="search", rawInput={"type": source})
+                update("tool_call_update", toolCallId="q", status="completed")
             if mode == "agent" and "RUN_TOOL" in prompt:
                 pending[sid] = mid
                 pending["perm_turn"] = (sid, mid)
@@ -107,12 +111,14 @@ if __name__ == "__main__":
                     },
                 )
                 continue
-            if "BLOCK" in prompt or model in ("tool", "tool_only", "tool_both"):
+            if "BLOCK" in prompt or model in ("tool", "tool_only", "tool_both", "ask_once"):
                 pending[sid] = mid
                 if model in ("tool_only", "tool_both"):
                     update("tool_call", toolCallId="read")
-                if model in ("tool", "tool_both"):
-                    send(id="perm", method="session/request_permission", params={"sessionId": sid})
+                if model in ("tool", "tool_both", "ask_once"):
+                    options_for_call = [{"kind": "allow_once", "optionId": "once"}] if model == "ask_once" else []
+                    send(id="perm", method="session/request_permission",
+                         params={"sessionId": sid, "options": options_for_call})
                 continue
             if model == "update":
                 send(id="unknown", method="fs/read_text_file", params={"sessionId": sid})
@@ -133,7 +139,8 @@ if __name__ == "__main__":
                 update("agent_message_chunk", content={"type": "text", "text": text})
             result = {"stopReason": "end_turn"}
         elif method == "session/cancel":
-            send(id=pending.pop(sid), result={"stopReason": "cancelled"})
+            if sid in pending:
+                send(id=pending.pop(sid), result={"stopReason": "cancelled"})
             continue
         elif method not in ("session/close", "session/set_model"):
             raise AssertionError(method)

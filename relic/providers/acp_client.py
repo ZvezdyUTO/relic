@@ -81,6 +81,7 @@ class AcpConnection:
         self, cfg: HarnessEntry, *, on_permission_rejected: Callable[[str], None] | None = None,
     ) -> None:
         self.cfg = cfg
+        self._web_search_only = cfg.get("web_search_only", False)
         self.on_permission_rejected = on_permission_rejected
         self.agent_info: dict = {}
         self.capabilities: dict = {}
@@ -210,7 +211,7 @@ class AcpConnection:
         if self.on_permission_rejected:
             with suppress(Exception):
                 self.on_permission_rejected(sid)
-        if turn and not turn.allow_tools:
+        if turn and (not turn.allow_tools or self._web_search_only):
             turn.abort.set_result(ToolCallRejectedError("ACP tool call rejected"))
 
     async def _server_message(self, msg: dict) -> None:
@@ -219,7 +220,7 @@ class AcpConnection:
         turn = self._prompts.get(sid)
         if "id" in msg:
             if msg["method"] == "session/request_permission":
-                if turn and turn.tools_active():
+                if turn and turn.tools_active() and not self._web_search_only:
                     opt_id = _pick_allow_permission_option(params)
                     if opt_id:
                         # Record tool side-effect BEFORE writing bytes so a drain/write error can never replay.
@@ -237,7 +238,7 @@ class AcpConnection:
                         await self._write({"id": msg["id"], "result": {"outcome": {"outcome": "cancelled"}}})
                 else:
                     await self._write({"id": msg["id"], "result": {"outcome": {"outcome": "cancelled"}}})
-                    if not (turn and turn.allow_tools):
+                    if self._web_search_only or not (turn and turn.allow_tools):
                         self._reject_tool(sid, turn)
             else:
                 await self._write({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
@@ -263,7 +264,13 @@ class AcpConnection:
                 with suppress(Exception):
                     turn.progress("模型深度思考中…")
             elif kind == "tool_call":
-                if turn.tools_active():
+                # Codex reports server-side web searches without requesting local permissions.
+                # A generic "search" can also be a workspace or MCP query.
+                raw = update.get("rawInput")
+                web_search = (
+                    update.get("kind") == "search" and isinstance(raw, dict) and raw.get("type") == "webSearch"
+                )
+                if turn.tools_active() and (not self._web_search_only or web_search):
                     if turn.on_tool_activity:
                         with suppress(Exception):
                             turn.on_tool_activity()

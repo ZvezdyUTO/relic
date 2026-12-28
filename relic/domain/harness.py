@@ -23,6 +23,7 @@ class HarnessEntry(TypedDict):
     session_max_turns: int
     session_idle_sec: int
     max_sessions: int
+    web_search_only: bool
 
 
 class RoutingSlot(TypedDict):
@@ -62,6 +63,9 @@ def validate_harness_entry(obj: dict) -> HarnessEntry:
     enabled = obj.get("enabled", False)
     if type(enabled) is not bool or obj.get("transport", "stdio") != "stdio":
         raise ValueError("无效的启用状态或通信方式")
+    web_search_only = obj.get("web_search_only", False)
+    if type(web_search_only) is not bool:
+        raise ValueError("web_search_only 必须为布尔值")
     mode = obj.get("session_mode", "persistent")
     if mode not in ("persistent", "oneshot"):
         raise ValueError("无效的会话模式")
@@ -72,7 +76,7 @@ def validate_harness_entry(obj: dict) -> HarnessEntry:
     shlex.split(args)
     return HarnessEntry(
         id=hid, name=_text(obj, "name", 64, hid), enabled=enabled, transport="stdio",
-        command=command, args=args, session_mode=mode,
+        command=command, args=args, session_mode=mode, web_search_only=web_search_only,
         session_max_turns=_integer(obj, "session_max_turns", 24, 1, 200),
         session_idle_sec=_integer(obj, "session_idle_sec", 1800, 60, 86400),
         max_sessions=_integer(obj, "max_sessions", 16, 1, 64),

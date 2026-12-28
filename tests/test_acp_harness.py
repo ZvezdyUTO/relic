@@ -63,6 +63,25 @@ class TestAcpHarness(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await conn.prompt(sid, blocks, 5, broken), "1: 今天不想上班")
         self.assertTrue(conn.alive)
 
+    async def test_web_only_harness_requires_tool_grant_and_never_approves_permissions(self):
+        base = entry(self.root, "a", mode="agent")
+        with self.assertRaises(ValueError):
+            validate_harness_config({"harnesses": [{**base, "web_search_only": "false"}]})
+        await self.pool.refresh_harness("a")
+        await self.pool.apply_config_hot({"harnesses": [{**base, "web_search_only": True}]})
+        target = replace(self.target, model="web")
+        with self.assertRaises(ToolCallRejectedError):
+            await self.pool.infer(target, self.req)
+        req = replace(self.req, allow_tools=True)
+        response = await self.pool.infer(target, req)
+        self.assertEqual(response.text, "1: 今天不想上班")
+        self.assertEqual(len(self.records("initialize")), 2)
+        for model in ("local_search", "tool_only", "ask_once"):
+            with self.subTest(model=model), self.assertRaises(ToolCallRejectedError):
+                await self.pool.infer(replace(target, model=model), req)
+        answers = [x["result"] for x in self.records(None) if x.get("id") == "perm"]
+        self.assertEqual(answers, [{"outcome": {"outcome": "cancelled"}}])
+
     async def test_session_notices_stay_out_of_chat_replies(self):
         response = await self.pool.infer(replace(self.target, model="notice"), self.req)
         self.assertEqual(response.text, "1: 今天不想上班")

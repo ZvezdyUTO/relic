@@ -236,7 +236,7 @@ class AcpHarnessPool:
         retired = []
         for hid, rt in list(self._runtimes.items()):
             entry = enabled.get(hid)
-            if entry and all(rt.cfg[k] == entry[k] for k in ("command", "args", "transport", "session_mode")):
+            if entry and all(rt.cfg[k] == entry[k] for k in ("command", "args", "transport", "session_mode", "web_search_only")):
                 rt.cfg = entry
                 continue
             retired.append(self._runtimes.pop(hid))

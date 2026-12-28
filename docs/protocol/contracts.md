@@ -45,6 +45,7 @@
 - **事件分页**：`GET /api/bots/{bot_id}/events` 按事件 ID 降序返回 `events`。不传 `before_id` 时从最新匹配事件开始。查询更早的记录时，保留原筛选条件并传入上一页最后一条已展示事件的 ID（正的 64 位有符号整数），只返回 ID 严格小于该值的事件。
 - **统一安全头**：正常响应与经 `HTTPException` 处理器返回的错误响应携带 `Cache-Control: no-store`、`Content-Security-Policy`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`（未捕获的 500 异常绕过该中间件注入）。
 - **CSRF 与鉴权门禁**：所有请求校验 `Host == expected_host`；除 Webhook 入站端点外，所有 `POST`/`PUT`/`DELETE` 要求 `X-Relic: 1` 且若带 `Origin` 则须严格等于服务 origin；启用 `RELIC_ADMIN_TOKEN` 后所有 `/api/` 端点要求 `X-Admin-Token`（恒定时间比较）。
+- **仅网页搜索**。ACP 实例可设置 `web_search_only=true`（默认关闭）。只有角色和当前轮都允许工具时才接受 `kind=search` 且 `rawInput.type=webSearch` 的工具调用通知，拒绝所有权限申请，包括单次授权。变更此项会重建该实例连接。调用通知可能晚于工具执行，部署时仍须在 Harness 内禁用其他工具并独立隔离工作环境。
 - **ACP 会话通知**。初始化时通过 `clientCapabilities.session.notices` 声明支持结构化通知。支持该能力的 Harness 可用 `notice` 单独发送启动警告，插话判断和回复正文只收集 `agent_message_chunk` 的文本。
 - **原生 ACP 会话续接**。分群设置 `model_fallback="none"` 限定所选 ACP 实例，省略时仍走默认降级链。AI 直回可再设 `model_session="resume"`，正式回复只允许用持久实例原生恢复已绑定会话，工具必须关闭。管理员在角色的 `acp_sessions.json` 中按实例、角色、群聊写入原生 ID，例如 `{"local:cat:12345":{"pinned":true,"acp_session_id":"existing-session-id"}}`。同一实例内每群独占一个 ID。修改绑定后关闭相应活跃会话再生效。自动缓存写入或回收不会覆盖固定 ID。沙盒、观察试跑与主动判断不读取正式绑定。
 - **角色称呼**。注册或更新角色时可在 `platform_config.mention_aliases` 传入至多 32 个别名，每个为不超过 40 字的非空单行文本。省略保留，空数组清除。去掉链接后的消息正文包含任一称呼即视为叫名，忽略大小写。别名不改变角色名和管理指令。
