@@ -490,7 +490,9 @@ def build_ai_inference_request(
         allow_tools=ctx.allow_tools,
         workspace_dir=ctx.workspace_dir,
         image_cue=AI_IMAGE_CUE,
-        expose_session_key=bool(session_key and ctx.bot_id and not ctx.dry_run and not ctx.sandbox),
+        resume_only=bool(
+            not ctx.dry_run and not ctx.sandbox and (ctx.chat_model_override or {}).get("model_session") == "resume"
+        ),
     )
 
 
@@ -783,6 +785,7 @@ class DirectAISelector:
 
                     if (
                         isinstance(exc, ContextLengthError)
+                        and not req.resume_only
                         and not shrunk_on_ctx_err
                         and (len(active_ctx.rows) > 8 or active_stickers.count > 0 or bool(eff_session_key))
                     ):

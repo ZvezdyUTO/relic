@@ -305,7 +305,7 @@ def _validate_reply_policy(raw: Any) -> dict[str, Any]:
 
 _MODEL_FIELDS = {
     "model_backend": 64, "model_id": 160, "gate_model_id": 160, "model_effort": 40,
-    "gate_model_effort": 40, "model_fallback": 4,
+    "gate_model_effort": 40, "model_fallback": 4, "model_session": 6,
 }
 
 
@@ -317,7 +317,8 @@ def _model_fields(ov: dict[str, Any], *, strict: bool) -> dict[str, str]:
             continue
         if not (isinstance(value, str) and len(value) <= limit and value.isprintable()
                 and (key != "model_backend" or valid_backend(value))
-                and (key != "model_fallback" or value in ("", "none"))):
+                and (key != "model_fallback" or value in ("", "none"))
+                and (key != "model_session" or value in ("", "resume"))):
             if strict:
                 raise ValueError(f"分群模型配置 {key} 无效")
             continue
@@ -327,6 +328,10 @@ def _model_fields(ov: dict[str, Any], *, strict: bool) -> dict[str, str]:
         if strict:
             raise ValueError("禁止降级时须指定 ACP Harness")
         fields.pop("model_fallback")
+    if "model_session" in fields and fields.get("model_fallback") != "none":
+        if strict:
+            raise ValueError("固定续接会话须指定 ACP Harness 并禁止降级")
+        fields.pop("model_session")
     return fields
 
 

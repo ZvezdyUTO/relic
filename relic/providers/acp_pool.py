@@ -71,6 +71,7 @@ class _Session:
     turns: int = 0
     sent_avoid: set[str] | None = None
     resumed: bool = False
+    resume_only: bool = False
     state: str = "idle"
     detail: str = ""
     last_latency_ms: int = 0
@@ -99,7 +100,17 @@ def _store_entry(path: str, key: str, update: dict | None = None) -> dict:
     if not isinstance(data, dict):
         data = {}
     if update is None:
-        return data.get(key) or {}
+        saved = data.get(key)
+        if not isinstance(saved, dict):
+            return {}
+        if saved.get("pinned"):
+            prefix = key.partition(":")[0] + ":"
+            if any(k != key and k.startswith(prefix) and isinstance(v, dict)
+                   and v.get("acp_session_id") == saved.get("acp_session_id") for k, v in data.items()):
+                raise InferenceError("Ambiguous ACP session binding")
+        return saved
+    if isinstance(data.get(key), dict) and data[key].get("pinned") is True:
+        return data[key]
     if update:
         data[key] = update
     else:
@@ -285,6 +296,7 @@ class AcpHarnessPool:
         if (
             s.conn is conn
             and s.acp_session_id
+            and s.resume_only == req.resume_only
             and digest == s.system_digest
             and s.allow_tools == target_tools
             and s.cwd == target_cwd
@@ -300,13 +312,29 @@ class AcpHarnessPool:
         s.cwd, s.workspace_dir = target_cwd, req_ws
         s.sent_avoid = None
         s.resumed, s.turns, s.model, s.effort, s.acp_session_id = False, 0, "", "", ""
+        s.resume_only = req.resume_only
+        if req.resume_only:
+            # Explicit bindings are operator-owned. Expiry may close a handle but never erase its identity.
+            if not conn.capabilities["resume"] or not s.store or target_tools:
+                raise InferenceError("Native ACP resume unavailable for this session")
+            saved = await self._store(s)
+            sid = saved.get("acp_session_id")
+            if (saved.get("pinned") is not True or saved.get("allow_tools") or saved.get("workspace_dir")
+                    or not isinstance(sid, str) or not sid.strip()):
+                raise InferenceError("Missing or incompatible ACP session binding")
+            result = await conn.resume_session(sid, target_cwd)
+            if result.get("sessionId", result.get("session_id", sid)) != sid:
+                raise InferenceError("ACP resumed an unexpected session")
+            # External history does not attest to the current persona, model or sticker catalog.
+            s.acp_session_id, s.resumed = sid, True
+            return
         # Never resume an ephemeral-temp-dir tool session across restarts (old temp dir is gone).
         can_resume = conn.capabilities["resume"] and s.store and (not target_tools or bool(req_ws))
         if can_resume:
             saved = await self._store(s)
             saved_tools = bool(saved.get("allow_tools", False)) if isinstance(saved, dict) else False
             saved_ws = str(saved.get("workspace_dir", "")) if isinstance(saved, dict) else ""
-            if (isinstance(saved, dict) and saved.get("system_digest") == digest
+            if (isinstance(saved, dict) and not saved.get("pinned") and saved.get("system_digest") == digest
                     and saved_tools == target_tools and saved_ws == req_ws
                     and type(saved.get("turns")) is int and 0 < saved["turns"] < s.max_turns
                     and saved.get("acp_session_id")):
@@ -327,7 +355,8 @@ class AcpHarnessPool:
         if s.temp_dir is not None:
             s.temp_dir.cleanup()
             s.temp_dir = None
-        await self._store(s, {})
+        if not s.resume_only:
+            await self._store(s, {})
 
     async def _evict(self, rt: _HarnessRuntime, current: _Session) -> None:
         sessions = [s for s in self._sessions.values() if s.harness_id == current.harness_id]
@@ -482,12 +511,11 @@ class AcpHarnessPool:
         self._state(s, "thinking")
         reply = await s.conn.prompt(
             s.acp_session_id, blocks, req.timeout, update,
-            session_key=req.session_key if req.expose_session_key else "",
             allow_tools=req.allow_tools, is_tool_allowed=is_tool_allowed, on_tool_activity=on_tool_activity,
         )
         s.turns += 1
         s.sent_avoid = set(req.avoid_lines)
-        if s.store and s.conn.capabilities["resume"] and (not s.allow_tools or bool(s.workspace_dir)):
+        if not s.resume_only and s.store and s.conn.capabilities["resume"] and (not s.allow_tools or bool(s.workspace_dir)):
             await self._store(s, {"acp_session_id": s.acp_session_id, "system_digest": s.system_digest,
                                   "allow_tools": s.allow_tools, "workspace_dir": s.workspace_dir,
                                   "turns": s.turns, "model": s.model, "effort": s.effort})

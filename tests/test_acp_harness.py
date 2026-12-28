@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 from relic.domain.harness import harness_from_env, validate_harness_config
 from relic.domain.inference import (
-    BackendTimeoutError, ContextLengthError, ImageAttachment, InferenceRequest, QuotaExceededError,
+    BackendTimeoutError, ContextLengthError, ImageAttachment, InferenceError, InferenceRequest, QuotaExceededError,
     RouteTarget, ToolCallRejectedError,
 )
 from relic.observability.bus import ModelMonitorBus
@@ -299,31 +299,66 @@ class TestAcpHarness(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(draft.attempts[0]["tier"], "primary")
             self.assertEqual(action["bubbles"], ["今天不想上班"])
 
-    async def test_session_bridge_requires_live_ai_and_peer_opt_in(self):
+    async def test_bound_native_session_reapplies_persona_and_images_after_eviction(self):
+        path = Path(self.req.session_store_path)
+        bindings = {"a:bot:room": {"pinned": True, "acp_session_id": "prior-id"},
+                    "a:bot:other": {"pinned": True, "acp_session_id": "second-id"}}
+        path.write_text(json.dumps(bindings))
+        await self.pool.apply_config_hot({"harnesses": [{**entry(self.root), "session_max_turns": 1}]})
+        req = replace(self.req, resume_only=True, images=(ImageAttachment("image/jpeg", b"pic"),))
+        for turn in (req, req, replace(req, session_key="bot:other"), req):
+            result = await self.pool.infer(self.target, turn)
+            self.assertEqual(result.session_id, "prior-id" if turn is req else "second-id")
+        await self.pool.close_all_sessions()
+        self.assertEqual((await self.pool.infer(self.target, req)).session_id, "prior-id")
+        self.assertEqual(len(self.records("session/new")), 1)  # catalog probe only
+        self.assertEqual(len(self.records("session/resume")), 5)
+        for item in self.records("session/prompt"):
+            blocks = item["params"]["prompt"]
+            self.assertIn("规则", blocks[0]["text"])
+            self.assertEqual(blocks[1]["type"], "image")
+            self.assertNotIn("_meta", item["params"])
+        self.assertEqual(json.loads(path.read_text()), bindings)
+
+    async def test_bound_native_session_fails_closed_and_isolates_simulation(self):
         from relic.domain.pipeline import TurnContext
         from relic.pipeline.decision.catalog import build_sticker_catalog
         from relic.pipeline.decision.direct_ai import build_ai_inference_request
 
-        ctx = TurnContext("bot", "角色", "12345", [("1", "群友", "在吗")], True, reply_mode="ai")
-        def request(**changes):
-            return build_ai_inference_request(
-                replace(ctx, **changes), build_sticker_catalog(()), session_key="bot:12345",
-            )
-
-        await self.pool.infer(self.target, request())
-        self.assertNotIn("_meta", self.records("session/prompt")[0]["params"])
-        bridge = {**entry(self.root, "b", "bridge"), "session_mode": "oneshot"}
-        await self.pool.apply_config_hot({"harnesses": [bridge]})
-        for req in (request(), request(sandbox=True), request(dry_run=True), self.req, InferenceRequest("快判")):
-            await self.pool.infer(replace(self.target, backend="acp:b"), req)
-        live, *isolated = self.records("session/prompt", "b")
-        self.assertEqual(live["params"]["_meta"], {"relic/sessionKey": "bot:12345"})
-        self.assertTrue(all("_meta" not in item["params"] for item in isolated))
+        override = {"model_backend": "acp:a", "model_fallback": "none", "model_session": "resume"}
+        ctx = TurnContext("bot", "角色", "room", [("1", "群友", "在吗")], True,
+                          reply_mode="ai", chat_model_override=override)
+        for changes in ({"sandbox": True}, {"dry_run": True}):
+            ephemeral = build_ai_inference_request(replace(ctx, **changes), build_sticker_catalog(()))
+            self.assertFalse(ephemeral.resume_only)
+        req = build_ai_inference_request(ctx, build_sticker_catalog(()), session_key="bot:room",
+                                         session_store_path=self.req.session_store_path)
+        self.assertTrue(req.resume_only)
+        path = Path(self.req.session_store_path)
+        item = {"pinned": True, "acp_session_id": "x"}
+        for bad in ({}, {"a:bot:room": item, "a:bot:other": item}, {"b:bot:room": item},
+                    {"a:bot:room": dict(item, allow_tools=True)}):
+            path.write_text(json.dumps(bad))
+            with self.assertRaises(InferenceError):
+                await self.pool.infer(self.target, req)
+        path.write_text(json.dumps({"a:bot:room": item}))
+        with patch.object(AcpConnection, "resume_session", side_effect=InferenceError("failed")):
+            with self.assertRaises(InferenceError):
+                await self.pool.infer(self.target, req)
+        with patch.object(AcpConnection, "resume_session", return_value={"sessionId": "other"}):
+            with self.assertRaises(InferenceError):
+                await self.pool.infer(self.target, req)
+        with self.assertRaises(InferenceError):
+            await self.pool.infer(self.target, replace(req, allow_tools=True))
+        self.assertEqual(len(self.records("session/new")), 1)
+        self.assertFalse(self.records("session/prompt"))
+        self.assertEqual((await self.pool.infer(self.target, req)).session_id, "x")
 
     async def test_group_without_fallback_never_uses_global_routes(self):
         panel = CharacterPanel(self.root / "panel")
         rev, data = panel.state()
-        room = {"model_backend": "acp:b", "model_id": "m2", "model_fallback": "none", "gate_model_id": "gate"}
+        room = {"model_backend": "acp:b", "model_id": "m2", "model_fallback": "none", "gate_model_id": "gate",
+                "model_session": "resume"}
         data["group_policies"] = {"12345": room}
         panel.save(rev, data)
         self.assertEqual(panel.snapshot("12345")["chat_model_override"], room)
@@ -335,7 +370,8 @@ class TestAcpHarness(unittest.IsolatedAsyncioTestCase):
         self.cfg["harnesses"][1]["enabled"] = False
         self.assertEqual(gateway.tier_specs(chat_override=room), [])
         self.assertIsNone(gateway.proactive_gate_spec(chat_override=room))
-        for invalid in ({"model_fallback": "none"}, {**room, "model_fallback": "oops"}):
+        for invalid in ({"model_fallback": "none"}, {**room, "model_fallback": "oops"},
+                        {"model_backend": "acp:b", "model_session": "resume"}):
             rev, data = panel.state()
             data["group_policies"] = {"12345": invalid}
             with self.assertRaises(ValueError):

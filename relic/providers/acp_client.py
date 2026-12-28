@@ -130,9 +130,7 @@ class AcpConnection:
         caps = result.get("agentCapabilities", result.get("agent_capabilities", {}))
         prompt = caps.get("promptCapabilities", caps.get("prompt_capabilities", {}))
         sessions = caps.get("sessionCapabilities", caps.get("session_capabilities", {}))
-        meta = caps.get("_meta")
         self.capabilities = {
-            "session_key": isinstance(meta, dict) and meta.get("relic/sessionKey") is True,
             "image": bool(prompt.get("image")),
             **{key: key in sessions and sessions[key] not in (None, False) for key in ("resume", "close")},
         }
@@ -340,17 +338,15 @@ class AcpConnection:
     async def prompt(
         self, session_id: str, blocks: list[dict], timeout: float,
         on_update: Callable[[str], None] | None = None, *, allow_tools: bool = False,
-        session_key: str = "",
         is_tool_allowed: Callable[[], bool] | None = None,
         on_tool_activity: Callable[[], None] | None = None,
     ) -> str:
         turn = self._prompts[session_id] = _Prompt(
             on_update, allow_tools, is_tool_allowed=is_tool_allowed, on_tool_activity=on_tool_activity,
         )
-        params: dict[str, Any] = {"sessionId": session_id, "prompt": blocks}
-        if session_key and self.capabilities.get("session_key"):
-            params["_meta"] = {"relic/sessionKey": session_key}
-        rpc = asyncio.create_task(self._rpc("session/prompt", params, prompt_turn=turn))
+        rpc = asyncio.create_task(
+            self._rpc("session/prompt", {"sessionId": session_id, "prompt": blocks}, prompt_turn=turn)
+        )
         try:
             done, _ = await asyncio.wait((rpc, turn.abort), timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
             if turn.abort.done():

@@ -63,8 +63,6 @@ if __name__ == "__main__":
             result = {"agentInfo": {"name": "Mock"}, "agentCapabilities": {
                 "promptCapabilities": {"image": mode != "blind"}, "sessionCapabilities": {"close": {}, "resume": {}},
             }}
-            if mode == "bridge":
-                result["agentCapabilities"]["_meta"] = {"relic/sessionKey": True}
             if mode == "legacy":
                 result = {"agent_info": {"name": "Legacy"}, "agent_capabilities": {
                     "prompt_capabilities": {"image": True}, "session_capabilities": {"close": {}},

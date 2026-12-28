@@ -33,7 +33,7 @@ class InferenceRequest:
     allow_tools: bool = False
     workspace_dir: str = ""
     image_cue: str = ""
-    expose_session_key: bool = False
+    resume_only: bool = False
 
 
 def compute_system_digest(system_instruction: str, corpus_block: str) -> str:
