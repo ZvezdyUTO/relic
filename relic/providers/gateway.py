@@ -213,6 +213,8 @@ class OpenAICompatGateway:
                 "backend": backend, "model": model, "effort": effort,
                 "pool": same.pool if same else "", "timeout": routing["primary"]["timeout"],
             }, self._chat_model if backend == "openai" else "")
+            if chat_override.get("model_fallback") == "none":
+                return [override] if override else []
             if override:
                 unique = {}
                 for target in [override, *targets]:
@@ -372,6 +374,8 @@ class OpenAICompatGateway:
             "pool": base.pool if base and model == base.model else "",
             "timeout": routing["proactive_gate"]["timeout"],
         })
+        if chat_override.get("model_fallback") == "none":
+            return override
         return override or gate
 
     async def check_proactive_worthwhile(

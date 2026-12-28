@@ -307,6 +307,7 @@ class BotManager:
                 owner=entry["owner"],
                 self_id=entry["self_id"] or "",
                 name=entry["name"],
+                aliases=tuple((entry.get("platform_config_dict") or {}).get("mention_aliases") or ()),
                 bot_id=bot_id,
                 platform=platform,
                 driver=driver,

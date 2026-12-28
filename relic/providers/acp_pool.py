@@ -482,6 +482,7 @@ class AcpHarnessPool:
         self._state(s, "thinking")
         reply = await s.conn.prompt(
             s.acp_session_id, blocks, req.timeout, update,
+            session_key=req.session_key if req.expose_session_key else "",
             allow_tools=req.allow_tools, is_tool_allowed=is_tool_allowed, on_tool_activity=on_tool_activity,
         )
         s.turns += 1

@@ -490,6 +490,7 @@ def build_ai_inference_request(
         allow_tools=ctx.allow_tools,
         workspace_dir=ctx.workspace_dir,
         image_cue=AI_IMAGE_CUE,
+        expose_session_key=bool(session_key and ctx.bot_id and not ctx.dry_run and not ctx.sandbox),
     )
 
 

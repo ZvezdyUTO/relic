@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from relic.domain.settings import DEFAULT_REPLY_MODE, REPLY_MODES
 from relic.domain.trace import EventLogEntry
 from relic.web.deps import WebContext
 from relic.web.security import read_json_bounded

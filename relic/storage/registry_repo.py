@@ -326,6 +326,13 @@ class RegistryRepo:
                         continue
                     merged_pcfg[k] = v
 
+            aliases = merged_pcfg.get("mention_aliases", [])
+            if not isinstance(aliases, list) or len(aliases) > 32 or not all(
+                isinstance(a, str) and a.strip() == a and 0 < len(a) <= 40 and a.isprintable()
+                for a in aliases
+            ):
+                raise ValueError("称呼别名须为最多 32 个非空单行文本，每项不超过 40 字")
+
             bound_self_id = (existing["self_id"] if existing and existing["self_id"] else "") or (
                 prev_acct["self_id"] if prev_acct else ""
             )
@@ -673,6 +680,7 @@ class RegistryRepo:
     @staticmethod
     def public_platform_config(pcfg: dict[str, Any]) -> dict[str, Any]:
         return {
+            "mention_aliases": pcfg.get("mention_aliases", []),
             "callback_url": str(pcfg.get("callback_url") or ""),
             "has_inbound_secret": bool(pcfg.get("inbound_secret")),
             "has_outbound_token": bool(pcfg.get("outbound_token")),

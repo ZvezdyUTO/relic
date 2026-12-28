@@ -299,6 +299,48 @@ class TestAcpHarness(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(draft.attempts[0]["tier"], "primary")
             self.assertEqual(action["bubbles"], ["今天不想上班"])
 
+    async def test_session_bridge_requires_live_ai_and_peer_opt_in(self):
+        from relic.domain.pipeline import TurnContext
+        from relic.pipeline.decision.catalog import build_sticker_catalog
+        from relic.pipeline.decision.direct_ai import build_ai_inference_request
+
+        ctx = TurnContext("bot", "角色", "12345", [("1", "群友", "在吗")], True, reply_mode="ai")
+        def request(**changes):
+            return build_ai_inference_request(
+                replace(ctx, **changes), build_sticker_catalog(()), session_key="bot:12345",
+            )
+
+        await self.pool.infer(self.target, request())
+        self.assertNotIn("_meta", self.records("session/prompt")[0]["params"])
+        bridge = {**entry(self.root, "b", "bridge"), "session_mode": "oneshot"}
+        await self.pool.apply_config_hot({"harnesses": [bridge]})
+        for req in (request(), request(sandbox=True), request(dry_run=True), self.req, InferenceRequest("快判")):
+            await self.pool.infer(replace(self.target, backend="acp:b"), req)
+        live, *isolated = self.records("session/prompt", "b")
+        self.assertEqual(live["params"]["_meta"], {"relic/sessionKey": "bot:12345"})
+        self.assertTrue(all("_meta" not in item["params"] for item in isolated))
+
+    async def test_group_without_fallback_never_uses_global_routes(self):
+        panel = CharacterPanel(self.root / "panel")
+        rev, data = panel.state()
+        room = {"model_backend": "acp:b", "model_id": "m2", "model_fallback": "none", "gate_model_id": "gate"}
+        data["group_policies"] = {"12345": room}
+        panel.save(rev, data)
+        self.assertEqual(panel.snapshot("12345")["chat_model_override"], room)
+        self.cfg["routing"]["proactive_gate"].update(backend="acp:a", model="global")
+        gateway = OpenAICompatGateway(lambda: {"harness": self.cfg}, acp_pool=self.pool)
+        self.addAsyncCleanup(gateway.close)
+        self.assertEqual([t.backend for t in gateway.tier_specs(chat_override=room)], ["acp:b"])
+        self.assertEqual(gateway.proactive_gate_spec(chat_override=room).backend, "acp:b")
+        self.cfg["harnesses"][1]["enabled"] = False
+        self.assertEqual(gateway.tier_specs(chat_override=room), [])
+        self.assertIsNone(gateway.proactive_gate_spec(chat_override=room))
+        for invalid in ({"model_fallback": "none"}, {**room, "model_fallback": "oops"}):
+            rev, data = panel.state()
+            data["group_policies"] = {"12345": invalid}
+            with self.assertRaises(ValueError):
+                panel.save(rev, data)
+
     async def test_group_policy_roundtrip_and_override(self):
         panel = CharacterPanel(self.root / "panel")
         rev, data = panel.state()

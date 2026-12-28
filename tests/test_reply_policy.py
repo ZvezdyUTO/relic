@@ -271,6 +271,32 @@ class TestReplyPolicy(unittest.TestCase):
         self.assertEqual(local_act["action"], "reply")
         self.assertEqual(len(local_act["bubbles"]), 3)
 
+    def test_mention_aliases_are_literal_and_ignore_urls(self) -> None:
+        async def scenario():
+            with tempfile.TemporaryDirectory() as td:
+                reg = RegistryRepo(Path(td))
+                url = "ws://127.0.0.1:18786"
+                for invalid in ("demo", [" "], [1], ["a"] * 33):
+                    with self.assertRaises(ValueError):
+                        reg.register("bot", "角色", url, platform_config={"mention_aliases": invalid})
+                reg.register("bot", "角色", url, platform_config={"mention_aliases": ["小猫", "Demo"]})
+                reg.register("bot", "角色", url)
+                aliases = reg.get("bot")["platform_config_dict"]["mention_aliases"]
+                store = ChatStateRepo(Path(td) / "state.db")
+                bot = BotEngine(store, _FakeEngine([]), _RecordingSender(), None, "10001", aliases=tuple(aliases))
+                try:
+                    with patch.object(bot, "_schedule_direct") as direct:
+                        for i, text in enumerate(("小猫在吗", "DEMO!", "https://example.com/demo")):
+                            bot.receive(IncomingEvent(
+                                platform="onebot_v11", self_id="10001", chat_type="group", chat_id="88888",
+                                chat_key="88888", message_id=str(i + 1), sender_id="77777", sender_name="群友",
+                                text=text,
+                            ))
+                        self.assertEqual(direct.call_count, 2)
+                finally:
+                    store.close()
+        asyncio.run(scenario())
+
     def test_mention_suppression_formula(self) -> None:
         pol = {
             "mention_suppress_enabled": True,

@@ -25,6 +25,7 @@ from relic.observability.bus import BotLiveBus
 from relic.observability.logger import bind_log_context, get_logger
 from relic.observability.tracer import TurnTraceBuilder, new_trace_id
 from relic.pipeline.decision.coordinator import DEFAULT_DECISION_COORDINATOR, DecisionCoordinator
+from relic.pipeline.decision.direct_ai import is_trusted_ai_draft
 from relic.pipeline.ingestion.text_utils import clean_text, is_usable_message, strip_leading_bot_mention
 from relic.platforms.registry import get_platform_driver
 from relic.providers.media import save_sticker_bytes, sticker_text
@@ -117,6 +118,7 @@ class BotEngine:
         name: str = "机器人",
         *,
         bot_id: str = "",
+        aliases: tuple[str, ...] = (),
         platform: str = "onebot_v11",
         driver: PlatformDriver | None = None,
         coordinator: DecisionCoordinator | None = None,
@@ -129,6 +131,7 @@ class BotEngine:
         self.platform = platform
         self.driver = driver or get_platform_driver(platform)
         self.name = name
+        self.aliases = tuple(alias.casefold() for alias in aliases if alias)
         self.store = store
         self.engine = engine
         self.send = send
@@ -754,7 +757,8 @@ class BotEngine:
 
         address = LINK_RE.sub(" ", text)
         shared_link = address != text
-        named = bool(self.name) and self.name.casefold() in address.casefold()
+        folded = address.casefold()
+        named = (bool(self.name) and self.name.casefold() in folded) or any(a in folded for a in self.aliases)
         parent = self.store.parent(chat, ev.reply_to_id) if ev.reply_to_id else None
         direct = (
             private
@@ -1650,7 +1654,7 @@ class BotEngine:
                         skip_timer_batch("proactive_cooldown" if active else "entered_quiet_hours")
                     return
 
-                if not manual and suppression["active"] and suppression["proactive_pass_prob"] < 1.0:
+                if suppression["active"] and suppression["proactive_pass_prob"] < 1.0:
                     pro_roll = self.rng.random()
                     policy_trace["proactive_suppress_roll"] = round(pro_roll, 4)
                     if pro_roll >= suppression["proactive_pass_prob"]:
