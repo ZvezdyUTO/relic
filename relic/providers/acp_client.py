@@ -123,7 +123,8 @@ class AcpConnection:
 
     async def initialize(self) -> None:
         result = await self._rpc("initialize", {
-            "protocolVersion": 1, "clientCapabilities": {},
+            # Without notice support, some agents emit startup warnings as assistant text.
+            "protocolVersion": 1, "clientCapabilities": {"session": {"notices": {}}},
             "clientInfo": {"name": "relic", "version": APP_VERSION},
         })
         self.agent_info = result.get("agentInfo", result.get("agent_info", {}))

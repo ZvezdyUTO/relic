@@ -58,7 +58,7 @@ if __name__ == "__main__":
                         send(id=prompt_mid, result={"stopReason": "cancelled"})
             continue
         if method == "initialize":
-            assert params["protocolVersion"] == 1 and params["clientCapabilities"] == {}
+            assert params["protocolVersion"] == 1 and params["clientCapabilities"]["session"]["notices"] == {}
             assert params["clientInfo"]["name"] == "relic"
             result = {"agentInfo": {"name": "Mock"}, "agentCapabilities": {
                 "promptCapabilities": {"image": mode != "blind"}, "sessionCapabilities": {"close": {}, "resume": {}},
@@ -123,6 +123,8 @@ if __name__ == "__main__":
                 message = "quota exceeded retry after 60s" if model == "quota" else "maximum context length"
                 send(id=mid, error={"code": -32000, "message": message})
                 continue
+            if model == "notice":
+                update("notice", severity="warning", title="Internal startup warning")
             if model == "gate":
                 reply = "是" if "值得接话" in prompt else "否"
             else:

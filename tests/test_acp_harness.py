@@ -63,6 +63,10 @@ class TestAcpHarness(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await conn.prompt(sid, blocks, 5, broken), "1: 今天不想上班")
         self.assertTrue(conn.alive)
 
+    async def test_session_notices_stay_out_of_chat_replies(self):
+        response = await self.pool.infer(replace(self.target, model="notice"), self.req)
+        self.assertEqual(response.text, "1: 今天不想上班")
+
     async def test_model_efforts_cache_probe_and_live_switch(self):
         catalog = (await self.pool.refresh_harness("a"))["catalog"]
         self.assertEqual(catalog["defaults"], {"model": "m1", "effort": "low"})
