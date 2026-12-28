@@ -44,6 +44,10 @@ export function resetHiddenCorpus(s) {
   return true;
 }
 
+export function ruleDefaults(state, key) {
+  return key === "proactive_interval" || key === "poke_policy" ? state : state.reply_policy;
+}
+
 // 只合并不同字段的单群参数。白名单与保险需要用户按最新授权范围重新确认。
 function mergeGroupPolicies(base, local, remote) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -55,7 +59,7 @@ function mergeGroupPolicies(base, local, remote) {
     const before = policy(base), after = policy(local), next = { ...policy(remote) };
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
       if (same(before[key], after[key])) continue;
-      const fallback = state => key === "proactive_interval" ? state[key] : state.reply_policy[key];
+      const fallback = state => ruleDefaults(state, key)[key];
       if (!same(next[key], before[key]) || !same(fallback(base), fallback(remote))) return null;
       if (Object.hasOwn(after, key)) next[key] = after[key];
       else delete next[key];

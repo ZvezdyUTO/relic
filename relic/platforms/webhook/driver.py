@@ -74,7 +74,8 @@ def webhook_event_to_incoming(
     """Normalize a Generic Webhook JSON payload into IncomingEvent."""
     if not isinstance(event, dict):
         return None
-    if event.get("event_type", "message") != "message":
+    ev_type = str(event.get("event_type", "message") or "message").strip().lower()
+    if ev_type not in ("message", "poke"):
         return None
     event_self = str(event.get("self_id") or "")
     if bound_self_id and event_self != bound_self_id:
@@ -93,6 +94,13 @@ def webhook_event_to_incoming(
     if effective_self and sender_id == effective_self:
         return None
 
+    target_id = str(event.get("target_id") or "").strip()
+    if ev_type == "poke":
+        if target_id and effective_self and target_id != effective_self:
+            return None
+        if not target_id:
+            target_id = effective_self
+
     if chat_type == "private":
         chat_id = sender_id
         chat_key = f"private:{sender_id}"
@@ -102,12 +110,16 @@ def webhook_event_to_incoming(
             return None
         chat_key = chat_id
 
-    text = str(event.get("text") or "").strip()[:2000]
-    mentioned_bot = bool(event.get("mentioned_bot") or event.get("mentioned"))
-    if not text and mentioned_bot:
-        text = bot_name or "[@你]"
-    if not text:
-        return None
+    if ev_type == "poke":
+        text = str(event.get("text") or "[戳了戳你]").strip()[:200] or "[戳了戳你]"
+        mentioned_bot = True
+    else:
+        text = str(event.get("text") or "").strip()[:2000]
+        mentioned_bot = bool(event.get("mentioned_bot") or event.get("mentioned"))
+        if not text and mentioned_bot:
+            text = bot_name or "[@你]"
+        if not text:
+            return None
 
     raw_files = event.get("files") if isinstance(event.get("files"), list) else []
     files: list[tuple[str, str]] = []
@@ -142,6 +154,8 @@ def webhook_event_to_incoming(
         sender_id=sender_id,
         sender_name=str(event.get("sender_name") or "").strip(),
         text=text,
+        event_type=ev_type,
+        target_id=target_id,
         mentioned_bot=mentioned_bot,
         mentions_other=bool(event.get("mentions_other", False)),
         reply_to_id=reply_to,
@@ -232,7 +246,12 @@ class WebhookSender:
             "action": kind,
             "index": index,
         }
-        if kind == "sticker":
+        if kind == "poke":
+            target_uid = str(action.get("user_id") or (chat_id if chat_type == "private" else "")).strip()
+            if not target_uid or not GENERIC_USER_ID_RE.fullmatch(target_uid):
+                raise ValueError("invalid poke target user_id")
+            payload["user_id"] = target_uid
+        elif kind == "sticker":
             ref = self.stickers.get(action["id"], "")
             if not ref:
                 raise ValueError("sticker asset missing")

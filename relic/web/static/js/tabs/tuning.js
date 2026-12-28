@@ -1,6 +1,9 @@
 import { $, button, icon, node, toggle } from "../dom.js";
+import { createPokeCard, describePokeChange, pokeChanges } from "./poke.js";
+import { ruleDefaults } from "./settings-draft.js";
 
 const INTERVAL = "proactive_interval";
+const POKE = "poke_policy";
 export const MAX_INTERVAL = 604800;
 const COOLDOWN = "text_cooldown_sec";
 const RECENT = "text_avoid_recent_count";
@@ -28,11 +31,12 @@ const sections = [
   ]],
 ];
 const labels = new Map(sections.flatMap(section => section[3]));
+labels.set(POKE, "被戳反应");
 export const ruleOverrideCount = overrides => Object.keys(overrides || {}).filter(key => labels.has(key)).length;
 const unit = key => key === "hourly_chat_bubbles" || key === RECENT ? "条" : "轮";
 const percent = value => Number((value * 100).toFixed(2));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const base = (state, key) => key === INTERVAL ? state[key] : state.reply_policy[key];
+const base = (state, key) => ruleDefaults(state, key)[key];
 
 function duration(seconds) {
   if (!seconds) return "关闭";
@@ -73,11 +77,12 @@ function putGroup(state, id, overrides) {
 // 仅记录被覆盖的字段，回退时不触碰白名单、回复开关或其他设置。
 function globalEdit(state, key, value) {
   const previous = base(state, key);
+  const nextValue = key === POKE ? { ...previous, ...value } : value;
   const removed = Object.entries(state.group_policies)
     .filter(([, overrides]) => Object.hasOwn(overrides, key))
     .map(([id, overrides]) => [id, overrides[key]]);
   return (target, undo = false) => {
-    (key === INTERVAL ? target : target.reply_policy)[key] = structuredClone(undo ? previous : value);
+    ruleDefaults(target, key)[key] = structuredClone(undo ? previous : nextValue);
     for (const [id, original] of removed) {
       const next = { ...group(target, id) };
       if (undo) next[key] = structuredClone(original);
@@ -87,7 +92,7 @@ function globalEdit(state, key, value) {
   };
 }
 
-export function initTuning(s, { changed, savePolicy }) {
+export function initTuning(s, { changed, savePolicy, supportsPoke = !!s.state.poke_policy }) {
   const root = $("tuning");
   const cards = node("div", null, "tc-grid");
   const footer = node("div", null, "tc-footer");
@@ -101,7 +106,6 @@ export function initTuning(s, { changed, savePolicy }) {
   dialog.setAttribute("aria-labelledby", "tc-question");
   feedback.hidden = revert.hidden = true;
   footer.append(locate, feedback, revert);
-  root.replaceChildren(cards, footer, dialog);
   s.controller.signal.addEventListener("abort", () => dialog.close(), { once: true });
 
   let room = "", undo = null;
@@ -157,18 +161,48 @@ export function initTuning(s, { changed, savePolicy }) {
     heading.id = "tc-question";
     const diffs = changes.map(([key, value]) => {
       const diff = node("div", null, "tc-diff");
-      diff.append(node("strong", labels.get(key)), node("span", display(key, global(key))),
-        node("span", "→"), node("b", display(key, value)));
+      diff.append(node("strong", labels.get(key)));
+      if (key === POKE) diff.append(node("b", describePokeChange(global(key), value)));
+      else diff.append(node("span", display(key, global(key))), node("span", "→"), node("b", display(key, value)));
       return diff;
     });
+    const poke = changes.some(([key]) => key === POKE);
+    const confirmedBases = changes.map(([key]) => structuredClone(global(key)));
+    if (poke) {
+      // 等待单群保存时仍可能同步远端设置，只提交用户确认过的字段。
+      changes = changes.map(([key, value]) => [key, key === POKE ? pokeChanges(global(key), value) : value]);
+      const count = Object.values(s.state.group_policies).filter(group => Object.hasOwn(group, POKE)).length;
+      diffs.push(node("p", count
+        ? `将更新全局被戳反应，清除 ${count} 个群的独立被戳设置，让它们重新跟随全局。其他群聊规则保持不变。`
+        : "将更新所有群聊的默认被戳反应。其他群聊规则保持不变。"));
+    }
     const actions = node("div", null, "actions");
-    const cancel = button("回退", () => dialog.close());
+    const cancel = button(poke ? "继续编辑" : "回退", () => dialog.close());
     cancel.autofocus = true;
     const confirm = button("应用到全部群聊", async () => {
-      const edits = changes.map(([key, value]) => globalEdit(s.state, key, value));
-      const apply = (target, undo) => edits.forEach(edit => edit(target, undo));
       dialog.close();
-      if (!await savePolicy(state => apply(state)) || s.controller.signal.aborted) return;
+      // persist 先编辑等待单群保存后的副本，成功后才回写页面，两次共用第一份快照。
+      let edits;
+      const apply = (target, undo) => {
+        if (!edits) {
+          for (let i = 0; i < changes.length; i++) {
+            const [key, value] = changes[i];
+            const prev = confirmedBases[i];
+            const current = base(target, key);
+            if (key === POKE) {
+              const conflicted = Object.keys(value).some(
+                field => !same(current[field], prev[field]) && !same(current[field], value[field])
+              );
+              if (conflicted) throw Error("其他页面已修改同一全局被戳设置，请核对最新内容后再重新确认保存。");
+            } else if (!same(current, prev) && !same(current, value)) {
+              throw Error("其他页面已修改该全局设置，请核对最新内容后再重新确认保存。");
+            }
+          }
+          edits = changes.map(([key, value]) => globalEdit(target, key, value));
+        }
+        edits.forEach(edit => edit(target, undo));
+      };
+      if (!await savePolicy(apply) || s.controller.signal.aborted) return;
       undo = { room: "", apply };
       paint(room, label + "已同步到全部群聊");
     }, "primary");
@@ -340,5 +374,14 @@ export function initTuning(s, { changed, savePolicy }) {
     }
     cards.append(card);
   }
+  root.replaceChildren(cards);
+  if (supportsPoke) {
+    const poke = createPokeCard(s, {
+      duration, edit: (value, reset) => edit(POKE, value, reset),
+    });
+    refresh.push(() => poke.paint(room, effective(POKE), !!room && Object.hasOwn(own(), POKE)));
+    root.append(poke.card);
+  }
+  root.append(footer, dialog);
   return { paint, resetUndo, refreshStatus };
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -157,11 +158,61 @@ def onebot_event_to_incoming(
     bound_self_id: str = "",
     bot_name: str = "机器人",
 ) -> IncomingEvent | None:
-    """Convert a raw OneBot v11 event dict into a platform-agnostic IncomingEvent."""
-    if not isinstance(event, dict) or event.get("post_type") != "message":
+    """Convert a raw OneBot v11 message or poke notice dict into a platform-agnostic IncomingEvent."""
+    if not isinstance(event, dict):
         return None
+    post_type = event.get("post_type")
     event_self = str(event.get("self_id") or "")
     if bound_self_id and event_self != bound_self_id:
+        return None
+    effective_self = bound_self_id or event_self
+
+    if post_type == "notice":
+        if event.get("notice_type") != "notify" or event.get("sub_type") != "poke":
+            return None
+        uid = str(event.get("user_id") or event.get("sender_id") or "").strip()
+        target_id = str(event.get("target_id") or "").strip()
+        if not uid or not target_id or not effective_self:
+            return None
+        if target_id != effective_self or uid == effective_self:
+            return None
+        raw_gid = event.get("group_id")
+        if raw_gid is not None and str(raw_gid).strip():
+            chat_id = str(raw_gid).strip()
+            if chat_id.lower().startswith("private:"):
+                return None
+            chat_type = "group"
+            chat_key = chat_id
+            chat_name = str(event.get("group_name") or "").strip()
+        else:
+            chat_type = "private"
+            chat_id = uid
+            chat_key = "private:" + uid
+            chat_name = ""
+        sender = event.get("sender") if isinstance(event.get("sender"), dict) else {}
+        sender_name = str(sender.get("card") or sender.get("nickname") or "").strip()
+        ev_time = event.get("time")
+        ts = float(ev_time) if isinstance(ev_time, (int, float)) and not isinstance(ev_time, bool) and ev_time > 0 else None
+        mid = f"poke:{chat_key}:{uid}:{uuid.uuid4().hex[:12]}"
+        return IncomingEvent(
+            platform="onebot_v11",
+            self_id=event_self,
+            chat_type=chat_type,
+            chat_id=chat_id,
+            chat_key=chat_key,
+            chat_name=chat_name,
+            message_id=mid,
+            sender_id=uid,
+            sender_name=sender_name,
+            text="[戳了戳你]",
+            event_type="poke",
+            target_id=target_id,
+            mentioned_bot=True,
+            timestamp=ts,
+            raw=event,
+        )
+
+    if post_type != "message":
         return None
 
     msg_type = event.get("message_type")
@@ -169,7 +220,6 @@ def onebot_event_to_incoming(
     mid = str(event.get("message_id") or "")
     if not uid or not mid:
         return None
-    effective_self = bound_self_id or event_self
     if effective_self and uid == effective_self:
         return None
 

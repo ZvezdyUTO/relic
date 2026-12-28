@@ -21,6 +21,11 @@ MAX_STICKERS = 800
 MAX_BUBBLE_DELAY_SECONDS = 60.0
 MAX_PROACTIVE_INTERVAL_SECONDS = 604800
 DEFAULT_BUBBLE_DELAY_RANGE = (10.0, 20.0)
+POKE_SCOPES = ("per_user", "per_room")
+POKE_OVERFLOW_MODES = ("clamp", "loop", "silent")
+MAX_POKE_RESET_SECONDS = 604800
+MAX_POKE_STEPS = 20
+MAX_POKE_PRESET_LENGTH = 200
 
 QQ_ID_RE = re.compile(r"^[1-9][0-9]{4,14}$")
 GENERIC_ROOM_ID_RE = re.compile(r"^[a-zA-Z0-9_:@#-][a-zA-Z0-9_:@#.-]{0,63}$")
@@ -119,6 +124,50 @@ def default_bot_peers_dict() -> dict[str, Any]:
     }
 
 
+def default_poke_policy_dict() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "scope": "per_user",
+        "reset_sec": 300,
+        "overflow_mode": "clamp",
+        "steps": [],
+    }
+
+
+def effective_poke_policy(
+    base_poke: dict[str, Any] | None,
+    group_policies: dict[str, dict[str, Any]] | None,
+    chat: str,
+) -> dict[str, Any]:
+    """Resolve effective poke_policy for a specific chat (per-group override or global default)."""
+    ov = (group_policies or {}).get(str(chat))
+    src = ov.get("poke_policy") if isinstance(ov, dict) and isinstance(ov.get("poke_policy"), dict) else base_poke
+    merged = default_poke_policy_dict()
+    if isinstance(src, dict):
+        merged["enabled"] = bool(src.get("enabled", False))
+        scope = src.get("scope")
+        if scope in POKE_SCOPES:
+            merged["scope"] = scope
+        reset_sec = src.get("reset_sec")
+        if type(reset_sec) is int and 0 <= reset_sec <= MAX_POKE_RESET_SECONDS:
+            merged["reset_sec"] = reset_sec
+        overflow = src.get("overflow_mode")
+        if overflow in POKE_OVERFLOW_MODES:
+            merged["overflow_mode"] = overflow
+        steps = src.get("steps")
+        if isinstance(steps, list):
+            merged["steps"] = [
+                {
+                    "preset_text": str(st.get("preset_text") or "").strip()[:MAX_POKE_PRESET_LENGTH],
+                    "call_model": bool(st.get("call_model", False)),
+                    "poke_back": bool(st.get("poke_back", False)),
+                }
+                for st in steps[:MAX_POKE_STEPS]
+                if isinstance(st, dict)
+            ]
+    return merged
+
+
 def default_settings_dict() -> dict[str, Any]:
     return {
         "schema_version": SETTINGS_SCHEMA_VERSION,
@@ -137,6 +186,7 @@ def default_settings_dict() -> dict[str, Any]:
         "auto_collect": {"enabled": False, "targets": []},
         "bot_peers": default_bot_peers_dict(),
         "reply_policy": default_reply_policy_dict(),
+        "poke_policy": default_poke_policy_dict(),
         "group_policies": {},
     }
 
@@ -349,6 +399,109 @@ def effective_chat_model_override(
     return _model_fields((group_policies or {}).get(str(chat), {}), strict=False) or None
 
 
+_POKE_STEP_KEYS = frozenset({"preset_text", "call_model", "poke_back"})
+_POKE_POLICY_KEYS = frozenset({"enabled", "scope", "reset_sec", "overflow_mode", "steps"})
+
+
+def _validate_poke_policy(raw: Any, *, group: bool = False) -> dict[str, Any]:
+    prefix = "分群" if group else ""
+    if raw is None:
+        return default_poke_policy_dict()
+    _require(type(raw) is dict, f"{prefix}被戳反应配置格式有误")
+    _require(set(raw.keys()).issubset(_POKE_POLICY_KEYS), f"{prefix}被戳反应配置包含未知字段")
+    out = default_poke_policy_dict()
+    if "enabled" in raw:
+        _require(type(raw["enabled"]) is bool, f"{prefix}被戳反应开关须为布尔值")
+        out["enabled"] = raw["enabled"]
+    if "scope" in raw:
+        _require(isinstance(raw["scope"], str) and raw["scope"] in POKE_SCOPES, f"{prefix}被戳计数范围须为 per_user 或 per_room")
+        out["scope"] = raw["scope"]
+    if "reset_sec" in raw:
+        rs = raw["reset_sec"]
+        _require(
+            type(rs) is int and 0 <= rs <= MAX_POKE_RESET_SECONDS,
+            f"{prefix}被戳计数重置时间需为 0–{MAX_POKE_RESET_SECONDS} 秒的整数",
+        )
+        out["reset_sec"] = rs
+    if "overflow_mode" in raw:
+        _require(
+            isinstance(raw["overflow_mode"], str) and raw["overflow_mode"] in POKE_OVERFLOW_MODES,
+            f"{prefix}超过最大档位行为须为 clamp、loop 或 silent",
+        )
+        out["overflow_mode"] = raw["overflow_mode"]
+    if "steps" in raw:
+        steps = raw["steps"]
+        _require(type(steps) is list and len(steps) <= MAX_POKE_STEPS, f"{prefix}被戳反应档位最多 {MAX_POKE_STEPS} 条")
+        cleaned_steps: list[dict[str, Any]] = []
+        for step in steps:
+            _require(type(step) is dict and set(step.keys()).issubset(_POKE_STEP_KEYS), f"{prefix}被戳反应档位格式有误")
+            preset = step.get("preset_text", "")
+            _require(isinstance(preset, str), f"{prefix}被戳预定消息必须是文本")
+            preset_clean = preset.strip()
+            _require(
+                len(preset_clean) <= MAX_POKE_PRESET_LENGTH
+                and not re.search(r"[\x00-\x08\x0b-\x1f\x7f]", preset_clean),
+                f"{prefix}被戳预定消息不能超过 {MAX_POKE_PRESET_LENGTH} 字且不得包含控制字符",
+            )
+            call_model = step.get("call_model", False)
+            poke_back = step.get("poke_back", False)
+            _require(type(call_model) is bool, f"{prefix}被戳请求模型开关须为布尔值")
+            _require(type(poke_back) is bool, f"{prefix}被戳戳回去开关须为布尔值")
+            cleaned_steps.append(
+                {
+                    "preset_text": preset_clean,
+                    "call_model": call_model,
+                    "poke_back": poke_back,
+                }
+            )
+        out["steps"] = cleaned_steps
+    return out
+
+
+def _normalize_poke_policy(raw: Any, *, strict: bool = False) -> dict[str, Any]:
+    out = default_poke_policy_dict()
+    if not isinstance(raw, dict):
+        return out
+    if "enabled" in raw:
+        out["enabled"] = _strict_bool(
+            raw.get("enabled"), default=False, strict=strict, field_name="poke_policy.enabled"
+        )
+    scope = raw.get("scope")
+    if isinstance(scope, str) and scope in POKE_SCOPES:
+        out["scope"] = scope
+    rs = raw.get("reset_sec")
+    if type(rs) is int and 0 <= rs <= MAX_POKE_RESET_SECONDS:
+        out["reset_sec"] = rs
+    ov = raw.get("overflow_mode")
+    if isinstance(ov, str) and ov in POKE_OVERFLOW_MODES:
+        out["overflow_mode"] = ov
+    raw_steps = raw.get("steps")
+    if isinstance(raw_steps, list):
+        cleaned: list[dict[str, Any]] = []
+        for step in raw_steps[:MAX_POKE_STEPS]:
+            if not isinstance(step, dict):
+                continue
+            preset = step.get("preset_text", "")
+            preset_clean = (
+                re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", preset).strip()[:MAX_POKE_PRESET_LENGTH]
+                if isinstance(preset, str)
+                else ""
+            )
+            cleaned.append(
+                {
+                    "preset_text": preset_clean,
+                    "call_model": _strict_bool(
+                        step.get("call_model"), default=False, strict=strict, field_name="poke_policy.steps.call_model"
+                    ),
+                    "poke_back": _strict_bool(
+                        step.get("poke_back"), default=False, strict=strict, field_name="poke_policy.steps.poke_back"
+                    ),
+                }
+            )
+        out["steps"] = cleaned
+    return out
+
+
 GROUP_POLICY_ALLOWED_KEYS = {
     *_MODEL_FIELDS,
     *_TEXT_COOLDOWN_LIMITS,
@@ -362,6 +515,7 @@ GROUP_POLICY_ALLOWED_KEYS = {
     "hourly_direct_exempt",
     "mention_suppress_enabled",
     "rate_limit_notice",
+    "poke_policy",
 }
 
 
@@ -411,6 +565,8 @@ def _validate_group_policies(raw: Any, platform: str) -> dict[str, dict[str, Any
             val = ov["rate_limit_notice"]
             _require(isinstance(val, str) and len(val.strip()) <= 200, "分群限流提示文案须为不超过 200 字的文本")
             item["rate_limit_notice"] = val.strip()
+        if "poke_policy" in ov and ov["poke_policy"] is not None:
+            item["poke_policy"] = _validate_poke_policy(ov["poke_policy"], group=True)
         if item:
             cleaned[s] = item
     return cleaned
@@ -517,6 +673,8 @@ def _normalize_group_policies(raw: Any, *, platform: str, strict: bool = False) 
             )
         if isinstance(ov.get("rate_limit_notice"), str):
             item["rate_limit_notice"] = ov["rate_limit_notice"].strip()[:200]
+        if isinstance(ov.get("poke_policy"), dict):
+            item["poke_policy"] = _normalize_poke_policy(ov["poke_policy"], strict=strict)
         if item:
             out[s] = item
     return out
@@ -547,6 +705,7 @@ def validate_settings(
         "auto_collect",
         "bot_peers",
         "reply_policy",
+        "poke_policy",
         "group_policies",
     }
     _require(set(data.keys()).issubset(allowed_keys))
@@ -671,6 +830,7 @@ def validate_settings(
     _require(type(bp_cooldown) is int and 0 <= bp_cooldown <= 3600, "机器人冷却间隔须为 0–3600 秒的整数")
 
     reply_policy = _validate_reply_policy(data.get("reply_policy"))
+    poke_policy = _validate_poke_policy(data.get("poke_policy"))
     group_policies = _validate_group_policies(data.get("group_policies"), platform)
 
     out = {
@@ -694,6 +854,7 @@ def validate_settings(
             "cooldown_sec": bp_cooldown,
         },
         "reply_policy": reply_policy,
+        "poke_policy": poke_policy,
         "group_policies": group_policies,
     }
     data.clear()
@@ -823,6 +984,7 @@ def normalize_settings(
         cd = int(cd_raw) if (type(cd_raw) is int and 0 <= cd_raw <= 3600) else 300
         base["bot_peers"] = {"accounts": dedup_bp[:100], "hourly_limit": hl, "cooldown_sec": cd}
     base["reply_policy"] = _normalize_reply_policy(raw_data.get("reply_policy"), strict=strict)
+    base["poke_policy"] = _normalize_poke_policy(raw_data.get("poke_policy"), strict=strict)
     base["group_policies"] = _normalize_group_policies(
         raw_data.get("group_policies"), platform=platform, strict=strict
     )
@@ -855,6 +1017,7 @@ class BotSettings:
     bot_peer_hourly_limit: int = 3
     bot_peer_cooldown_sec: int = 300
     reply_policy: dict[str, Any] = field(default_factory=default_reply_policy_dict)
+    poke_policy: dict[str, Any] = field(default_factory=default_poke_policy_dict)
     chat_model_override: dict[str, str] | None = None
     tone: str = "语气自然轻松，短句连发像真人在群里聊天。"
 
@@ -882,6 +1045,10 @@ class BotSettings:
             "bot_peer_hourly_limit": self.bot_peer_hourly_limit,
             "bot_peer_cooldown_sec": self.bot_peer_cooldown_sec,
             "reply_policy": dict(self.reply_policy),
+            "poke_policy": {
+                **self.poke_policy,
+                "steps": [dict(s) for s in self.poke_policy.get("steps") or ()],
+            },
             "tone": self.tone,
             "chat_model_override": dict(self.chat_model_override) if self.chat_model_override else None,
         }

@@ -4,6 +4,7 @@ import { $, button, feedback, first, formData, onSubmit, toast, validRoomId, val
 import { lastRoom, panelId, rememberRoom } from "../navigation.js";
 import { copyPage, crossPolicy, dirtyPages, resetHiddenCorpus, saveGroupChanges, syncSettings } from "./settings-draft.js";
 import { paintMemoryDraft, validateMemory } from "./memory.js";
+import { pokePolicy, pokePolicyError } from "./poke.js";
 import { initRoomRail } from "./room-rail.js";
 import { initTuning, MAX_COOLDOWN, MAX_INTERVAL } from "./tuning.js";
 
@@ -74,7 +75,8 @@ const DEFAULT_REPLY_POLICY = {
   mention_suppress_strength: 0.5,
 };
 
-function ensurePolicy(st) {
+export function ensurePolicy(st) {
+  st.poke_policy = pokePolicy(st.poke_policy);
   st.reply_policy = { ...DEFAULT_REPLY_POLICY, ...(st.reply_policy || {}) };
   for (const key of ["bubble_range", "bubble_delay_range"]) {
     if (!Array.isArray(st.reply_policy[key]) || st.reply_policy[key].length !== 2) {
@@ -83,6 +85,9 @@ function ensurePolicy(st) {
   }
   if (!st.group_policies || typeof st.group_policies !== "object") {
     st.group_policies = {};
+  }
+  for (const overrides of Object.values(st.group_policies)) {
+    if (overrides.poke_policy != null) overrides.poke_policy = pokePolicy(overrides.poke_policy);
   }
   return st.reply_policy;
 }
@@ -115,6 +120,8 @@ function ensureBotPeers(st) {
 
 export function initRules(s, { patchRole, refreshNap, navigate, overview, getBots = () => [], paintStickers, chatHint }) {
   const supportsPolicy = !!s.saved.reply_policy;
+  // 旧服务会拒绝未知字段，须在补齐本地默认值之前判断支持情况。
+  const supportsPoke = Object.hasOwn(s.saved, "poke_policy");
   $("tuning").hidden = $("replyPolicyCard").hidden = !supportsPolicy;
   ensurePolicy(s.saved);
   ensurePrivateChat(s.saved);
@@ -125,6 +132,8 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
 
   function groupPolicyError() {
     const pol = s.state.reply_policy;
+    const pokeError = pokePolicyError(s.state.poke_policy);
+    if (pokeError) return pokeError;
     if (!validInterval(s.state.proactive_interval)) return `请输入 0 或 30–${MAX_INTERVAL} 的整数秒数`;
     if (pol.rate_limit_notice.length > 200) return "限流提示不能超过 200 字";
     const [bMin, bMax] = pol.bubble_range;
@@ -148,6 +157,10 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       if (!Number.isInteger(val) || val < 0 || val > hi) return `${label}需为 0–${hi} 的整数`;
     }
     for (const [gid, ov] of Object.entries(s.state.group_policies || {})) {
+      if (ov.poke_policy != null) {
+        const error = pokePolicyError(ov.poke_policy);
+        if (error) return `群 ${gid} ${error}`;
+      }
       if (ov.rate_limit_notice?.length > 200) return `群 ${gid} 限流提示不能超过 200 字`;
       if (ov.proactive_interval !== undefined && !validInterval(ov.proactive_interval)) {
         return `群 ${gid} 主动插话间隔需为 0 或 30–${MAX_INTERVAL} 秒`;
@@ -303,10 +316,11 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     const dirty = dirtyPages(s.saved, s.state);
     dirty.delete("rules");
     for (const page of s.conflicts || []) if (!dirty.has(page)) s.conflicts.delete(page);
-    s.dirty = dirty.size > 0 || s.nameDirty;
+    s.dirty = dirty.size > 0 || s.nameDirty || !!s.pokeDirty;
     for (const button of s.tabs || []) {
       const page = panelId(button);
-      button.classList.toggle("has-draft", dirty.has(page) || (page === "memory" && s.nameDirty));
+      button.classList.toggle("has-draft", dirty.has(page) || (page === "memory" && s.nameDirty)
+        || (page === "rules" && s.pokeDirty));
     }
     let error = "";
     if (s.tab === "crossRules") {
@@ -503,6 +517,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
 
   function writeSettings(draft, rev) {
     const payload = { ...draft };
+    if (!supportsPoke) delete payload.poke_policy;
     if (!supportsPolicy) {
       delete payload.reply_policy;
       delete payload.group_policies;
@@ -538,7 +553,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     });
   }
 
-  const tuning = initTuning(s, { changed: groupChanged, savePolicy: persist });
+  const tuning = initTuning(s, { changed: groupChanged, savePolicy: persist, supportsPoke });
   const rail = initRoomRail(s, {
     initialRoom: lastRoom(s.id),
     rememberRoom: id => rememberRoom(s.id, id),

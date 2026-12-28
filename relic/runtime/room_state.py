@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
+
+from relic.runtime.poke import PokeCounterState, PokeQueueItem
 
 WINDOW_SECONDS = 300
 MAX_PER_KIND = 8
@@ -54,6 +57,19 @@ class RoomState:
     last_sent: float = 0.0
     last_rate_notice_ts: float = 0.0
     proactive_sent: list[float] = field(default_factory=list)
+    poke_counters: dict[str, PokeCounterState] = field(default_factory=dict)
+    poke_queue: deque[PokeQueueItem] = field(default_factory=deque)
+    poke_worker_task: asyncio.Task[Any] | None = None
+    poke_policy_epoch: int = 0
+    poke_live_epoch: int = 0
+
+    def clear_poke_queue(self, *, up_to_arrival: int | None = None) -> None:
+        if up_to_arrival is None:
+            self.poke_queue.clear()
+        else:
+            self.poke_queue = deque(
+                it for it in self.poke_queue if it.arrival_seq > up_to_arrival
+            )
 
     def append_proactive_batch(
         self, mid: str, speaker: str, text: str, quote: Quote, now: float, pinned_mode: str

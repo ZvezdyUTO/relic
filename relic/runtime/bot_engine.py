@@ -18,6 +18,7 @@ from relic.domain.settings import (
     DEFAULT_BUBBLE_DELAY_RANGE,
     MAX_BUBBLE_DELAY_SECONDS,
     compute_mention_suppression,
+    default_poke_policy_dict,
     default_reply_policy_dict,
 )
 from relic.domain.trace import EventLogEntry
@@ -29,6 +30,14 @@ from relic.pipeline.decision.direct_ai import is_trusted_ai_draft
 from relic.pipeline.ingestion.text_utils import clean_text, is_usable_message, strip_leading_bot_mention
 from relic.platforms.registry import get_platform_driver
 from relic.providers.media import save_sticker_bytes, sticker_text
+from relic.runtime.poke import (
+    MAX_POKE_QUEUE,
+    PokeQueueItem,
+    poke_scope_key,
+    record_poke_hit,
+    render_poke_preset,
+    resolve_poke_step,
+)
 from relic.runtime.room_state import BatchItem, ProactiveBatch, Quote, RoomState
 from relic.storage.chat_state_repo import (
     CONTEXT_LIMIT, LINK_RE, LINK_TOPIC_RE, TZ, ChatStateRepo, in_active_hours,
@@ -167,6 +176,7 @@ class BotEngine:
         self._stopped = True
         for chat, room in self.rooms.items():
             room.cancel_proactive()
+            room.clear_poke_queue()
             if self.bus is not None:
                 self.bus.clear_pending_room(chat)
 
@@ -520,7 +530,7 @@ class BotEngine:
                 if arrival_seq > max(room.latest_stop_arrival, room.latest_direct_arrival):
                     room.latest_stop_arrival = arrival_seq
                     room.latest_direct_arrival = max(room.latest_direct_arrival, arrival_seq)
-                    self._stop_room(chat, room)
+                    self._stop_room(chat, room, up_to_arrival=arrival_seq)
                 return
             if arrival_seq <= room.latest_direct_arrival:
                 return
@@ -567,10 +577,24 @@ class BotEngine:
             self.bus.clear_pending_room(chat, room.proactive_pending_seq)
         room.proactive_pending_seq = None
 
-    def _stop_room(self, chat: str, room: RoomState) -> None:
+    def _stop_room(self, chat: str, room: RoomState, *, up_to_arrival: int | None = None) -> None:
         room.stop_seq += 1
         room.direct_seq += 1
+        if up_to_arrival is None:
+            room.latest_stop_arrival = max(room.latest_stop_arrival, room.arrival_seq)
         room.cancel_proactive()
+        room.clear_poke_queue(up_to_arrival=up_to_arrival)
+        pw = room.poke_worker_task
+        if (
+            up_to_arrival is None
+            and pw is not None
+            and not pw.done()
+            and pw not in self.non_interruptible_sends
+        ):
+            # Detach before cancel so a new poke arriving in the same tick spawns a fresh worker
+            # even if the cancelled coroutine never enters its body/finally block.
+            room.poke_worker_task = None
+            pw.cancel()
         room.proactive_watermark_ts = time.time()
         if self.bus is not None:
             self.bus.clear_pending_room(chat)
@@ -670,6 +694,30 @@ class BotEngine:
 
     def reschedule_proactive_rooms(self) -> None:
         for chat, room in self.rooms.items():
+            cfg_poke = self.panel.snapshot(chat) if self.panel else None
+            if cfg_poke is not None:
+                is_priv = chat.lower().startswith("private:")
+                poke_pol = cfg_poke.get("poke_policy") or {}
+                allowed = (
+                    self._private_chat_allowed(chat.split(":", 1)[1], cfg_poke)
+                    if is_priv
+                    else bool(cfg_poke.get("enabled"))
+                )
+                if (
+                    self._stopped
+                    or not allowed
+                    or not poke_pol.get("enabled")
+                    or not (cfg_poke.get("live_reply") or cfg_poke.get("dry_run_in_observe"))
+                ):
+                    room.poke_policy_epoch += 1
+                    room.poke_live_epoch += 1
+                    room.clear_poke_queue()
+                elif not cfg_poke.get("live_reply"):
+                    # Permanently invalidate in-flight and queued live pokes on entering observe mode.
+                    room.poke_live_epoch += 1
+                    room.poke_queue = type(room.poke_queue)(
+                        it for it in room.poke_queue if it.pinned_mode != "live"
+                    )
             if not room.proactive_batch_count:
                 continue
             cfg = self.panel.snapshot(chat) if self.panel else {"enabled": True, "live_reply": True}
@@ -727,6 +775,9 @@ class BotEngine:
 
         if ev.timestamp is not None and ev.timestamp > 0 and time.time() - ev.timestamp > 300:
             return False
+
+        if ev.event_type == "poke":
+            return self._receive_poke(ev)
 
         text = ev.text
         if not text:
@@ -1207,7 +1258,7 @@ class BotEngine:
         self, chat: str, tracer: TurnTraceBuilder | None, batch: ProactiveBatch, interval: int,
         stamp: float, rows: list[BatchItem], *, skipped_reason: str = "", mode: str = "live",
     ) -> None:
-        items, buffered, start, _, _ = batch
+        items, buffered, start = batch.items, batch.count, batch.start_ts
         direct = bool(tracer and tracer.trace.direct)
         count = buffered + int(direct)
         if direct:
@@ -1242,6 +1293,534 @@ class BotEngine:
             trace_id=tracer.trace_id if tracer else "", detail=detail,
         )
 
+    def _resolve_speaker_name(self, chat: str, uid: str, raw_name: str = "") -> str:
+        _ = chat
+        if self.owner and uid == self.owner:
+            return OWNER_SPEAKER
+        nick = (raw_name or "").strip()[:16]
+        if (
+            not nick
+            or nick in (BOT_SPEAKER, OWNER_SPEAKER)
+            or nick.startswith((BOT_SPEAKER, OWNER_SPEAKER))
+        ):
+            return "群友" + uid[-4:]
+        return nick
+
+    def _receive_poke(self, ev: IncomingEvent) -> bool:
+        """Validate authorization, advance per-room/per-user counter, and enqueue stacked poke reaction."""
+        private = ev.chat_type == "private"
+        chat = ev.chat_key
+        uid = ev.sender_id
+        cfg: dict[str, Any] | None = None
+        if self.panel:
+            if not private and self._epoch_ok():
+                if self.panel.needs_room_write(chat, ev.chat_name or None):
+                    def _safe_seen() -> None:
+                        if self._epoch_ok():
+                            self.panel.seen(chat, ev.chat_name or None)
+
+                    self._track(asyncio.to_thread(_safe_seen), background=True)
+            cfg = self.panel.snapshot(chat)
+
+        if private:
+            if not self._private_chat_allowed(uid, cfg):
+                return False
+        elif cfg is not None and not cfg.get("enabled"):
+            return False
+
+        poke_pol = (cfg or {}).get("poke_policy") or default_poke_policy_dict()
+        if not poke_pol.get("enabled"):
+            return False
+
+        is_live = True if cfg is None else bool(cfg.get("live_reply", False))
+        is_dry_run = (not is_live) and bool(cfg and cfg.get("dry_run_in_observe", False))
+        speaker = self._resolve_speaker_name(chat, uid, ev.sender_name)
+        now = time.time()
+
+        if not is_live and not is_dry_run:
+            self._safe_log_event(
+                "skip",
+                f"收到 {speaker} 戳一戳（全局保险已开启，保持静默）",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=ev.message_id,
+                detail={"event_type": "poke", "reason": "observe_silent"},
+            )
+            return True
+
+        room = self.rooms[chat]
+        if now < room.mute_until:
+            self._safe_log_event(
+                "skip",
+                f"收到 {speaker} 戳一戳（当前会话已静音）",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=ev.message_id,
+                detail={"event_type": "poke", "reason": "room_muted"},
+            )
+            return True
+
+        scope = str(poke_pol.get("scope") or "per_user")
+        reset_sec = int(poke_pol.get("reset_sec", 300))
+        overflow_mode = str(poke_pol.get("overflow_mode") or "clamp")
+        steps = list(poke_pol.get("steps") or ())
+
+        scope_k = poke_scope_key(scope, uid)
+        count = record_poke_hit(room.poke_counters, scope_k, now=now, reset_sec=reset_sec)
+        step_idx, step = resolve_poke_step(steps, count, overflow_mode)
+        if step is None or not (step["preset_text"] or step["call_model"] or step["poke_back"]):
+            self._safe_log_event(
+                "skip",
+                f"收到 {speaker} 戳一戳（第 {count} 次 · 当前档位静默）",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=ev.message_id,
+                detail={"event_type": "poke", "count": count, "scope": scope, "step_index": step_idx, "reason": "step_silent"},
+            )
+            return True
+
+        if len(room.poke_queue) >= MAX_POKE_QUEUE:
+            self._safe_log_event(
+                "skip",
+                f"收到 {speaker} 戳一戳（第 {count} 次 · 队列已满上限 {MAX_POKE_QUEUE}）",
+                chat_key=chat,
+                chat_name=ev.chat_name,
+                sender_id=uid,
+                sender_name=speaker,
+                message_id=ev.message_id,
+                detail={"event_type": "poke", "count": count, "scope": scope, "reason": "poke_queue_full"},
+            )
+            return True
+
+        room.arrival_seq += 1
+        pinned_mode = "live" if is_live else "observe_dry_run"
+        item = PokeQueueItem(
+            event_id=ev.message_id,
+            chat_type=ev.chat_type,
+            chat_id=ev.chat_id,
+            chat_key=chat,
+            chat_name=ev.chat_name,
+            sender_id=uid,
+            speaker=speaker,
+            count=count,
+            step_index=step_idx,
+            step=step,
+            pinned_mode=pinned_mode,
+            queued_at=now,
+            arrival_seq=room.arrival_seq,
+            stop_seq=room.stop_seq,
+            trace_id=new_trace_id(),
+            poke_policy_epoch=room.poke_policy_epoch,
+            poke_live_epoch=room.poke_live_epoch,
+        )
+        room.poke_queue.append(item)
+        self._safe_metric("received", chat)
+        self._safe_log_event(
+            "received",
+            f"收到 {speaker} 戳一戳（第 {count} 次 · 队列第 {len(room.poke_queue)} 位）",
+            chat_key=chat,
+            chat_name=ev.chat_name,
+            sender_id=uid,
+            sender_name=speaker,
+            message_id=ev.message_id,
+            trace_id=item.trace_id,
+            detail={
+                "event_type": "poke",
+                "count": count,
+                "scope": scope,
+                "step_index": step_idx,
+                "queue_size": len(room.poke_queue),
+                "actions": {
+                    "poke_back": step["poke_back"],
+                    "preset_text": bool(step["preset_text"]),
+                    "call_model": step["call_model"],
+                },
+            },
+        )
+        self._ensure_poke_worker(chat, room)
+        return True
+
+    def _ensure_poke_worker(self, chat: str, room: RoomState) -> None:
+        if not room.poke_queue or self._stopped or not self._epoch_ok():
+            return
+        cur = room.poke_worker_task
+        if cur is not None and not cur.done():
+            return
+        task = self._track(self._run_poke_queue(chat, room))
+        room.poke_worker_task = task
+
+        def _on_worker_done(done_task: asyncio.Task[Any]) -> None:
+            if room.poke_worker_task is done_task:
+                room.poke_worker_task = None
+            if room.poke_queue and not self._stopped and self._epoch_ok():
+                self._ensure_poke_worker(chat, room)
+
+        task.add_done_callback(_on_worker_done)
+
+    async def _run_poke_queue(self, chat: str, room: RoomState) -> None:
+        """Drain queued poke reactions for a chat strictly in FIFO order."""
+        try:
+            while True:
+                if self._stopped or not self._epoch_ok() or not room.poke_queue:
+                    break
+                item = room.poke_queue.popleft()
+                try:
+                    await self._execute_poke_item(chat, room, item)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.warning("[%s] poke reaction error: %s", chat, type(exc).__name__)
+                    self._safe_log_event(
+                        "error",
+                        f"处理戳一戳反应失败（{type(exc).__name__}）",
+                        chat_key=chat,
+                        sender_id=item.sender_id,
+                        sender_name=item.speaker,
+                        message_id=item.event_id,
+                        trace_id=item.trace_id,
+                        detail={"event_type": "poke", "count": item.count, "error": type(exc).__name__},
+                    )
+        except asyncio.CancelledError:
+            pass
+
+    async def _execute_poke_item(self, chat: str, room: RoomState, item: PokeQueueItem) -> None:
+        private = item.chat_type == "private"
+        is_dry_run = item.pinned_mode == "observe_dry_run"
+        cur_task = asyncio.current_task()
+
+        def _poke_sync_ok() -> bool:
+            if self._stopped or not self._epoch_ok():
+                return False
+            if room.latest_stop_arrival >= item.arrival_seq or time.time() < room.mute_until:
+                return False
+            if room.poke_policy_epoch != item.poke_policy_epoch:
+                return False
+            if not is_dry_run and room.poke_live_epoch != item.poke_live_epoch:
+                return False
+            return True
+
+        async def _poke_ready() -> dict[str, Any] | None:
+            if not _poke_sync_ok():
+                return None
+            if not self.panel:
+                return {}
+            snap = await asyncio.to_thread(self.panel.snapshot, chat)
+            if not _poke_sync_ok():
+                return None
+            if private:
+                if not self._private_chat_allowed(item.chat_id, snap):
+                    return None
+            elif not snap.get("enabled"):
+                return None
+            poke_pol = snap.get("poke_policy") or {}
+            if not poke_pol.get("enabled"):
+                return None
+            if is_dry_run:
+                if not snap.get("dry_run_in_observe") and not snap.get("live_reply"):
+                    return None
+            elif not snap.get("live_reply"):
+                return None
+            return snap
+
+        snap = await _poke_ready()
+        if snap is None:
+            # Drop only this invalidated item; never wipe newer/other-mode items in room.poke_queue.
+            return
+
+        step = item.step
+        is_bot_peer = item.sender_id in (snap.get("bot_peer_accounts") or ())
+        trigger_text = f"[戳了戳{self.name}，第{item.count}次]"
+        trigger_ts = int(item.queued_at)
+        trigger_recorded = False
+
+        async def _ensure_trigger_recorded() -> None:
+            nonlocal trigger_recorded
+            if trigger_recorded:
+                return
+            await asyncio.to_thread(
+                self.store.add,
+                item.event_id,
+                chat,
+                item.speaker,
+                trigger_text,
+                ts=trigger_ts,
+                uid=item.sender_id,
+            )
+            trigger_recorded = True
+
+        # 1. Optional poke-back action (isolated error handling; skip bot_peers to prevent infinite ping-pong)
+        if step["poke_back"]:
+            if is_bot_peer:
+                self._safe_log_event(
+                    "skip",
+                    f"对方 {item.speaker} 在机器人防互刷名单中，已跳过戳回去",
+                    chat_key=chat,
+                    sender_id=item.sender_id,
+                    sender_name=item.speaker,
+                    message_id=item.event_id,
+                    trace_id=item.trace_id,
+                    detail={"event_type": "poke", "action": "poke_back", "reason": "bot_peer_poke_skip"},
+                )
+            elif is_dry_run:
+                self._safe_log_event(
+                    "observe",
+                    f"观察试跑：计划戳回 {item.speaker}（第 {item.count} 次）",
+                    chat_key=chat,
+                    sender_id=item.sender_id,
+                    sender_name=item.speaker,
+                    message_id=item.event_id,
+                    trace_id=item.trace_id,
+                    detail={"event_type": "poke", "action": "poke_back", "count": item.count},
+                )
+            else:
+                snap = await _poke_ready()
+                if snap is None:
+                    return
+                try:
+                    if cur_task is not None:
+                        self.non_interruptible_sends.add(cur_task)
+                    try:
+                        poke_mid = await asyncio.wait_for(
+                            self.send(
+                                item.chat_type,
+                                item.chat_id,
+                                {"action": "poke", "user_id": item.sender_id},
+                            ),
+                            timeout=18.0,
+                        )
+                    finally:
+                        if cur_task is not None:
+                            self.non_interruptible_sends.discard(cur_task)
+                    self._safe_log_event(
+                        "sent",
+                        f"已戳回 {item.speaker}（第 {item.count} 次）",
+                        chat_key=chat,
+                        sender_id=item.sender_id,
+                        sender_name=item.speaker,
+                        message_id=str(poke_mid or item.event_id),
+                        trace_id=item.trace_id,
+                        detail={"event_type": "poke", "action": "poke_back", "count": item.count, "target_user_id": item.sender_id},
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    log.warning("[%s] poke_back failed: %s", chat, type(exc).__name__)
+                    self._safe_log_event(
+                        "error",
+                        f"戳回 {item.speaker} 失败（{type(exc).__name__}）",
+                        chat_key=chat,
+                        sender_id=item.sender_id,
+                        sender_name=item.speaker,
+                        message_id=item.event_id,
+                        trace_id=item.trace_id,
+                        detail={"event_type": "poke", "action": "poke_back", "error": type(exc).__name__},
+                    )
+
+        # 2. Optional preset static message (operator-configured static text; unified rate/bot_peer/lock/bookkeeping)
+        sent_preset_row: tuple[str, str, str] | None = None
+        if step["preset_text"]:
+            rendered = render_poke_preset(
+                step["preset_text"],
+                count=item.count,
+                speaker=item.speaker,
+                bot_name=self.name,
+            )
+            if rendered:
+                if is_dry_run:
+                    self._safe_log_event(
+                        "observe",
+                        f"观察试跑：计划发送被戳预定消息（第 {item.count} 次）：{rendered[:100]}",
+                        chat_key=chat,
+                        sender_id=item.sender_id,
+                        sender_name=item.speaker,
+                        message_id=item.event_id,
+                        trace_id=item.trace_id,
+                        detail={"event_type": "poke", "action": "preset_text", "count": item.count, "text": rendered},
+                    )
+                else:
+                    try:
+                        async with room.lock:
+                            snap = await _poke_ready()
+                            if snap is None:
+                                return
+                            now_send = time.time()
+                            allow_preset = True
+                            # Enforce ordinary hourly limits and bot_peer limits INSIDE room.lock!
+                            if not private and self.panel:
+                                policy = dict(snap.get("reply_policy") or default_reply_policy_dict())
+                                ok_rate, rate_reason, rate_detail = await asyncio.to_thread(
+                                    self._check_hourly_limits,
+                                    chat,
+                                    direct=True,
+                                    private=False,
+                                    policy=policy,
+                                    now=now_send,
+                                    planned_bubbles=1,
+                                )
+                                if not ok_rate:
+                                    allow_preset = False
+                                    self._safe_metric("skip_rate_limit", chat)
+                                    self._safe_log_event(
+                                        "skip",
+                                        self._hourly_limit_message(rate_reason, rate_detail),
+                                        chat_key=chat,
+                                        sender_id=item.sender_id,
+                                        sender_name=item.speaker,
+                                        message_id=item.event_id,
+                                        trace_id=item.trace_id,
+                                        detail={"event_type": "poke", "action": "preset_text", "reason": rate_reason, **rate_detail},
+                                    )
+                            cur_is_bot_peer = item.sender_id in (snap.get("bot_peer_accounts") or ())
+                            if allow_preset and cur_is_bot_peer and not private:
+                                bp_limit = int(snap.get("bot_peer_hourly_limit", 3))
+                                bp_cd = int(snap.get("bot_peer_cooldown_sec", 300))
+                                bp_reason = ""
+                                if bp_limit <= 0:
+                                    bp_reason = "bot_peer_blocked"
+                                elif hasattr(self.store, "bot_peer_usage"):
+                                    bp_used, bp_last = await asyncio.to_thread(self.store.bot_peer_usage, chat, now_send)
+                                    if bp_used >= bp_limit:
+                                        bp_reason = "bot_peer_hourly_limit"
+                                    elif bp_cd > 0 and bp_last > 0 and (now_send - bp_last) < bp_cd:
+                                        bp_reason = "bot_peer_cooldown"
+                                if bp_reason:
+                                    allow_preset = False
+                                    self._safe_metric("skip_rate_limit", chat)
+                                    self._safe_log_event(
+                                        "skip",
+                                        f"对方 {item.speaker} 触发机器人防互刷限制，跳过被戳预定消息",
+                                        chat_key=chat,
+                                        sender_id=item.sender_id,
+                                        sender_name=item.speaker,
+                                        message_id=item.event_id,
+                                        trace_id=item.trace_id,
+                                        detail={"event_type": "poke", "action": "preset_text", "reason": bp_reason},
+                                    )
+                            if allow_preset:
+                                # Record causal trigger FIRST, then re-verify gates immediately before send!
+                                await _ensure_trigger_recorded()
+                                snap = await _poke_ready()
+                                if snap is None:
+                                    return
+                                cur_is_bot_peer = item.sender_id in (snap.get("bot_peer_accounts") or ())
+                                if cur_is_bot_peer and not private and int(snap.get("bot_peer_hourly_limit", 3)) <= 0:
+                                    return
+                                if cur_task is not None:
+                                    self.non_interruptible_sends.add(cur_task)
+                                try:
+                                    sent_mid = await asyncio.wait_for(
+                                        self.send(
+                                            item.chat_type,
+                                            item.chat_id,
+                                            {"action": "reply", "bubbles": [rendered], "source": "poke_preset"},
+                                            rendered,
+                                            0,
+                                        ),
+                                        timeout=18.0,
+                                    )
+                                    sent_ts = time.time()
+                                    room.last_sent = sent_ts
+                                    mid_str = str(sent_mid or f"poke_preset:{item.event_id}")
+                                    if hasattr(self.store, "record_sent_bubble"):
+                                        await asyncio.to_thread(
+                                            self.store.record_sent_bubble,
+                                            chat=chat,
+                                            mid=mid_str,
+                                            text=rendered,
+                                            proactive=False,
+                                            mark_target=item.event_id,
+                                            ts=int(sent_ts),
+                                        )
+                                    else:
+                                        await asyncio.to_thread(
+                                            self.store.add,
+                                            mid_str,
+                                            chat,
+                                            BOT_SPEAKER,
+                                            rendered,
+                                            ts=int(sent_ts),
+                                        )
+                                        if hasattr(self.store, "mark_answered"):
+                                            await asyncio.to_thread(self.store.mark_answered, chat, item.event_id)
+                                    if not private:
+                                        self._record_rate_event(chat, "bubble", ts=sent_ts)
+                                        self._record_rate_event(chat, "direct_turn", ts=sent_ts)
+                                        if cur_is_bot_peer:
+                                            self._record_rate_event(chat, "bot_peer_reply", ts=sent_ts)
+                                    sent_preset_row = (mid_str, BOT_SPEAKER, rendered)
+                                    self._safe_log_event(
+                                        "sent",
+                                        f"已发送被戳预定消息（第 {item.count} 次）：{rendered[:100]}",
+                                        chat_key=chat,
+                                        sender_id=item.sender_id,
+                                        sender_name=item.speaker,
+                                        message_id=mid_str,
+                                        trace_id=item.trace_id,
+                                        detail={"event_type": "poke", "action": "preset_text", "count": item.count, "text": rendered},
+                                    )
+                                finally:
+                                    if cur_task is not None:
+                                        self.non_interruptible_sends.discard(cur_task)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        log.warning("[%s] poke preset_text failed: %s", chat, type(exc).__name__)
+                        self._safe_log_event(
+                            "error",
+                            f"发送被戳预定消息失败（{type(exc).__name__}）",
+                            chat_key=chat,
+                            sender_id=item.sender_id,
+                            sender_name=item.speaker,
+                            message_id=item.event_id,
+                            trace_id=item.trace_id,
+                            detail={"event_type": "poke", "action": "preset_text", "error": type(exc).__name__},
+                        )
+
+        # 3. Optional model reply (reuses full CharacterEngine / DirectAISelector pipeline + safety boundaries!)
+        if step["call_model"]:
+            snap = await _poke_ready()
+            if snap is None:
+                return
+            await _ensure_trigger_recorded()
+            room.active_direct += 1
+            room.direct_idle.clear()
+            try:
+                async with room.lock:
+                    if not _poke_sync_ok():
+                        return
+                    await self._execute_turn(
+                        item.chat_type,
+                        item.chat_id,
+                        chat,
+                        room,
+                        direct=True,
+                        target=item.event_id,
+                        quote=None,
+                        unknown_parent=None,
+                        stop_seq=room.stop_seq,
+                        direct_seq=room.direct_seq,
+                        pinned_mode=item.pinned_mode,
+                        corr_trace_id=item.trace_id,
+                        skip_direct_prob=True,
+                        allow_quote=False,
+                        require_poke_enabled=True,
+                        poke_epochs=(item.poke_policy_epoch, item.poke_live_epoch, item.arrival_seq),
+                        extra_context_rows=(sent_preset_row,) if sent_preset_row else (),
+                        allow_already_answered=bool(sent_preset_row),
+                        turn_already_counted=bool(sent_preset_row),
+                    )
+            finally:
+                room.active_direct -= 1
+                if not room.active_direct:
+                    room.direct_idle.set()
+                    self._publish_batch_pending(chat, room)
+
     async def _execute_turn(
         self,
         chat_type: str,
@@ -1260,6 +1839,13 @@ class BotEngine:
         backfilled_quote: bool = False,
         corr_trace_id: str = "",
         queued_at: tuple[float, float] | None = None,
+        skip_direct_prob: bool = False,
+        allow_quote: bool = True,
+        require_poke_enabled: bool = False,
+        poke_epochs: tuple[int, int, int] | None = None,
+        extra_context_rows: tuple[tuple[str, str, str], ...] = (),
+        allow_already_answered: bool = False,
+        turn_already_counted: bool = False,
     ) -> None:
         private = chat_type == "private"
         is_dry_run = pinned_mode == "observe_dry_run"
@@ -1320,7 +1906,17 @@ class BotEngine:
         def _sync_ok(t: float) -> bool:
             if self._stopped or not self._epoch_ok():
                 return False
-            if room.stop_seq != stop_seq or t < room.mute_until:
+            if t < room.mute_until:
+                return False
+            if poke_epochs is not None:
+                p_pol_ep, p_live_ep, p_arr = poke_epochs
+                if room.latest_stop_arrival >= p_arr:
+                    return False
+                if room.poke_policy_epoch != p_pol_ep:
+                    return False
+                if not is_dry_run and room.poke_live_epoch != p_live_ep:
+                    return False
+            elif room.stop_seq != stop_seq:
                 return False
             # Only proactive turns yield to newer direct/@ mentions; concurrent @ mentions queue and both reply.
             if not direct and (room.direct_seq != direct_seq or room.active_direct):
@@ -1342,6 +1938,8 @@ class BotEngine:
                     if not self._private_chat_allowed(chat_id, snap):
                         return None
                 elif not snap.get("enabled"):
+                    return None
+                if require_poke_enabled and not (snap.get("poke_policy") or {}).get("enabled"):
                     return None
                 if is_dry_run:
                     # Observe dry-run must NEVER escalate to live send even if live_reply was toggled mid-turn
@@ -1393,7 +1991,7 @@ class BotEngine:
                         skipped_reason=reason, mode=pinned_mode,
                     )
 
-            if target and await asyncio.to_thread(self.store.answered, chat, target):
+            if target and not allow_already_answered and await asyncio.to_thread(self.store.answered, chat, target):
                 skip_timer_batch("already_answered")
                 return
             quiet_hours = config.get("quiet_hours") if config else None
@@ -1418,7 +2016,7 @@ class BotEngine:
                 )
 
             # 1. Group direct/@ probabilistic reply gate
-            if direct and not private:
+            if direct and not private and not skip_direct_prob:
                 direct_prob = float(policy.get("direct_reply_prob", 1.0))
                 if direct_prob < 1.0:
                     roll = self.rng.random()
@@ -1474,6 +2072,13 @@ class BotEngine:
                     return False
                 if for_bot_peer and reason_code == "bot_peer_blocked":
                     return False
+                # Never send a rate-limit notice to a blocked bot_peer (hourly_limit=0 means zero replies).
+                if not for_bot_peer and config and target and hasattr(self.store, "message_uid"):
+                    bp_accts = config.get("bot_peer_accounts") or ()
+                    if bp_accts and int(config.get("bot_peer_hourly_limit", 3)) <= 0:
+                        sender_uid_n = await asyncio.to_thread(self.store.message_uid, chat, str(target))
+                        if sender_uid_n and str(sender_uid_n) in bp_accts:
+                            return False
                 # Quota checks and trace collection can overlap a global mute or a room edit.
                 current = await ready(time.time())
                 if current is None or (current.get("reply_policy") or {}).get("rate_limit_notice") != notice:
@@ -1511,6 +2116,7 @@ class BotEngine:
                     policy=policy,
                     now=now,
                     planned_bubbles=1,
+                    **({"continuing": True} if turn_already_counted else {}),
                 )
                 policy_trace["hourly_usage"] = rate_detail
                 if not ok_rate:
@@ -1720,12 +2326,18 @@ class BotEngine:
                         after=2,
                         group=not private,
                     )
+            trigger_row = rows[-1]
             timing = await asyncio.to_thread(self.store.timing, chat, rows)
             trig_uid = (
-                await asyncio.to_thread(self.store.message_uid, chat, rows[-1][0])
+                await asyncio.to_thread(self.store.message_uid, chat, trigger_row[0])
                 if hasattr(self.store, "message_uid")
                 else ""
             )
+            if extra_context_rows:
+                seen_mids = {r[0] for r in rows}
+                extra = [r for r in extra_context_rows if r[0] not in seen_mids]
+                if extra:
+                    rows = [*rows, *extra]
 
             # Start end-to-end DecisionTrace once context is anchored!
             turn_reply_mode = "ai" if (config or {}).get("reply_mode") == "ai" else "corpus"
@@ -1737,10 +2349,10 @@ class BotEngine:
                 chat_name=self._chat_display_name(chat),
                 mode=pinned_mode,
                 direct=direct,
-                trigger_mid=rows[-1][0],
+                trigger_mid=trigger_row[0],
                 trigger_uid=trig_uid,
-                trigger_speaker=rows[-1][1],
-                trigger_text=rows[-1][2],
+                trigger_speaker=trigger_row[1],
+                trigger_text=trigger_row[2],
                 bus=self.bus,
                 queued_at=queued_at,
                 reply_mode=turn_reply_mode,
@@ -1955,7 +2567,7 @@ class BotEngine:
                     )
                     return
 
-                if target and await asyncio.to_thread(self.store.answered, chat, target):
+                if target and not allow_already_answered and await asyncio.to_thread(self.store.answered, chat, target):
                     _close_trace("skipped", reason="already_answered")
                     return
 
@@ -2129,7 +2741,7 @@ class BotEngine:
                             policy=fresh_pol,
                             now=time.time(),
                             planned_bubbles=1,
-                            continuing=i > 0,
+                            continuing=(i > 0 or turn_already_counted),
                         )
                         if not ok_rate:
                             self._safe_metric("skip_rate_limit", chat)
@@ -2182,6 +2794,7 @@ class BotEngine:
                         line = item["text"]
                         if (
                             i == 0
+                            and allow_quote
                             and not private
                             and target
                             and (direct or len(send_items) > 1)
@@ -2230,7 +2843,7 @@ class BotEngine:
                         if not direct:
                             room.proactive_sent.append(room.last_sent)
                         if not private:
-                            if i == 0:
+                            if i == 0 and not turn_already_counted:
                                 self._record_rate_event(
                                     chat,
                                     "direct_turn" if direct else "proactive_turn",

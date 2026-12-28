@@ -35,7 +35,7 @@ class QuotedLookupResult:
 
 @dataclass(slots=True)
 class IncomingEvent:
-    """Normalized messaging event emitted by any PlatformDriver."""
+    """Normalized messaging or notice event emitted by any PlatformDriver."""
 
     platform: str
     self_id: str
@@ -55,6 +55,8 @@ class IncomingEvent:
     has_media: bool = False
     timestamp: float | None = None
     raw: dict[str, Any] = field(default_factory=dict)
+    event_type: str = "message"  # "message" | "poke"
+    target_id: str = ""
 
 
 @dataclass(slots=True)

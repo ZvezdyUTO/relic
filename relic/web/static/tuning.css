@@ -81,6 +81,7 @@
 .tc-diff strong { margin-right:auto; }
 .tc-diff span { color:var(--muted); }
 .tc-diff b { color:var(--mint); }
+.tc-dialog .tc-diff + p { margin-top:12px; font-size:13px; }
 
 @container tuner (max-width:800px) {
   .tc-card { --gutter:14px; }
@@ -114,3 +115,65 @@
 #rules #settings { border-bottom:var(--keyline); }
 #rules #settings summary { min-height:54px; padding:0 var(--gutter); font-weight:700; }
 #rules #settings #editForm { margin:0; border-top:var(--hair); padding:16px var(--gutter); }
+
+.tc-poke {
+  grid-auto-rows:auto; grid-template-columns:minmax(0,1fr);
+  margin-top:10px; border-top:var(--keyline);
+}
+.tc-poke .tc-head { padding-block:11px; min-height:76px; }
+.tc-poke .tc-head small { text-align:left; }
+.tc-poke .poke-source { flex:0 0 92px; align-items:flex-end; }
+.poke-badge {
+  padding:2px 8px; background:var(--teal); color:var(--mint); border-radius:3px;
+  font-size:12px; line-height:20px; font-weight:650; font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+.poke-settings { display:grid; grid-template-columns:minmax(0,1fr); }
+.poke-settings .tc-row { min-height:56px; }
+.poke-settings .tc-row:first-child { border-top:0; }
+.poke-settings .tc-box { width:109px; }
+.poke-settings select { width:156px; padding:5px 9px; height:33px; font-size:13px; color:var(--ink); }
+.poke-guide { padding:13px var(--gutter); border-top:var(--hair); }
+.poke-guide h3 { margin-bottom:3px; }
+.poke-empty,.poke-actions,.poke-tools,.poke-choices { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.poke-empty {
+  margin-inline:var(--gutter); padding:12px; background:var(--quiet); justify-content:space-between;
+  border:1px dashed var(--edge); border-radius:3px;
+}
+.poke-step {
+  display:grid; align-items:center; gap:9px 16px; padding:12px var(--gutter); border-top:var(--hair);
+  grid-template-columns:auto minmax(0,1fr) auto; grid-template-areas:"number choices tools" ". message message";
+}
+.poke-step .poke-badge { grid-area:number; }
+.poke-tools { grid-area:tools; gap:2px; justify-content:flex-end; }
+.poke-tools button { width:32px; height:32px; padding:0; font-size:17px; }
+.poke-tools .i { width:15px; height:15px; }
+.poke-choices { grid-area:choices; gap:6px 12px; }
+.poke-choices .check { gap:6px; font-size:13px; white-space:nowrap; }
+.poke-choices .check + small { margin-left:-7px; }
+.poke-silent { color:var(--gold); }
+#tuning .poke-step input[type=text] { grid-area:message; padding:6px 10px; font-size:13px; }
+.tc-poke .poke-add { margin:12px var(--gutter) 16px; color:var(--mint); border-style:dashed; }
+.poke-error { color:var(--red); padding:0 var(--gutter) 12px; }
+.poke-actions { border-top:var(--hair); padding:10px var(--gutter); justify-content:flex-end; background:var(--quiet); }
+.poke-actions small { margin-right:auto; color:var(--gold); }
+
+@container tune-card (min-width:740px) {
+  .poke-settings { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .poke-settings .tc-row:nth-child(2n) { border-left:var(--hair); }
+  .poke-settings .tc-row:nth-child(2) { border-top:0; }
+}
+@container tune-card (max-width:565px) {
+  .poke-step { grid-template-columns:auto minmax(0,1fr); grid-template-areas:"number tools" "choices choices" "message message"; }
+}
+@container tune-card (max-width:340px) {
+  .poke-settings .tc-row { flex-wrap:wrap; }
+  .poke-settings .tc-text { flex-basis:96px; }
+  .poke-settings .tc-control { margin-left:auto; }
+  .poke-settings select { width:145px; }
+  .poke-actions small { flex-basis:100%; }
+}
+@media (pointer:coarse) {
+  .poke-tools button { width:38px; height:38px; }
+  .poke-settings select,#tuning .poke-step input[type=text] { height:38px; }
+  .poke-choices .check { min-height:32px; }
+}

@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable, Iterator
 from relic.domain.settings import (
     BotSettings,
     default_settings_dict,
+    effective_poke_policy,
     effective_reply_policy,
     effective_chat_model_override,
     normalize_settings,
@@ -433,6 +434,7 @@ class CharacterPanel:
                     int(bp.get("cooldown_sec", 300)),
                     mem_text,
                     dict(data.get("reply_policy") or {}),
+                    dict(data.get("poke_policy") or {}),
                     dict(data.get("group_policies") or {}),
                 )
                 self.cache = cached
@@ -460,11 +462,13 @@ class CharacterPanel:
             bot_peer_cooldown_sec,
             persona_memory,
             base_reply_policy,
+            base_poke_policy,
             group_policies,
         ) = cached
         eff_policy, eff_interval = effective_reply_policy(
             base_reply_policy, group_policies, str(chat), proactive_interval
         )
+        eff_poke = effective_poke_policy(base_poke_policy, group_policies, str(chat))
         is_private = str(chat).lower().startswith("private:")
         tone = (
             "语气自然轻松，短句连发像真人在私聊里聊天。"
@@ -496,6 +500,7 @@ class CharacterPanel:
             bot_peer_hourly_limit=bot_peer_hourly_limit,
             bot_peer_cooldown_sec=bot_peer_cooldown_sec,
             reply_policy=eff_policy,
+            poke_policy=eff_poke,
             chat_model_override=None if is_private else effective_chat_model_override(group_policies, chat),
             tone=tone,
         )

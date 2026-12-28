@@ -100,6 +100,28 @@ class OneBotSender:
         index: int = 0,
     ) -> str:
         kind = action["action"]
+        if kind == "poke":
+            target_uid = str(action.get("user_id") or (chat_id if chat_type == "private" else "")).strip()
+            if not target_uid.isascii() or not target_uid.isdigit():
+                raise ValueError("invalid poke target user_id")
+            if chat_type == "private":
+                params = {"user_id": int(target_uid)}
+                fallback_api = "friend_poke"
+            else:
+                if not str(chat_id).isascii() or not str(chat_id).isdigit():
+                    raise ValueError("invalid poke group_id")
+                params = {"group_id": int(chat_id), "user_id": int(target_uid)}
+                fallback_api = "group_poke"
+            try:
+                await self.bridge.call_api("send_poke", params)
+            except RuntimeError as exc:
+                err_txt = str(exc).lower()
+                if any(tok in err_txt for tok in ("1404", "(404)", "not found", "unsupported")):
+                    await self.bridge.call_api(fallback_api, params)
+                else:
+                    raise
+            return f"poke:{uuid.uuid4().hex[:12]}"
+
         segments: list[dict[str, Any]] = []
         if kind == "sticker":
             ref = self.stickers.get(action["id"], "")
