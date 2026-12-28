@@ -6,15 +6,16 @@
 
 ## 多角色生命周期与代际守卫
 
-服务启动时自动连接所有已注册角色，包括旧版中暂停的角色。注册表的 `active` 记录运行时启停状态，启动时不再用它筛选角色。自动连接保留全局保险、群白名单和私聊授权设置。
+服务启动时自动连接所有已注册角色（包括旧版中暂停的角色），但跳过经显式解绑暂停的角色（`account_unbound=true`，即 `active=0`、`self_id=""` 且状态为「已解绑账号」），避免重启后静默重新绑定旧账号。自动连接保留全局保险、群白名单和私聊授权设置。
 
 `BotManager` 在单一 `asyncio` 事件循环内管理所有角色实例（`BotRuntime`），并发安全依赖四条机制：
 
 - **Per-bot 串行锁**：`start_bot`、`stop_bot`、删除角色及 Webhook 入站处理均先获取 `lock_for(bot_id)`，同一角色不会出现并发启停交错。
 - **停机门禁与 Epoch 代际守卫**：
   - 内部停止（`stop_bot`）与重启（`_start_bot_unlocked`）通过 `bot.request_stop()` 置位 `bot._stopped` 阻断旧实例继续执行，不递增 `_bot_epochs`。
-  - 删除角色（`delete_bot`）递增 `_bot_epochs[bot_id]`；全局退出（`stop_all`）置位 `self._stopping`。
-  - `should_save()` 回调校验 `not self._stopping`、当前 `epoch == spawn_epoch` 与角色仍在注册表中；`BotEngine._epoch_ok()` 在其基础上额外检查 `not self._stopped`。
+  - 显式解绑账号（`unbind_account`）递增连接代际 `_conn_epochs[bot_id]`，使旧连接回调与群同步失效，但不递增 `_bot_epochs`，正在执行的手动语料增强与人物记忆构建不受影响。
+  - 删除角色（`delete_bot`）同时递增 `_bot_epochs[bot_id]` 与 `_conn_epochs[bot_id]`；全局退出（`stop_all`）置位 `self._stopping`。
+  - 角色数据任务的 `should_save()` 校验 `not self._stopping`、当前 `_bot_epochs == spawn_epoch` 与角色仍在注册表中；运行时连接回调在此基础上额外校验 `_conn_epochs == spawn_conn_epoch`，`BotEngine._epoch_ok()` 再叠加检查 `not self._stopped`。
 - **Webhook 幂等去重与 `config_rev` 守卫**：`BotManager` 按角色维护有界有序字典 `_webhook_seen`，以 `chat_key:message_id` 为键做窗口去重；入站处理在 per-bot 锁内校验 `config_rev`，若与运行时不一致则返回 HTTP 409。
 
 ### NapCat 登录恢复

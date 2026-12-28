@@ -10,11 +10,13 @@ from typing import Any
 
 from relic.domain.ports import PlatformConnection, PlatformDriver, PlatformSender
 from relic.domain.settings import GENERIC_USER_ID_RE
+from relic.domain.trace import EventLogEntry
 from relic.observability.bus import ModelMonitorBus, ObservabilityHub
 from relic.observability.logger import get_logger
 from relic.pipeline.decision.coordinator import CharacterEngine
 from relic.platforms.onebot import NapCatWebUIClient, OneBotBridge
 from relic.platforms.onebot.login import login_policy
+from relic.platforms.onebot.provisioning import stop_napcat_instance
 from relic.platforms.registry import PlatformRegistry, DEFAULT_PLATFORM_REGISTRY
 from relic.providers.acp_pool import AcpHarnessPool
 from relic.providers.media import VisionRecognizer
@@ -24,9 +26,25 @@ from relic.runtime.jobs import EnrichmentJob
 from relic.storage.chat_state_repo import ChatStateRepo
 from relic.storage.observability_repo import ObservabilityRepo
 from relic.storage.panel import CharacterPanel
-from relic.storage.registry_repo import RegistryRepo
+from relic.storage.registry_repo import RegistryRepo, UNBOUND_ACCOUNT_STATUS, is_account_unbound
 
 log = get_logger("runtime.manager")
+
+
+async def _await_uninterruptible_task(task: asyncio.Task[Any]) -> Any:
+    """Wait for a critical lock-held task to finish even under outer cancellation."""
+    cancelled = False
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            if task.cancelled():
+                raise
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
 
 
 @dataclass
@@ -76,6 +94,7 @@ class BotManager:
         self._state_stores: dict[str, tuple[ChatStateRepo, ObservabilityRepo]] = {}
         self._bot_locks: dict[str, asyncio.Lock] = {}
         self._bot_epochs: dict[str, int] = {}
+        self._conn_epochs: dict[str, int] = {}
         self._webhook_seen: dict[str, OrderedDict[str, float]] = {}
         self._auto_card_task: asyncio.Task[None] | None = None
         self._stopping = False
@@ -91,6 +110,15 @@ class BotManager:
         bid = self._norm_id(bot_id)
         nxt = self._bot_epochs.get(bid, 1) + 1
         self._bot_epochs[bid] = nxt
+        return nxt
+
+    def conn_epoch_for(self, bot_id: str) -> int:
+        return self._conn_epochs.get(self._norm_id(bot_id), 1)
+
+    def bump_conn_epoch(self, bot_id: str) -> int:
+        bid = self._norm_id(bot_id)
+        nxt = self._conn_epochs.get(bid, 1) + 1
+        self._conn_epochs[bid] = nxt
         return nxt
 
     def lock_for(self, bot_id: str) -> asyncio.Lock:
@@ -147,6 +175,8 @@ class BotManager:
         await self.acp_pool.apply_config_hot(await asyncio.to_thread(self.reg.get_harness_config))
         if self.auto_connect:
             for card in self.reg.cards():
+                if is_account_unbound(card):
+                    continue
                 bid = card["bot_id"]
                 try:
                     await self.start_bot(bid)
@@ -163,6 +193,40 @@ class BotManager:
         bid = self._norm_id(bot_id)
         async with self.lock_for(bid):
             await self._start_bot_unlocked(bid)
+
+    async def connect_bot(self, bot_id: str) -> dict[str, Any]:
+        """Idempotently start or reconnect an existing character under its per-bot lock."""
+        bid = self._norm_id(bot_id)
+        async with self.lock_for(bid):
+            entry = await asyncio.to_thread(self.reg.get, bid)
+            if not entry:
+                raise KeyError(bid)
+            rt = self.runtimes.get(bid)
+            if (
+                entry["active"]
+                and rt is not None
+                and rt.config_rev == int(entry["config_rev"])
+                and not rt.task.done()
+                and not rt.bot.stopped
+            ):
+                return {
+                    "ok": True,
+                    "bot_id": bid,
+                    "active": True,
+                    "status": str(entry["status"]),
+                    "config_rev": int(entry["config_rev"]),
+                    "account_unbound": False,
+                }
+            await self._start_bot_unlocked(bid)
+            updated = await asyncio.to_thread(self.reg.get, bid)
+            return {
+                "ok": True,
+                "bot_id": bid,
+                "active": bool(updated["active"]) if updated else False,
+                "status": str(updated["status"]) if updated else "",
+                "config_rev": int(updated["config_rev"]) if updated else int(entry["config_rev"]),
+                "account_unbound": is_account_unbound(updated),
+            }
 
     async def _start_bot_unlocked(self, bot_id: str) -> None:
         bid = self._norm_id(bot_id)
@@ -190,6 +254,7 @@ class BotManager:
         platform = entry["platform"]
         config_rev = int(entry.get("config_rev") or 1)
         spawn_epoch = self.epoch_for(bot_id)
+        spawn_conn_epoch = self.conn_epoch_for(bot_id)
         driver = self.platforms.get(platform)
         panel = self.get_panel_cached(bot_id)
 
@@ -217,6 +282,7 @@ class BotManager:
             return (
                 not self._stopping
                 and self.epoch_for(bot_id) == spawn_epoch
+                and self.conn_epoch_for(bot_id) == spawn_conn_epoch
                 and bool(self.reg.get(bot_id))
             )
 
@@ -229,6 +295,7 @@ class BotManager:
                     not cur_rt
                     or cur_rt.bridge is not holder.get("bridge")
                     or self.epoch_for(bot_id) != spawn_epoch
+                    or self.conn_epoch_for(bot_id) != spawn_conn_epoch
                 ):
                     return False
                 ok, bound = await asyncio.to_thread(self.reg.bind_identity, bot_id, uid)
@@ -250,7 +317,10 @@ class BotManager:
             try:
                 rooms = await sender_obj.get_group_list()
                 if rooms and epoch_ok():
-                    await asyncio.to_thread(panel.sync_rooms, rooms)
+                    async with self.lock_for(bot_id):
+                        if epoch_ok():
+                            write_task = asyncio.create_task(asyncio.to_thread(panel.sync_rooms, rooms))
+                            await _await_uninterruptible_task(write_task)
             except Exception as exc:
                 log.debug("[%s] sync group list skipped: %s", bot_id, type(exc).__name__)
             bot_obj = holder.get("bot")
@@ -433,50 +503,55 @@ class BotManager:
 
         if rt is not None:
             # 2. Cancel tasks NOT inside an atomic single-bubble send, then let any single in-flight send finish
-            # BEFORE closing the platform WebSocket so its delivery receipt is never severed mid-flight!
-            active_sends = set(rt.bot.non_interruptible_sends)
-            cancellable_now = [
-                t for t in list(rt.bot.jobs) if not t.done() and t not in active_sends
-            ]
-            for t in cancellable_now:
-                t.cancel()
-
-            in_flight_sends = [t for t in list(active_sends) if not t.done()]
-            if in_flight_sends:
-                await asyncio.wait(in_flight_sends, timeout=3.0)
-
-            rt.bridge.stop()
-            if not rt.task.done():
-                rt.task.cancel()
-                try:
-                    await rt.task
-                except asyncio.CancelledError:
-                    pass
-
-            remaining_jobs = [t for t in list(rt.bot.jobs) if not t.done()]
-            for t in remaining_jobs:
-                t.cancel()
-            if remaining_jobs:
-                await asyncio.gather(*remaining_jobs, return_exceptions=True)
-
-            bg_pending = [t for t in list(rt.bot.bg_jobs) if not t.done()]
-            if bg_pending:
-                done_bg, still_bg = await asyncio.wait(bg_pending, timeout=1.5)
-                _ = done_bg
-                for t in still_bg:
+            # BEFORE closing the platform WebSocket so its delivery receipt is never severed mid-flight.
+            # Guarantee bridge/task/store cleanup in finally even if interrupted mid-drain.
+            try:
+                active_sends = set(rt.bot.non_interruptible_sends)
+                cancellable_now = [
+                    t for t in list(rt.bot.jobs) if not t.done() and t not in active_sends
+                ]
+                for t in cancellable_now:
                     t.cancel()
-                if still_bg:
-                    await asyncio.gather(*still_bg, return_exceptions=True)
 
-            await rt.eng.close()
-            try:
-                rt.obs.close()
-            except Exception:
-                pass
-            try:
-                rt.store.close()
-            except Exception:
-                pass
+                in_flight_sends = [t for t in list(active_sends) if not t.done()]
+                if in_flight_sends:
+                    await asyncio.wait(in_flight_sends, timeout=3.0)
+            finally:
+                rt.bridge.stop()
+                if not rt.task.done():
+                    rt.task.cancel()
+                    try:
+                        await asyncio.shield(rt.task)
+                    except (asyncio.CancelledError, Exception):
+                        pass
+
+                remaining_jobs = [t for t in list(rt.bot.jobs) if not t.done()]
+                for t in remaining_jobs:
+                    t.cancel()
+                if remaining_jobs:
+                    await asyncio.gather(*remaining_jobs, return_exceptions=True)
+
+                bg_pending = [t for t in list(rt.bot.bg_jobs) if not t.done()]
+                if bg_pending:
+                    done_bg, still_bg = await asyncio.wait(bg_pending, timeout=1.5)
+                    _ = done_bg
+                    for t in still_bg:
+                        t.cancel()
+                    if still_bg:
+                        await asyncio.gather(*still_bg, return_exceptions=True)
+
+                try:
+                    await rt.eng.close()
+                except Exception:
+                    pass
+                try:
+                    rt.obs.close()
+                except Exception:
+                    pass
+                try:
+                    rt.store.close()
+                except Exception:
+                    pass
 
         # 3. Clean up background enrichment / persona tasks and any cached idle stores.
         job = self.enrichment_jobs.get(bid)
@@ -507,12 +582,122 @@ class BotManager:
         async with self.lock_for(bid):
             await self._stop_bot_unlocked(bid, update_db=update_db)
 
+    async def unbind_account(self, bot_id: str, *, expected_self_id: str = "") -> dict[str, Any]:
+        """Detach the bound account while preserving the character, engaging safety lock, and stopping local NapCat."""
+        bid = self._norm_id(bot_id)
+        expected = str(expected_self_id or "").strip()
+        async with self.lock_for(bid):
+            entry = await asyncio.to_thread(self.reg.get, bid)
+            if not entry:
+                raise KeyError(bid)
+            bound = str(entry.get("self_id") or "") or await asyncio.to_thread(
+                self.reg.get_bound_account, bid
+            )
+            if expected and bound != expected:
+                raise RuntimeError("绑定账号已变更，请刷新后重试")
+            if not bound:
+                raise ValueError("当前角色尚未绑定账号")
+
+            # Invalidate only connection-scoped callbacks so manual corpus/persona jobs keep running.
+            self.bump_conn_epoch(bid)
+            await self._stop_bot_unlocked(bid, update_db=False, cancel_all_jobs=False)
+            self._webhook_seen.pop(bid, None)
+            store_path = str(self.reg.folder / bid / "acp_sessions.json")
+            await self.acp_pool.revoke_bot_tools(bid, store_path=store_path)
+
+            panel = self.get_panel_cached(bid)
+
+            def _engage_safety_lock() -> tuple[int, bool]:
+                rev, state = panel.state()
+                was_live = bool(state.get("live_reply"))
+                state["live_reply"] = False
+                # Always bump settings rev so any queued pre-unbind save trying to re-enable live_reply hits 409.
+                return panel.save(rev, state), was_live
+
+            try:
+                panel_rev, safety_engaged = await asyncio.to_thread(_engage_safety_lock)
+                unbound = await asyncio.to_thread(
+                    self.reg.unbind_account, bid, expected_self_id=bound
+                )
+            except Exception:
+                try:
+                    await asyncio.to_thread(self.reg.set_active, bid, False, "已停止")
+                except Exception:
+                    pass
+                raise
+
+            napcat_res: dict[str, Any] = {
+                "local": False,
+                "auto_login_cleared": False,
+                "stopped": False,
+                "killed_pids": [],
+                "systemd_unit": "",
+                "warning": "",
+            }
+            napcat_warning = ""
+            if entry["platform"] == "onebot_v11":
+                try:
+                    napcat_res = await asyncio.to_thread(
+                        stop_napcat_instance,
+                        bid,
+                        webui_url=str(entry.get("webui_url") or ""),
+                        ws_url=str(entry.get("ws_url") or ""),
+                        http_url=str(entry.get("http_url") or ""),
+                        clear_auto_login=True,
+                        data_dir=self.reg.folder,
+                    )
+                    napcat_warning = str(napcat_res.get("warning") or "")
+                except Exception as exc:
+                    napcat_warning = f"本机 NapCat 停止异常（{type(exc).__name__}），请手动检查网关进程"
+
+            bus = self.obs_hub.bus_for(bid)
+            bus.emit("platform_status", {"status": UNBOUND_ACCOUNT_STATUS})
+            self.model_bus.emit("config", {})
+            try:
+                obs = self.get_observability_repo(bid)
+                label = "QQ" if unbound["platform"] == "onebot_v11" else "账号"
+                await asyncio.to_thread(
+                    obs.log_event,
+                    EventLogEntry(
+                        kind="config",
+                        summary=f"已解绑 {label} {unbound['previous_self_id']}（已开启全局保险并断开连接）",
+                        detail={
+                            "previous_self_id": unbound["previous_self_id"],
+                            "live_reply": False,
+                            "safety_engaged": safety_engaged,
+                            "local_napcat_stopped": bool(napcat_res.get("stopped")),
+                            "auto_login_cleared": bool(napcat_res.get("auto_login_cleared")),
+                        },
+                    ),
+                )
+            except Exception:
+                pass
+
+            return {
+                "ok": True,
+                "bot_id": bid,
+                "platform": unbound["platform"],
+                "previous_self_id": unbound["previous_self_id"],
+                "config_rev": unbound["config_rev"],
+                "account_unbound": True,
+                "rev": panel_rev,
+                "live_reply": False,
+                "safety_engaged": safety_engaged,
+                "napcat": {
+                    k: v
+                    for k, v in napcat_res.items()
+                    if k in ("local", "auto_login_cleared", "stopped", "killed_pids", "systemd_unit")
+                },
+                "napcat_warning": napcat_warning,
+            }
+
     async def delete_bot(self, bot_id: str) -> bool:
         bid = self._norm_id(bot_id)
         async with self.lock_for(bid):
             if not self.reg.get(bid):
                 return False
             self.bump_epoch(bid)
+            self.bump_conn_epoch(bid)
             deleted = self.reg.delete_bot(bid)
             store_path = str(self.reg.folder / bid / "acp_sessions.json")
             await self.acp_pool.revoke_bot_tools(bid, store_path=store_path)
@@ -601,28 +786,47 @@ class BotManager:
 
     async def sync_groups(self, bot_id: str) -> tuple[dict[str, str], int]:
         bid = self._norm_id(bot_id)
-        epoch = self.epoch_for(bid)
-        entry = self.reg.get(bid)
-        if not entry:
-            raise KeyError(bid)
-        panel = self.get_panel_cached(bid)
-        driver = self.platforms.get(entry["platform"])
+        async with self.lock_for(bid):
+            epoch = self.epoch_for(bid)
+            conn_epoch = self.conn_epoch_for(bid)
+            entry = await asyncio.to_thread(self.reg.get, bid)
+            if not entry:
+                raise KeyError(bid)
+            panel = self.get_panel_cached(bid)
+            driver = self.platforms.get(entry["platform"])
+            cfg_rev = int(entry["config_rev"])
+            expected_sid = await asyncio.to_thread(self.reg.get_bound_account, bid) or entry["self_id"] or ""
+            rt = self.runtimes.get(bid)
+            live_sender = rt.sender if (rt and rt.bridge.connected) else None
+            if live_sender is None and (not entry["active"] or not expected_sid):
+                raise ConnectionError("角色未连接或尚未绑定账号")
+
         rooms: list[tuple[str, str]] = []
-        rt = self.runtimes.get(bid)
-        if rt and rt.bridge.connected:
-            rooms = await rt.sender.get_group_list()
+        if live_sender is not None:
+            rooms = await live_sender.get_group_list()
         else:
-            expected_sid = self.reg.get_bound_account(bid) or entry["self_id"] or ""
             rooms = await driver.fetch_offline_rooms(
                 entry,
                 expected_self_id=expected_sid,
                 webui_client=self.napcat,
             )
-        if self.epoch_for(bid) != epoch or not self.reg.get(bid):
-            raise KeyError(bid)
-        if rooms:
-            await asyncio.to_thread(panel.sync_rooms, rooms)
-        return await asyncio.to_thread(panel.list_rooms), len(rooms)
+
+        async with self.lock_for(bid):
+            cur = await asyncio.to_thread(self.reg.get, bid)
+            if not cur or self.epoch_for(bid) != epoch:
+                raise KeyError(bid)
+            cur_sid = await asyncio.to_thread(self.reg.get_bound_account, bid) or cur["self_id"] or ""
+            if (
+                not cur["active"]
+                or self.conn_epoch_for(bid) != conn_epoch
+                or int(cur["config_rev"]) != cfg_rev
+                or (expected_sid and cur_sid != expected_sid)
+            ):
+                raise ConnectionError("角色连接状态已变更，请重试")
+            if rooms:
+                write_task = asyncio.create_task(asyncio.to_thread(panel.sync_rooms, rooms))
+                await _await_uninterruptible_task(write_task)
+            return await asyncio.to_thread(panel.list_rooms), len(rooms)
 
     async def auto_card_tick(self) -> None:
         bots = await asyncio.to_thread(self.reg.auto_card_bots)

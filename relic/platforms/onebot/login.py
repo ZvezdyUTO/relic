@@ -21,7 +21,7 @@ class LoginPolicy:
 def _config(folder: Path, bot_id: str) -> dict[str, Any]:
     path = instance_paths(bot_id, folder)[3] / "webui.json"
     try:
-        cfg = json.loads(path.read_text(encoding="utf-8"))
+        cfg = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}
     if not isinstance(cfg, dict):

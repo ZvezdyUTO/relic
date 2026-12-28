@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from relic.domain.settings import DEFAULT_REPLY_MODE, REPLY_MODES
 from relic.domain.trace import EventLogEntry
+from relic.storage.registry_repo import is_account_unbound
 from relic.web.deps import WebContext
 from relic.web.security import read_json_bounded
 
@@ -71,6 +72,10 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
         clear_owner = "owner" in body and owner is None
         clear_access_token = bool(body.get("clear_access_token"))
         clear_webui_token = bool(body.get("clear_webui_token"))
+        expected_config_rev_raw = body.get("expected_config_rev")
+        if expected_config_rev_raw is not None and type(expected_config_rev_raw) is not int:
+            return JSONResponse({"error": "配置版本号格式无效"}, status_code=400)
+        expected_config_rev: int | None = expected_config_rev_raw
 
         if not isinstance(access_token, str) or len(access_token) > 256:
             return JSONResponse({"error": "Access Token 格式无效或长度超出限制"}, status_code=400)
@@ -84,70 +89,77 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
                 return JSONResponse({"error": "请填写角色 ID 或机器人账号 ID"}, status_code=400)
 
         bot_id_norm = bot_id.strip().lower()
-        async with ctx.manager.lock_for(bot_id_norm):
-            existed_before = ctx.reg.get(bot_id_norm) is not None
-            def _register_and_init() -> str:
-                saved_id = ctx.reg.register(
-                    bot_id_norm,
-                    name or bot_id_norm,
-                    ws_url,
-                    platform=platform,
-                    platform_config=platform_config,
-                    http_url=http_url,
-                    access_token=access_token,
-                    webui_url=webui_url,
-                    webui_token=webui_token,
-                    self_id=self_id,
-                    owner=owner,
-                    clear_owner=clear_owner,
-                    clear_access_token=clear_access_token,
-                    clear_webui_token=clear_webui_token,
-                )
-                if not existed_before:
-                    try:
-                        panel = ctx.manager.get_panel_cached(saved_id)
-                        rev, state = panel.state()
-                        # Always stamp the chosen mode and reset sensitive live/tool/chat authorizations
-                        # atomically within the same worker call so request cancellation cannot skip reset.
-                        state["reply_mode"] = reply_mode
-                        state["allow_harness_tools"] = False
-                        state["harness_workspace"] = ""
-                        state["live_reply"] = False
-                        state["dry_run_in_observe"] = False
-                        state["enabled_groups"] = []
-                        state["private_chat"] = {"enabled": False, "whitelist": []}
-                        panel.save(rev, state)
-                    except Exception:
-                        ctx.reg.delete_bot(saved_id)
-                        ctx.manager._panels.pop(saved_id, None)
-                        raise
-                return saved_id
 
-            reg_task = asyncio.create_task(asyncio.to_thread(_register_and_init))
-            try:
-                bot_id_saved = await _await_uninterruptible(reg_task)
-            except ValueError as exc:
-                return JSONResponse({"error": str(exc)}, status_code=400)
-            except Exception as exc:
-                return JSONResponse(
-                    {"error": f"角色初始模式写入失败：{type(exc).__name__}"},
-                    status_code=500,
-                )
-            try:
-                await ctx.manager._start_bot_unlocked(bot_id_saved)
-            except Exception as exc:
-                if not existed_before:
-                    ctx.reg.delete_bot(bot_id_saved)
-                    ctx.manager._panels.pop(bot_id_saved, None)
+        async def _save_and_start_bot() -> Any:
+            async with ctx.manager.lock_for(bot_id_norm):
+                existed_before = ctx.reg.get(bot_id_norm) is not None
+
+                def _register_and_init() -> str:
+                    saved_id = ctx.reg.register(
+                        bot_id_norm,
+                        name or bot_id_norm,
+                        ws_url,
+                        platform=platform,
+                        platform_config=platform_config,
+                        http_url=http_url,
+                        access_token=access_token,
+                        webui_url=webui_url,
+                        webui_token=webui_token,
+                        self_id=self_id,
+                        owner=owner,
+                        clear_owner=clear_owner,
+                        clear_access_token=clear_access_token,
+                        clear_webui_token=clear_webui_token,
+                        expected_config_rev=expected_config_rev,
+                    )
+                    if not existed_before:
+                        try:
+                            panel = ctx.manager.get_panel_cached(saved_id)
+                            rev, state = panel.state()
+                            # Always stamp the chosen mode and reset sensitive live/tool/chat authorizations
+                            # atomically within the same worker call so request cancellation cannot skip reset.
+                            state["reply_mode"] = reply_mode
+                            state["allow_harness_tools"] = False
+                            state["harness_workspace"] = ""
+                            state["live_reply"] = False
+                            state["dry_run_in_observe"] = False
+                            state["enabled_groups"] = []
+                            state["private_chat"] = {"enabled": False, "whitelist": []}
+                            panel.save(rev, state)
+                        except Exception:
+                            ctx.reg.delete_bot(saved_id)
+                            ctx.manager._panels.pop(saved_id, None)
+                            raise
+                    return saved_id
+
+                try:
+                    bot_id_saved = await asyncio.to_thread(_register_and_init)
+                except ValueError as exc:
+                    return JSONResponse({"error": str(exc)}, status_code=400)
+                except RuntimeError as exc:
+                    return JSONResponse({"error": str(exc)}, status_code=409)
+                except Exception as exc:
                     return JSONResponse(
-                        {"error": f"角色运行时初始化失败：{type(exc).__name__}"},
+                        {"error": f"角色初始模式写入失败：{type(exc).__name__}"},
                         status_code=500,
                     )
-                return JSONResponse(
-                    {"error": f"配置已保存，但连接启动失败：{type(exc).__name__}", "bot_id": bot_id_saved},
-                    status_code=502,
-                )
-        return {"bot_id": bot_id_saved}
+                try:
+                    await ctx.manager._start_bot_unlocked(bot_id_saved)
+                except Exception as exc:
+                    if not existed_before:
+                        ctx.reg.delete_bot(bot_id_saved)
+                        ctx.manager._panels.pop(bot_id_saved, None)
+                        return JSONResponse(
+                            {"error": f"角色运行时初始化失败：{type(exc).__name__}"},
+                            status_code=500,
+                        )
+                    return JSONResponse(
+                        {"error": f"配置已保存，但连接启动失败：{type(exc).__name__}", "bot_id": bot_id_saved},
+                        status_code=502,
+                    )
+                return {"bot_id": bot_id_saved}
+
+        return await _await_uninterruptible(asyncio.create_task(_save_and_start_bot()))
 
     @router.put("/api/bots/{bot_id}/name")
     async def rename_bot(bot_id: str, request: Request) -> dict[str, str]:
@@ -169,9 +181,44 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
                 rt.bot.name = rt.eng.name = name
         return {"name": name}
 
+    @router.post("/api/bots/{bot_id}/unbind")
+    async def unbind_bot_account(bot_id: str, request: Request) -> Any:
+        bid = bot_id.strip().lower()
+        body = await read_json_bounded(request)
+        try:
+            expected_self_id = _str_field(body, "expected_self_id")
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        op_task = asyncio.create_task(
+            ctx.manager.unbind_account(bid, expected_self_id=expected_self_id)
+        )
+        try:
+            return await _await_uninterruptible(op_task)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="角色不存在") from None
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except RuntimeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+
+    @router.post("/api/bots/{bot_id}/connect")
+    async def connect_bot(bot_id: str) -> Any:
+        bid = bot_id.strip().lower()
+        op_task = asyncio.create_task(ctx.manager.connect_bot(bid))
+        try:
+            return await _await_uninterruptible(op_task)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="角色不存在") from None
+        except Exception as exc:
+            return JSONResponse(
+                {"error": f"连接启动失败：{type(exc).__name__}"},
+                status_code=502,
+            )
+
     @router.delete("/api/bots/{bot_id}")
     async def delete_bot(bot_id: str) -> dict[str, Any]:
-        if not await ctx.manager.delete_bot(bot_id):
+        op_task = asyncio.create_task(ctx.manager.delete_bot(bot_id))
+        if not await _await_uninterruptible(op_task):
             raise HTTPException(status_code=404, detail="角色不存在")
         return {"ok": True}
 
@@ -200,6 +247,8 @@ def build_bots_router(ctx: WebContext) -> APIRouter:
                 "owner": entry["owner"] or "",
                 "active": bool(entry["active"]),
                 "status": entry["status"],
+                "config_rev": int(entry["config_rev"]),
+                "account_unbound": is_account_unbound(entry),
                 "has_token": bool(entry["access_token"]),
                 "has_webui_token": bool(entry["webui_token"]),
                 **ctx.manager.runtime_summary(bid),

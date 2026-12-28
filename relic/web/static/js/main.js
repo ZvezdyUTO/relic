@@ -1,3 +1,4 @@
+import { applyBotPatch, initAccount, showGatewayAccount } from "./account.js";
 import { confirmAction, initControls } from "./controls.js";
 import { lastTab, lastView, onlineFirst, panelId, rememberApi, rememberTab, roleOnline } from "./navigation.js";
 import {
@@ -179,7 +180,7 @@ function paintModeTabs(s) {
 
 function patchRole(s, patch) {
   overviewSeq++;
-  Object.assign(s.bot, patch);
+  applyBotPatch(s, patch);
   const item = bots.find((b) => b.bot_id === s.id);
   if (item) Object.assign(item, patch);
   header(s);
@@ -213,10 +214,8 @@ async function overview(preferredId) {
     } else if (session.bot) {
       const bot = bots.find((item) => item.bot_id === session.id);
       if (bot) {
-        const bindingChanged = session.bot.self_id !== bot.self_id;
         const cameOnline = !roleOnline(session.bot) && roleOnline(bot);
-        Object.assign(session.bot, bot);
-        if (bindingChanged && !session.connectionDirty) session.fillConnection();
+        applyBotPatch(session, bot);
         if (cameOnline) session.invalidateRooms();
         header(session);
         session.refreshSettings?.();
@@ -323,6 +322,7 @@ function initPlatformBar(s) {
     refreshNap(s);
   }));
   initPlatformMenu(s);
+  initAccount(s, { patchRole, overview, refreshNap });
   $("restartNap").onclick = () => restartNap(s);
   $("refreshQr").onclick = () => refreshNap(s, "refresh-qr");
   refreshNap(s);
@@ -341,6 +341,7 @@ async function restartNap(s) {
   badge("napState", "正在重启网关…", "warn");
   $("napState").prepend(dot("warn"));
   feedback("napError");
+  showGatewayAccount(s);
   try {
     const res = await botApi(s, "/napcat/restart", {});
     if (!valid()) return;
@@ -390,7 +391,8 @@ function showNap(s, data) {
   else if (img.getAttribute("src") !== uri) img.src = uri;
   $("qrTitle").textContent = img.hidden ? "暂未获取到二维码" : "扫码登录";
   $("qrHint").textContent = img.hidden ? "请刷新二维码或检查下方 WebUI 设置。" : "请使用客户端扫码并确认，请勿转发二维码。";
-  feedback("napError", [data.login_error, ...(data.errors || [])].filter(Boolean).join(" · "), "err");
+  showGatewayAccount(s, data);
+  feedback("napStatusError", [data.login_error, ...(data.errors || [])].filter(Boolean).join(" · "), "err");
   const accounts = login.hidden ? [] : data.quick_accounts || [];
   if (JSON.stringify(accounts) !== s.quickKey) {
     s.quickKey = JSON.stringify(accounts);
@@ -446,7 +448,8 @@ async function refreshNap(s, action = "status", uin) {
       badge("napState", "状态待确认", "warn");
       $("monitorNapToggle").title = "状态待确认";
       $("monitorNapToggle").querySelector(".track-check").textContent = "待确认";
-      feedback("napError", e.message, "err");
+      showGatewayAccount(s);
+      feedback("napStatusError", e.message, "err");
     }
   } finally {
     if (valid()) {

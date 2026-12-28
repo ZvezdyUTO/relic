@@ -121,7 +121,7 @@ def _existing_instance_ports(config_dir: Path) -> tuple[int | None, int | None, 
     try:
         wui_file = config_dir / "webui.json"
         if wui_file.is_file():
-            wui = json.loads(wui_file.read_text(encoding="utf-8"))
+            wui = json.loads(wui_file.read_text(encoding="utf-8-sig"))
             if isinstance(wui.get("port"), int):
                 wui_p = wui["port"]
     except Exception:
@@ -220,19 +220,148 @@ def _systemd(*args: str) -> str:
     return result.stdout.strip()
 
 
-def _stop_napcat_units(prefix: str) -> None:
+def _stop_napcat_units(prefix: str) -> list[str]:
     # Stop the supervisor first. Killing QQ directly would trigger Restart=on-failure.
-    owned = []
+    owned: list[str] = []
     for suffix in (".service", ".scope"):
         unit = prefix + suffix
         info = _systemd("systemctl", "--user", "show", unit, "-p", "LoadState", "-p", "Transient")
         if "LoadState=not-found" in info.splitlines():
             continue
         if "Transient=yes" not in info.splitlines():
-            raise ValueError(f"同名服务 {unit} 不属于控制台，未执行重启")
+            raise ValueError(f"同名服务 {unit} 不属于控制台，未执行停止")
         owned.append(unit)
     if owned:
         _systemd("systemctl", "--user", "stop", *owned)
+    return owned
+
+
+def _terminate_instance_pids(bot_id: str, *, data_dir: Path = DATA_DIR) -> list[int]:
+    killed_pids = find_instance_pids(bot_id, data_dir=data_dir)
+    for pid in killed_pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    if killed_pids:
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            alive = [p for p in killed_pids if _pid_exists(p)]
+            if not alive:
+                break
+            time.sleep(0.15)
+        for pid in killed_pids:
+            if _pid_exists(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        time.sleep(0.2)
+    return killed_pids
+
+
+def _is_local_napcat_entry(
+    *,
+    webui_url: str = "",
+    ws_url: str = "",
+    http_url: str = "",
+) -> bool:
+    for raw in (webui_url, ws_url, http_url):
+        s = (raw or "").strip()
+        if not s:
+            continue
+        host = (urlparse(s).hostname or "").strip().lower()
+        if host not in _LOCAL_HOSTS:
+            return False
+    return True
+
+
+def _clear_webui_auto_login(webui_path: Path) -> tuple[bool, str]:
+    """Safely clear autoLoginAccount in a local non-symlink webui.json; return (cleared, warning)."""
+    if not webui_path.exists() and not webui_path.is_symlink():
+        return False, ""
+    if webui_path.is_symlink() or not webui_path.is_file():
+        return False, "本机 NapCat WebUI 配置路径不是常规文件，未能清除自动登录"
+    try:
+        cfg = json.loads(webui_path.read_text(encoding="utf-8-sig"))
+        if not isinstance(cfg, dict):
+            return False, "本机 NapCat WebUI 配置文件格式无效，未能清除自动登录"
+        if cfg.get("autoLoginAccount"):
+            cfg["autoLoginAccount"] = ""
+            _write_json_0600(webui_path, cfg)
+            return True, ""
+        return False, ""
+    except (OSError, ValueError):
+        return False, "未能清除本机 NapCat 自动登录配置，请检查实例目录权限与 webui.json"
+
+
+def stop_napcat_instance(
+    bot_id: str,
+    *,
+    webui_url: str = "",
+    ws_url: str = "",
+    http_url: str = "",
+    clear_auto_login: bool = True,
+    data_dir: Path = DATA_DIR,
+) -> dict[str, Any]:
+    """Clear local autoLoginAccount and stop the isolated NapCat process for a single local bot."""
+    clean_id = normalize_bot_id(bot_id)
+    if not _is_local_napcat_entry(webui_url=webui_url, ws_url=ws_url, http_url=http_url):
+        return {
+            "local": False,
+            "auto_login_cleared": False,
+            "stopped": False,
+            "killed_pids": [],
+            "systemd_unit": "",
+            "warning": "",
+        }
+
+    resolved_data_dir = data_dir.resolve()
+    _, _, napcat_workdir, config_dir = instance_paths(clean_id, data_dir=resolved_data_dir)
+    webui_path = config_dir / "webui.json"
+    warnings: list[str] = []
+
+    auto_login_cleared = False
+    if clear_auto_login:
+        cleared, warn = _clear_webui_auto_login(webui_path)
+        auto_login_cleared = auto_login_cleared or cleared
+        if warn:
+            warnings.append(warn)
+
+    stopped_units: list[str] = []
+    try:
+        if _user_systemd():
+            prefix = _unit_prefix(clean_id, napcat_workdir)
+            stopped_units = _stop_napcat_units(prefix)
+    except ValueError as exc:
+        # Respect systemd supervisor refusal / manager failure: never bypass by killing PIDs directly.
+        warnings.append(str(exc))
+        return {
+            "local": True,
+            "auto_login_cleared": auto_login_cleared,
+            "stopped": False,
+            "killed_pids": [],
+            "systemd_unit": "",
+            "warning": "；".join(warnings),
+        }
+
+    killed_pids = _terminate_instance_pids(clean_id, data_dir=resolved_data_dir)
+
+    # Re-verify after shutdown in case the running NapCat flushed its in-memory config on exit.
+    if clear_auto_login:
+        cleared_after, warn_after = _clear_webui_auto_login(webui_path)
+        auto_login_cleared = auto_login_cleared or cleared_after
+        if warn_after and warn_after not in warnings:
+            warnings.append(warn_after)
+
+    return {
+        "local": True,
+        "auto_login_cleared": auto_login_cleared,
+        "stopped": bool(stopped_units or killed_pids),
+        "killed_pids": killed_pids,
+        "systemd_unit": stopped_units[0] if stopped_units else "",
+        "warning": "；".join(warnings),
+    }
 
 
 def _start_napcat_unit(
@@ -287,26 +416,7 @@ def restart_napcat_instance(
         unit = prefix + ".service"
 
     # Clean up standalone instances left over from older launches.
-    killed_pids = find_instance_pids(clean_id, data_dir=data_dir)
-    for pid in killed_pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-    if killed_pids:
-        deadline = time.monotonic() + 4.0
-        while time.monotonic() < deadline:
-            alive = [p for p in killed_pids if _pid_exists(p)]
-            if not alive:
-                break
-            time.sleep(0.15)
-        for pid in killed_pids:
-            if _pid_exists(pid):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-        time.sleep(0.2)
+    killed_pids = _terminate_instance_pids(clean_id, data_dir=data_dir)
 
     ex_wui, ex_ws, ex_http = _existing_instance_ports(config_dir)
     d_wui, d_ws, d_http = default_napcat_ports()
@@ -427,7 +537,7 @@ def ensure_napcat_instance(
 
     webui_path = config_dir / "webui.json"
     if webui_path.exists():
-        webui = json.loads(webui_path.read_text(encoding="utf-8"))
+        webui = json.loads(webui_path.read_text(encoding="utf-8-sig"))
         webui_token = str(webui.get("token") or "") or secrets.token_urlsafe(24)
         webui["host"] = "127.0.0.1"
         webui["port"] = wui_p

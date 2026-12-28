@@ -130,6 +130,11 @@
           <button type="button" class="bare track-close" popovertarget="nap" popovertargetaction="hide" aria-label="关闭平台连接状态"><svg class="i"><use href="#x"/></svg></button>
         </div>
         <div id="webhookEndpointHint" class="sep sub" hidden></div>
+        <button type="button" id="napUnbind" class="danger" hidden>解绑 QQ</button>
+        <div id="napUnbound" class="notice warn stack" hidden>
+          <p id="napUnboundText"></p>
+          <button type="button" id="reconnectRole" class="primary">重新连接</button>
+        </div>
         <div id="napLogin" class="sep" hidden>
           <div class="flex nap-scan">
             <img id="qr" alt="网关登录二维码" hidden>
@@ -141,6 +146,7 @@
           </div>
           <div id="quickLogins" class="actions"></div>
         </div>
+        <p class="notice err" role="status" id="napStatusError"></p>
         <p class="notice err" role="status" id="napError"></p>
         <form class="stack sep" autocomplete="off" id="webForm" hidden>
           <div class="row">
@@ -262,9 +268,19 @@
           <details id="settings" class="card">
             <summary><svg class="i"><use href="#cable"/></svg>平台与连接设置 <small>通道凭据与管理员</small></summary>
             <form id="editForm" class="stack" autocomplete="off">
-              <small>角色自动连接。群聊回复由全局保险和各群开关控制。</small>
+              <small id="autoConnHint">角色自动连接。群聊回复由全局保险和各群开关控制。</small>
+              <p id="unboundConnHint" class="notice warn" hidden>角色已解绑。机器人账号 ID 留空可自动识别，也可以先填入新账号 ID，再点击「保存连接并重连」。</p>
               <div id="editFields" class="stack"></div>
-              <div class="row wrap"><div class="actions"><button class="primary">保存连接并重连</button><button type="button" id="discardConnection" class="bare">重置</button></div><button id="deleteRole" type="button" class="danger">删除角色</button></div>
+              <div class="row wrap">
+                <div class="actions">
+                  <button class="primary">保存连接并重连</button>
+                  <button type="button" id="discardConnection" class="bare">重置</button>
+                </div>
+                <div class="actions">
+                  <button type="button" id="unbindAccount" class="danger" hidden>解绑 QQ</button>
+                  <button id="deleteRole" type="button" class="danger">删除角色</button>
+                </div>
+              </div>
               <p class="notice" id="editMsg" role="status"></p>
             </form>
           </details>
@@ -709,7 +725,7 @@
     <label class="field">出站回调 Bearer Token · 可选<input name="outbound_token" type="password" maxlength="256" autocomplete="off" placeholder="留空保留原令牌"></label>
   </div>
   <div class="pair">
-    <label class="field">绑定机器人账号 ID · 可选<input name="self_id" placeholder="连接后自动识别锁定"></label>
+    <label class="field">机器人账号 ID · 可选<input name="self_id" placeholder="留空自动识别并绑定"></label>
     <label class="field">管理员账号 ID · 可选<input name="owner" placeholder="留空不设置管理员"></label>
   </div>
   <small>角色 ID 支持 2–48 位字母、数字、下划线和短横线。令牌留空保留原值，更换地址需重新填写。</small>

@@ -20,7 +20,7 @@ Relic 是单进程、多角色、多平台的记忆体（Engram）与 AI 直回�
 单进程同时托管多个角色与多种 IM 平台，串号或跨角色污染的代价不可逆，因此隔离由四道防线共同守卫：
 
 1. **角色独立数据目录**：每个角色独占 `data/<bot_id>/`，内含各自的 `panel.db`、`state.db`、`persona_memory.md` 与 `stickers/`，目录与敏感文件以 `0o700` / `0o600` 权限落盘。
-2. **平台与账号永久绑定**：`data/registry.db`（`relic/storage/registry_repo.py`）通过 `bot_accounts(bot_id, self_id, platform)` 与 `bot_platforms(bot_id, platform)` 在 `BEGIN IMMEDIATE` 事务中原子锁定绑定关系。删除角色不会释放这两张表中的历史绑定，防止删除后用同一 `bot_id` 改挂其他平台或串号复用旧目录。
+2. **平台永久锁定与账号显式解绑**：`data/registry.db`（`relic/storage/registry_repo.py`）通过 `bot_accounts(bot_id, self_id, platform)` 与 `bot_platforms(bot_id, platform)` 在 `BEGIN IMMEDIATE` 事务中原子锁定绑定关系。删除角色不会释放这两张表中的历史绑定，防止删除后用同一 `bot_id` 改挂其他平台或串号复用旧目录；对存量角色执行显式账号解绑会清空 `bot_accounts` 与 `bots.self_id`（保留角色数据、规则与 `bot_platforms` 平台锁定），同步断开连接、开启全局保险并停止本机 NapCat 实例。
 3. **事件级 `self_id` 过滤**：`BotEngine` 对标准 `IncomingEvent` 直接校验 `event.self_id == self.self_id`；对原始字典入站路径委托对应 `PlatformDriver.parse_raw_event` 按 `bound_self_id` 过滤，不匹配直接丢弃。
 4. **跨会话复合主键**：`state.db` 中的 `messages` 与 `media` 均以 `(chat, mid)` 为复合主键（视觉描述缓存位于进程内 `relic/providers/media.py`，不落盘 `state.db`）；私聊 `chat_key` 强制带 `private:` 前缀，群聊 `chat_key` 禁止以 `private:` 开头，杜绝同数字群号与私聊账号碰撞。
 

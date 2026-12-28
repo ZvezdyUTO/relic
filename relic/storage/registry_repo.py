@@ -21,6 +21,17 @@ from relic.storage.panel import CharacterPanel
 from relic.storage.sqlite import SQLitePool
 
 ROOT = Path(__file__).resolve().parents[2]
+UNBOUND_ACCOUNT_STATUS = "已解绑账号"
+
+
+def is_account_unbound(entry: dict[str, Any] | None) -> bool:
+    if not entry:
+        return False
+    return (
+        not bool(entry.get("active"))
+        and not str(entry.get("self_id") or "").strip()
+        and str(entry.get("status") or "") == UNBOUND_ACCOUNT_STATUS
+    )
 
 
 def env_first(*names: str, default: str = "") -> str:
@@ -248,6 +259,7 @@ class RegistryRepo:
         clear_owner: bool = False,
         clear_access_token: bool = False,
         clear_webui_token: bool = False,
+        expected_config_rev: int | None = None,
     ) -> str:
         if not isinstance(bot_id, str):
             raise ValueError("角色 ID 仅支持 2-48 位字母、数字、下划线或短横线")
@@ -263,6 +275,9 @@ class RegistryRepo:
                    FROM bots WHERE LOWER(bot_id)=?""",
                 (bot_id,),
             ).fetchone()
+            if expected_config_rev is not None:
+                if existing is None or int(existing["config_rev"] or 1) != expected_config_rev:
+                    raise RuntimeError("角色连接配置已变更，请刷新后重试")
             perm_plat = db.execute(
                 "SELECT platform FROM bot_platforms WHERE bot_id=?",
                 (bot_id,),
@@ -451,7 +466,13 @@ class RegistryRepo:
             initial_status = (
                 "Webhook 就绪" if driver.supports_webhook_ingress and not ws_clean else "连接中"
             )
-            next_cfg_rev = (int(existing["config_rev"]) + 1) if existing else 1
+            if existing:
+                next_cfg_rev = int(existing["config_rev"]) + 1
+            elif perm_plat is not None:
+                # Prevent config_rev ABA reuse when a deleted bot_id is recreated.
+                next_cfg_rev = max(2, int(time.time() * 1000))
+            else:
+                next_cfg_rev = 1
             db.execute(
                 """INSERT INTO bots(bot_id, name, platform, platform_config, self_id,
                                     ws_url, http_url, access_token, webui_url, webui_token,
@@ -543,6 +564,42 @@ class RegistryRepo:
                 "SELECT platform FROM bot_platforms WHERE bot_id=?", (bot_id.strip().lower(),)
             ).fetchone()
         return str(row["platform"]) if row else ""
+
+    def unbind_account(self, bot_id: str, *, expected_self_id: str = "") -> dict[str, Any]:
+        """Atomically detach the bound account from an existing character while preserving platform lock."""
+        bid = (bot_id or "").strip().lower()
+        expected = str(expected_self_id or "").strip()
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT bot_id, platform, self_id, config_rev FROM bots WHERE LOWER(bot_id)=?",
+                (bid,),
+            ).fetchone()
+            if not row:
+                raise KeyError(bid)
+            acct = db.execute(
+                "SELECT self_id FROM bot_accounts WHERE LOWER(bot_id)=?",
+                (bid,),
+            ).fetchone()
+            bound = (row["self_id"] or "") or (acct["self_id"] if acct else "")
+            if expected and bound != expected:
+                raise RuntimeError("绑定账号已变更，请刷新后重试")
+            if not bound:
+                raise ValueError("当前角色尚未绑定账号")
+            db.execute("DELETE FROM bot_accounts WHERE LOWER(bot_id)=?", (bid,))
+            next_rev = int(row["config_rev"] or 1) + 1
+            db.execute(
+                """UPDATE bots
+                   SET self_id='', active=0, status=?, config_rev=?
+                   WHERE LOWER(bot_id)=?""",
+                (UNBOUND_ACCOUNT_STATUS, next_rev, bid),
+            )
+        return {
+            "bot_id": str(row["bot_id"]),
+            "platform": str(row["platform"] or "onebot_v11"),
+            "previous_self_id": str(bound),
+            "config_rev": next_rev,
+        }
 
     def delete_bot(self, bot_id: str) -> bool:
         with self.db() as db:
@@ -690,7 +747,7 @@ class RegistryRepo:
         with self.db() as db:
             rows = db.execute(
                 """SELECT bot_id, name, platform, platform_config, self_id,
-                          ws_url, http_url, webui_url, owner, active, status,
+                          ws_url, http_url, webui_url, owner, active, status, config_rev,
                           access_token != '' AS has_token,
                           webui_token != '' AS has_webui_token,
                           auto_cards_after IS NOT NULL AS auto_cards
@@ -706,6 +763,8 @@ class RegistryRepo:
                 pcfg = {}
             item["platform"] = item.get("platform") or "onebot_v11"
             item["platform_config"] = self.public_platform_config(pcfg)
+            item["config_rev"] = int(item.get("config_rev") or 1)
+            item["account_unbound"] = is_account_unbound(item)
             item["has_token"] = bool(item["has_token"])
             item["has_webui_token"] = bool(item["has_webui_token"])
             item["auto_cards"] = bool(item["auto_cards"])

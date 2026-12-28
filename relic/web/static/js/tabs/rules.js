@@ -216,6 +216,15 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       : "全部静默。只记录授权会话，不执行回复推理。", silent ? "good" : "");
   }
 
+  s.refreshSafety = () => {
+    s.safetyStale = false;
+    $("releaseSafety").close();
+    paintSafety();
+    tuning.refreshStatus();
+  };
+
+  s.syncAfterAccountChange = () => reloadSettings(false, true);
+
   s.refreshSettings = async () => {
     if (s.saving || s.groupSaving || s.syncingSettings) return;
     const stale = typeof s.bot.live_reply === "boolean" && s.bot.live_reply !== s.saved.live_reply;
@@ -466,8 +475,11 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
 
   async function reloadSettings(mergeGroups = false, background = false) {
     const rev = s.rev;
+    // 解绑在持有保存锁时主动同步。只有普通轮询需要在保存开始或差异消失时让路。
+    const polling = background && !s.saving;
     const latest = await botApi(s, "/state");
-    if (background && (rev !== s.rev || s.saving || s.groupSaving || (!s.safetyStale && !modeChanged()))) return;
+    if (background && (rev !== s.rev || s.groupSaving)) return;
+    if (polling && (s.saving || (!s.safetyStale && !modeChanged()))) return;
     ensurePolicy(latest.state);
     ensurePrivateChat(latest.state);
     ensureBotPeers(latest.state);
@@ -477,6 +489,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     $("tuning").querySelector("dialog")?.close();
     s.rooms = new Map(Object.entries(s.groups));
     tuning.resetUndo();
+    if (latest.bot) patchRole(s, latest.bot);
     patchSavedRole();
     paintRules("rules");
     for (const page of result.remote) {
@@ -537,50 +550,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   });
   s.revealRoom = () => rail.reveal();
 
-  let nextSync = 0, syncing = false;
-  s.invalidateRooms = () => { nextSync = 0; };
-  const refresh = $("refreshRooms");
-  refresh.disabled = false;
-  refresh.querySelector("span").textContent = "刷新群聊";
-  refresh.onclick = () => s.refreshRooms(true);
-  s.refreshRooms = async (manual = false) => {
-    if (document.hidden || syncing || (!manual && Date.now() < nextSync)) return;
-    if (s.saving) {
-      if (manual) toast("设置保存中，请稍后刷新");
-      return;
-    }
-    refresh.disabled = true;
-    if (manual) refresh.querySelector("span").textContent = "刷新中…";
-    syncing = true;
-    const rev = s.rev;
-    nextSync = Date.now() + 60000;
-    try {
-      const { groups, synced } = await botApi(s, "/groups/sync", {});
-      if (!current(s)) return;
-      feedback("groupSync");
-      if (rev !== s.rev || s.saving) {
-        nextSync = 0;
-        if (manual) toast("设置已变更，请重新刷新");
-        return;
-      }
-      if (manual) toast(synced ? "已同步 " + synced + " 个群聊" : "未拉取到群聊，保留已知列表");
-      if (JSON.stringify(groups) === JSON.stringify(s.groups)) return;
-      s.groups = groups;
-      for (const [id, name] of Object.entries(groups)) s.rooms.set(id, name);
-      rail.paint();
-      if ($("roomPicker").open) rail.paintGroups();
-      tuning.refreshStatus();
-    } catch {
-      if (manual && current(s)) toast("刷新失败，已保留当前群聊列表");
-      if (current(s)) feedback("groupSync", "本次同步失败，正在显示已知群聊。稍后自动重试。", "warn");
-    } finally {
-      syncing = false;
-      if (current(s)) {
-        refresh.disabled = false;
-        refresh.querySelector("span").textContent = "刷新群聊";
-      }
-    }
-  };
+  initRoomSync(s, rail, tuning);
 
   function paintRules(page) {
     const st = s.state;
@@ -634,6 +604,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     if (fields.webui_token) fields.webui_token.placeholder = s.bot.has_webui_token ? "已设置，留空保留" : "选填";
     if (fields.inbound_secret) fields.inbound_secret.placeholder = s.bot.platform_config?.has_inbound_secret ? "已设置，留空保留" : "必填签名密钥";
     if (fields.outbound_token) fields.outbound_token.placeholder = s.bot.platform_config?.has_outbound_token ? "已设置，留空保留" : "选填";
+    s.connectionConfigRev = typeof s.bot.config_rev === "number" ? s.bot.config_rev : null;
     s.connectionDirty = false;
   }
   s.fillConnection = fillConnection;
@@ -670,13 +641,16 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     toast("角色名称已更新");
   }));
   fillConnection();
-  $("discardConnection").onclick = () => { fillConnection(); feedback("editMsg"); };
+  $("discardConnection").onclick = () => { fillConnection(); feedback("editMsg"); feedback("napError"); };
   $("editForm").oninput = () => { s.connectionDirty = true; };
 
   onSubmit("editForm", () => run(s, $("editForm"), "editMsg", async () => {
+    feedback("napError");
     const raw = formData("editForm");
     raw.platform = s.bot.platform || "onebot_v11";
     validateConnectionForm(raw);
+    const body = buildBotPayloadFromForm(raw);
+    if (typeof s.connectionConfigRev === "number") body.expected_config_rev = s.connectionConfigRev;
     if (s.webDirty) throw Error("顶部 WebUI 设置还有草稿，请先保存或放弃。");
     if (raw.platform === "onebot_v11" && s.bot.webui_url && !raw.webui_url) {
       throw Error("如需移除 WebUI，请在顶部 WebUI 设置中清空地址并保存。");
@@ -684,7 +658,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
     if (s.bot.owner && !raw.owner && !await confirmAction("保存后将清除管理员账号，继续吗？", {
       title: "清除管理员", confirmLabel: "确认清除", signal: s.controller.signal,
     })) return;
-    await request("bots", { body: buildBotPayloadFromForm(raw), scope: s });
+    await request("bots", { body, scope: s });
     const { bot } = await botApi(s, "/state");
     patchRole(s, bot);
     fillConnection();
@@ -842,8 +816,7 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
       tuning.resetUndo();
       if (changedMode) tuning.paint(rail.selectedRoom);
       if (safetyOnly) {
-        paintSafety();
-        tuning.refreshStatus();
+        s.refreshSafety();
       } else if (edit) {
         rail.refreshMarkers();
         paintSuppression();
@@ -861,4 +834,57 @@ export function initRules(s, { patchRole, refreshNap, navigate, overview, getBot
   }
 
   paintRules();
+}
+
+export function initRoomSync(s, rail, tuning) {
+  let nextSync = 0, syncing = false;
+  s.invalidateRooms = () => { nextSync = 0; };
+  const refresh = $("refreshRooms");
+  refresh.disabled = false;
+  refresh.querySelector("span").textContent = "刷新群聊";
+  refresh.onclick = () => s.refreshRooms(true);
+  s.refreshRooms = async (manual = false) => {
+    if (!s.bot.active) {
+      feedback("groupSync");
+      if (manual) toast("角色当前未连接，请先重新连接后再刷新群聊");
+      return;
+    }
+    if (document.hidden || syncing || (!manual && Date.now() < nextSync)) return;
+    if (s.saving) {
+      if (manual) toast("设置保存中，请稍后刷新");
+      return;
+    }
+    refresh.disabled = true;
+    if (manual) refresh.querySelector("span").textContent = "刷新中…";
+    syncing = true;
+    const rev = s.rev;
+    nextSync = Date.now() + 60000;
+    try {
+      const { groups, synced } = await botApi(s, "/groups/sync", {});
+      if (!current(s) || !s.bot.active) return;
+      feedback("groupSync");
+      if (rev !== s.rev || s.saving) {
+        nextSync = 0;
+        if (manual) toast("设置已变更，请重新刷新");
+        return;
+      }
+      if (manual) toast(synced ? "已同步 " + synced + " 个群聊" : "未拉取到群聊，保留已知列表");
+      if (JSON.stringify(groups) === JSON.stringify(s.groups)) return;
+      s.groups = groups;
+      for (const [id, name] of Object.entries(groups)) s.rooms.set(id, name);
+      rail.paint();
+      if ($("roomPicker").open) rail.paintGroups();
+      tuning.refreshStatus();
+    } catch {
+      if (!current(s) || !s.bot.active) return;
+      if (manual) toast("刷新失败，已保留当前群聊列表");
+      feedback("groupSync", "本次同步失败，正在显示已知群聊。稍后自动重试。", "warn");
+    } finally {
+      syncing = false;
+      if (current(s)) {
+        refresh.disabled = false;
+        refresh.querySelector("span").textContent = "刷新群聊";
+      }
+    }
+  };
 }

@@ -161,7 +161,9 @@ header { position:sticky; top:0; z-index:3; background:var(--bg); }
 #nap .i { width:15px; height:15px; }
 #quickLogins:not(:empty) { margin-top:12px; gap:6px; }
 #quickLogins .chip { overflow-wrap:anywhere; }
-#napError { margin-top:12px; }
+#napUnbind { margin:8px 0 0 -6px; padding:6px; }
+#napUnbound,#napStatusError,#napError { margin-top:12px; }
+#napUnbound { gap:10px; justify-items:start; }
 #nap #webForm { gap:11px; }
 #webForm h3 { gap:7px; }
 #webForm h3 svg { color:var(--muted); }
@@ -177,6 +179,7 @@ header { position:sticky; top:0; z-index:3; background:var(--bg); }
 @container (max-width:285px) {
   .nap-scan { gap:11px; }
   #refreshQr { font-size:12px; padding:5px 7px; }
+  #reconnectRole { width:100%; }
 }
 .tabs { display:flex; gap:clamp(14px,2.2vw,30px); border-bottom:1px solid var(--line); margin:12px 0 20px; overflow-x:auto; }
 .tabs button { flex:none; padding:13px 2px; border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; font-size:14px; color:var(--muted); white-space:nowrap; }
